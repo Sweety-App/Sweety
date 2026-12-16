@@ -1,0 +1,8 @@
+node_modules/
+dist/
+storage/
+.pgdata/
+.env
+.env.local
+coverage/
+*.log

@@ -1,0 +1,39 @@
+{
+  "name": "cadence-backend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone Node.js Fastify API server and PostgreSQL database layer for Cadence.",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
+    "build": "tsc",
+    "start": "node --env-file-if-exists=.env dist/server.js",
+    "db:dev": "tsx src/database/connection/dev-postgres.ts",
+    "db:migrate": "tsx --env-file-if-exists=.env src/database/connection/migrate.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "@fastify/rate-limit": "^11.3.0",
+    "fastify": "^5.12.9",
+    "jose": "^6.3.1",
+    "livekit-server-sdk": "^2.20.2",
+    "pg": "^8.23.1",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.23.1",
+    "embedded-postgres": "^17.12.0-beta.19",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.2",
+    "tsx": "^4.23.16",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2"
+  }
+}

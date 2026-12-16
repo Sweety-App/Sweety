@@ -1,0 +1,60 @@
+import { colors } from './colors';
+
+export const shadows = {
+  none: {
+    css: 'none',
+    androidElevation: 0,
+    shadowColor: 'transparent',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0,
+    shadowRadius: 0,
+  },
+  sm: {
+    css: '0 2px 6px rgba(5, 2, 12, 0.35)',
+    androidElevation: 2,
+    shadowColor: '#05020C',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.35,
+    shadowRadius: 6,
+  },
+  md: {
+    css: '0 8px 20px rgba(5, 2, 12, 0.45)',
+    androidElevation: 6,
+    shadowColor: '#05020C',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.45,
+    shadowRadius: 16,
+  },
+  sheet: {
+    css: '0 -6px 28px rgba(5, 2, 12, 0.60)',
+    androidElevation: 12,
+    shadowColor: '#05020C',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.55,
+    shadowRadius: 20,
+  },
+  glowPurple: {
+    css: '0 6px 18px rgba(147, 51, 255, 0.32)',
+    androidElevation: 8,
+    shadowColor: colors.accent.primary,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 14,
+  },
+  glowPink: {
+    css: '0 6px 18px rgba(255, 59, 157, 0.32)',
+    androidElevation: 8,
+    shadowColor: colors.accent.secondary,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.35,
+    shadowRadius: 14,
+  },
+  glowMint: {
+    css: '0 6px 18px rgba(36, 214, 181, 0.30)',
+    androidElevation: 6,
+    shadowColor: colors.status.live,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 12,
+  },
+} as const;

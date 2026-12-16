@@ -1,0 +1,257 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
+import {
+  VoiceRoomService,
+  type VoiceRoomServiceOptions,
+} from '@/services/voice/VoiceRoomService';
+import {
+  acquireSharedVoiceService,
+  getMinimizedVoiceRoomId,
+  leaveSharedVoiceSession,
+  setMinimizedVoiceRoom,
+} from '@/services/voice/VoiceSessionManager';
+import type { RoomRole } from '@/types/api';
+import type {
+  VoiceAudioOutputRoute,
+  VoiceConnectCredentials,
+  VoiceDirectoryParticipant,
+  VoiceRoomSnapshot,
+} from '@/services/voice/voice.types';
+
+export interface UseVoiceRoomOptions extends VoiceRoomServiceOptions {
+  roomId: string;
+  enabled?: boolean;
+  initialCredentials?: VoiceConnectCredentials | null;
+  directoryParticipants?: VoiceDirectoryParticipant[];
+  invitationToken?: string;
+  autoEnableMicIfAllowed?: boolean;
+  onRoomEnded?: (reason: string) => void;
+}
+
+const SPEAKER_BATCH_INTERVAL_MS = 140;
+
+/**
+ * React hook bridging `VoiceRoomService` into screens with batched active-speaker updates,
+ * foreground/background audio recovery, directory correlation, and automatic unmount cleanup.
+ */
+export function useVoiceRoom(options: UseVoiceRoomOptions) {
+  const {
+    roomId,
+    enabled = true,
+    initialCredentials = null,
+    directoryParticipants,
+    invitationToken,
+    autoEnableMicIfAllowed = false,
+    onRoomEnded,
+    provider,
+    audioSession,
+    backendBridge,
+  } = options;
+
+  const isIsolatedTestInstanceRef = useRef(Boolean(provider || audioSession || backendBridge));
+  const serviceRef = useRef<VoiceRoomService | null>(null);
+  if (!serviceRef.current) {
+    serviceRef.current = isIsolatedTestInstanceRef.current
+      ? new VoiceRoomService({
+          provider,
+          audioSession,
+          backendBridge,
+        })
+      : acquireSharedVoiceService();
+  }
+
+  const [snapshot, setSnapshot] = useState<VoiceRoomSnapshot>(() =>
+    serviceRef.current!.getSnapshot(),
+  );
+  const onRoomEndedRef = useRef(onRoomEnded);
+  onRoomEndedRef.current = onRoomEnded;
+
+  const batchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSnapshotRef = useRef<VoiceRoomSnapshot | null>(null);
+  const lastEndNotifiedRef = useRef<string | null>(null);
+  const manualLeaveReportedRef = useRef(false);
+
+  const initialCredentialsRef = useRef(initialCredentials);
+  initialCredentialsRef.current = initialCredentials;
+  const directoryRef = useRef(directoryParticipants);
+  directoryRef.current = directoryParticipants;
+  const invitationTokenRef = useRef(invitationToken);
+  invitationTokenRef.current = invitationToken;
+  const autoEnableMicRef = useRef(autoEnableMicIfAllowed);
+  autoEnableMicRef.current = autoEnableMicIfAllowed;
+
+  useEffect(() => {
+    const service = serviceRef.current!;
+
+    const unsubSnapshot = service.subscribe((next) => {
+      // Flush state transitions immediately; batch high-frequency speaker/audio-level ticks
+      const prev = pendingSnapshotRef.current ?? service.getSnapshot();
+      const isStructuralChange =
+        next.connectionState !== prev.connectionState ||
+        next.isMicrophoneEnabled !== prev.isMicrophoneEnabled ||
+        next.canPublishAudio !== prev.canPublishAudio ||
+        next.myRole !== prev.myRole ||
+        next.micPermission !== prev.micPermission ||
+        next.audioOutput !== prev.audioOutput ||
+        next.lastError !== prev.lastError ||
+        next.participants.length !== prev.participants.length;
+
+      pendingSnapshotRef.current = next;
+
+      if (next.connectionState === 'ended' && next.endedReason && lastEndNotifiedRef.current !== next.endedReason) {
+        lastEndNotifiedRef.current = next.endedReason;
+        onRoomEndedRef.current?.(next.endedReason);
+      }
+
+      if (isStructuralChange) {
+        if (batchTimerRef.current) {
+          clearTimeout(batchTimerRef.current);
+          batchTimerRef.current = null;
+        }
+        setSnapshot(next);
+        return;
+      }
+
+      if (!batchTimerRef.current) {
+        batchTimerRef.current = setTimeout(() => {
+          batchTimerRef.current = null;
+          if (pendingSnapshotRef.current) {
+            setSnapshot(pendingSnapshotRef.current);
+          }
+        }, SPEAKER_BATCH_INTERVAL_MS);
+      }
+    });
+
+    return () => {
+      unsubSnapshot();
+      if (batchTimerRef.current) {
+        clearTimeout(batchTimerRef.current);
+        batchTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!directoryParticipants) return;
+    serviceRef.current?.syncDirectoryParticipants(directoryParticipants);
+  }, [directoryParticipants]);
+
+  useEffect(() => {
+    if (!enabled || !roomId) return;
+    manualLeaveReportedRef.current = false;
+    if (getMinimizedVoiceRoomId() === roomId) {
+      setMinimizedVoiceRoom(null);
+    }
+
+    void serviceRef.current
+      ?.joinRoom(roomId, {
+        initialCredentials: initialCredentialsRef.current ?? undefined,
+        initialDirectory: directoryRef.current,
+        invitationToken: invitationTokenRef.current,
+        autoEnableMicIfAllowed: autoEnableMicRef.current,
+        useJoinEndpoint: !initialCredentialsRef.current,
+      })
+      .catch(() => {
+        // Error surfaced cleanly via snapshot.lastError / connectionState='failed'
+      });
+  }, [enabled, roomId]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+      if (nextState === 'active') {
+        void serviceRef.current?.handleForegroundResume();
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    const service = serviceRef.current!;
+    const isolated = isIsolatedTestInstanceRef.current;
+    return () => {
+      const currentRoomId = service.getSnapshot().roomId;
+      if (!isolated && currentRoomId && getMinimizedVoiceRoomId() === currentRoomId) {
+        return;
+      }
+      if (!isolated) {
+        void leaveSharedVoiceSession({ skipBackendReport: manualLeaveReportedRef.current });
+      } else if (manualLeaveReportedRef.current) {
+        void service.leaveRoom({ skipBackendReport: true }).then(() => service.dispose());
+      } else {
+        void service.dispose();
+      }
+    };
+  }, []);
+
+  const toggleMicrophone = useCallback(async () => {
+    const service = serviceRef.current!;
+    const current = service.getSnapshot().isMicrophoneEnabled;
+    return service.setMicrophoneEnabled(!current);
+  }, []);
+
+  const setMicrophoneEnabled = useCallback(async (next: boolean) => {
+    return serviceRef.current!.setMicrophoneEnabled(next);
+  }, []);
+
+  const cycleAudioOutput = useCallback(async () => {
+    const service = serviceRef.current!;
+    const snap = service.getSnapshot();
+    const list: VoiceAudioOutputRoute[] =
+      snap.availableAudioOutputs.length > 0 ? snap.availableAudioOutputs : ['speaker'];
+    const idx = list.indexOf(snap.audioOutput);
+    const nextRoute = list[(idx + 1) % list.length] ?? 'speaker';
+    await service.selectAudioOutput(nextRoute);
+  }, []);
+
+  const retryConnect = useCallback(async () => {
+    if (!roomId) return;
+    await serviceRef.current!.joinRoom(roomId, {
+      initialDirectory: directoryParticipants,
+      invitationToken,
+      useJoinEndpoint: false,
+    });
+  }, [directoryParticipants, invitationToken, roomId]);
+
+  const leaveVoiceRoom = useCallback(async () => {
+    manualLeaveReportedRef.current = true;
+    setMinimizedVoiceRoom(null);
+    if (!isIsolatedTestInstanceRef.current) {
+      await leaveSharedVoiceSession({ skipBackendReport: false });
+      return;
+    }
+    await serviceRef.current!.leaveRoom({ skipBackendReport: false });
+  }, []);
+
+  const syncServerRole = useCallback(async (role: RoomRole | null) => {
+    await serviceRef.current!.syncServerRole(role);
+  }, []);
+
+  const requestMicrophoneAccess = useCallback(async () => {
+    return serviceRef.current!.requestMicrophoneAccess();
+  }, []);
+
+  const markMinimized = useCallback((minimizedRoomId: string | null) => {
+    setMinimizedVoiceRoom(minimizedRoomId);
+  }, []);
+
+  const localParticipant = useMemo(
+    () => snapshot.participants.find((p) => p.isLocal) ?? null,
+    [snapshot.participants],
+  );
+
+  return {
+    ...snapshot,
+    localParticipant,
+    toggleMicrophone,
+    setMicrophoneEnabled,
+    cycleAudioOutput,
+    retryConnect,
+    leaveVoiceRoom,
+    syncServerRole,
+    requestMicrophoneAccess,
+    markMinimized,
+    service: serviceRef.current,
+  };
+}

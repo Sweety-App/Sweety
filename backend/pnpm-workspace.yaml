@@ -1,0 +1,6 @@
+allowBuilds:
+  esbuild: true
+  '@embedded-postgres/windows-x64': true
+
+minimumReleaseAgeExclude:
+  - tsx@4.23.16

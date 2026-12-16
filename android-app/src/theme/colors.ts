@@ -1,0 +1,123 @@
+export const colors = {
+  bg: {
+    canvas: '#0B0715',
+    surface: '#160D2B',
+    surfaceAlt: '#1B1133',
+    elevated: '#21143B',
+    subtle: 'rgba(255, 255, 255, 0.06)',
+    glass: 'rgba(33, 20, 59, 0.78)',
+    glassSubtle: 'rgba(22, 13, 43, 0.72)',
+    overlay: 'rgba(6, 4, 12, 0.78)',
+  },
+  text: {
+    primary: '#FFFFFF',
+    secondary: '#B9AECF',
+    muted: '#8B7EA8',
+    inverse: '#0B0715',
+    link: '#C084FF',
+  },
+  border: {
+    subtle: 'rgba(185, 174, 207, 0.14)',
+    default: 'rgba(185, 174, 207, 0.24)',
+    strong: 'rgba(255, 255, 255, 0.34)',
+    glass: 'rgba(255, 255, 255, 0.15)',
+    glowPrimary: 'rgba(147, 51, 255, 0.52)',
+    glowSecondary: 'rgba(255, 59, 157, 0.48)',
+  },
+  accent: {
+    primary: '#9333FF',
+    primaryPressed: '#7B22DF',
+    primaryText: '#C084FF',
+    secondary: '#FF3B9D',
+    secondaryPressed: '#DF2582',
+    highlight: '#FFD84D',
+    highlightPressed: '#E6BC2E',
+    subtle: 'rgba(147, 51, 255, 0.16)',
+    secondarySubtle: 'rgba(255, 59, 157, 0.16)',
+    highlightSubtle: 'rgba(255, 216, 77, 0.16)',
+    border: 'rgba(147, 51, 255, 0.44)',
+    secondaryBorder: 'rgba(255, 59, 157, 0.44)',
+    highlightBorder: 'rgba(255, 216, 77, 0.44)',
+    textOnAccent: '#FFFFFF',
+  },
+  status: {
+    live: '#24D6B5',
+    livePressed: '#1AB89B',
+    liveSubtle: 'rgba(36, 214, 181, 0.15)',
+    liveBorder: 'rgba(36, 214, 181, 0.42)',
+    success: '#24D6B5',
+    warning: '#FFD84D',
+    warningSubtle: 'rgba(255, 216, 77, 0.15)',
+    warningBorder: 'rgba(255, 216, 77, 0.42)',
+    danger: '#FF4D6D',
+    dangerPressed: '#E03152',
+    dangerSubtle: 'rgba(255, 77, 109, 0.16)',
+    dangerBorder: 'rgba(255, 77, 109, 0.44)',
+    info: '#C084FF',
+    infoSubtle: 'rgba(147, 51, 255, 0.16)',
+    infoBorder: 'rgba(147, 51, 255, 0.42)',
+  },
+} as const;
+
+export const glass = {
+  card: {
+    backgroundColor: colors.bg.glass,
+    borderWidth: 1,
+    borderColor: colors.border.glass,
+  },
+  subtle: {
+    backgroundColor: colors.bg.glassSubtle,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+  },
+  pill: {
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+  },
+} as const;
+
+export const categoryPalette = {
+  general: {
+    accent: '#9333FF',
+    tint: 'rgba(147, 51, 255, 0.18)',
+    border: 'rgba(147, 51, 255, 0.42)',
+    icon: 'sparkles',
+  },
+  friendship: {
+    accent: '#FF3B9D',
+    tint: 'rgba(255, 59, 157, 0.18)',
+    border: 'rgba(255, 59, 157, 0.42)',
+    icon: 'heart-handshake',
+  },
+  tech: {
+    accent: '#38BDF8',
+    tint: 'rgba(56, 189, 248, 0.18)',
+    border: 'rgba(56, 189, 248, 0.42)',
+    icon: 'cpu',
+  },
+  music: {
+    accent: '#C084FF',
+    tint: 'rgba(192, 132, 255, 0.18)',
+    border: 'rgba(192, 132, 255, 0.42)',
+    icon: 'music-2',
+  },
+  languages: {
+    accent: '#24D6B5',
+    tint: 'rgba(36, 214, 181, 0.18)',
+    border: 'rgba(36, 214, 181, 0.42)',
+    icon: 'languages',
+  },
+  gaming: {
+    accent: '#FF5C8A',
+    tint: 'rgba(255, 92, 138, 0.18)',
+    border: 'rgba(255, 92, 138, 0.42)',
+    icon: 'gamepad-2',
+  },
+  chill: {
+    accent: '#FFD84D',
+    tint: 'rgba(255, 216, 77, 0.16)',
+    border: 'rgba(255, 216, 77, 0.40)',
+    icon: 'coffee',
+  },
+} as const;

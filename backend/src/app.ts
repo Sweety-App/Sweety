@@ -1,0 +1,250 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
+import type { Pool } from 'pg';
+import { DatabaseError } from 'pg';
+import { ZodError } from 'zod';
+import type { AppEnv } from './config/env.js';
+import { AppError } from './utils/errors.js';
+import type { DbHealthResult } from './database/connection/pool.js';
+import { expireAbandonedRooms } from './database/queries/rooms.queries.js';
+import { type LiveKitAdapter, createLiveKitAdapter } from './providers/livekit.provider.js';
+import { type OtpDeliveryAdapter, createOtpAdapter } from './providers/otp.provider.js';
+import { registerAuthRoutes } from './modules/auth/auth.routes.js';
+import { registerEconomyRoutes } from './modules/economy/economy.routes.js';
+import { registerHealthRoutes } from './modules/health/health.routes.js';
+import { registerRoomRoutes } from './modules/rooms/rooms.routes.js';
+import { registerSearchRoutes } from './modules/search/search.routes.js';
+import { registerSocialRoutes } from './modules/social/social.routes.js';
+import { registerUserRoutes } from './modules/users/users.routes.js';
+
+function sanitizeUrlForLogs(rawUrl: string): string {
+  return rawUrl
+    .replace(/(\/(?:room-invitations|voice-room-invitations)\/)[^/?#]+/gi, '$1[REDACTED]')
+    .replace(/([?&]invitationToken=)[^&#]+/gi, '$1[REDACTED]');
+}
+
+export interface BuildAppOptions {
+  env: AppEnv;
+  pool?: Pool;
+  checkReadiness: () => Promise<DbHealthResult | boolean>;
+  otpAdapter?: OtpDeliveryAdapter;
+  livekitAdapter?: LiveKitAdapter;
+  inviteResolveMaxPerMinute?: number;
+  verifyFirebaseToken?: (idToken: string) => Promise<{ phoneNumber: string; firebaseUid: string }>;
+  diagnosticLog?: (message: string, level?: 'info' | 'error') => void;
+}
+
+export function buildApp({
+  env,
+  pool,
+  checkReadiness,
+  otpAdapter,
+  livekitAdapter,
+  inviteResolveMaxPerMinute,
+  verifyFirebaseToken,
+  diagnosticLog,
+}: BuildAppOptions): FastifyInstance {
+  const app = Fastify({
+    logger: {
+      level: env.NODE_ENV === 'test' ? 'silent' : env.LOG_LEVEL,
+      serializers: {
+        req(request) {
+          return {
+            method: request.method,
+            url: sanitizeUrlForLogs(request.url),
+            remoteAddress: request.ip,
+          };
+        },
+      },
+      redact: {
+        paths: [
+          'req.headers.authorization',
+          'req.headers.cookie',
+          'req.headers["x-room-invitation"]',
+          'body.password',
+          'body.currentPassword',
+          'body.newPassword',
+          'body.code',
+          'body.idToken',
+          'body.refreshToken',
+          'body.accessToken',
+          'body.invitationToken',
+        ],
+        censor: '[REDACTED]',
+      },
+    },
+  });
+
+  const allowedOrigins = (env.CORS_ORIGINS ?? env.CORS_ORIGIN)
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  void app.register(cors, {
+    origin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins,
+    credentials: true,
+  });
+
+  void app.register(rateLimit, {
+    global: false,
+    errorResponseBuilder: (_request, context) => ({
+      statusCode: 429,
+      code: 'RATE_LIMITED',
+      message: `Too many requests. Try again in ${Math.ceil(context.ttl / 1000)} seconds.`,
+      retryAfterSeconds: Math.ceil(context.ttl / 1000),
+    }),
+  });
+
+  const emitDiagnostic = (message: string, level: 'info' | 'error' = 'info') => {
+    if (diagnosticLog) {
+      diagnosticLog(message, level);
+      return;
+    }
+    if (env.NODE_ENV === 'test') return;
+    if (level === 'error') console.error(message);
+    else console.info(message);
+  };
+
+  app.addHook('onRequest', async (request) => {
+    const originHeader =
+      typeof request.headers.origin === 'string' ? request.headers.origin : '(none)';
+    const userAgent =
+      typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : '(none)';
+    emitDiagnostic(
+      [
+        '[SERVER REQUEST]',
+        `Method: ${request.method}`,
+        `URL: ${sanitizeUrlForLogs(request.url)}`,
+        `Origin: ${originHeader}`,
+        `User Agent: ${userAgent}`,
+        `Remote Address: ${request.ip}`,
+        `Request ID: ${request.id}`,
+        `Timestamp: ${new Date().toISOString()}`,
+      ].join('\n'),
+    );
+  });
+
+  app.addHook('onResponse', async (request, reply) => {
+    emitDiagnostic(
+      [
+        '[SERVER RESPONSE]',
+        `Request ID: ${request.id}`,
+        `Method: ${request.method}`,
+        `URL: ${sanitizeUrlForLogs(request.url)}`,
+        `Status Code: ${reply.statusCode}`,
+        `Response Time: ${Math.round(reply.elapsedTime * 100) / 100}ms`,
+      ].join('\n'),
+    );
+  });
+
+  app.setErrorHandler((error, request, reply) => {
+    if (env.NODE_ENV === 'development' && error instanceof Error && error.stack) {
+      emitDiagnostic(
+        `[SERVER ERROR]\nRequest ID: ${request.id}\nMethod: ${request.method}\nURL: ${sanitizeUrlForLogs(request.url)}\nStack: ${error.stack}`,
+        'error',
+      );
+    }
+    if (error instanceof ZodError) {
+      const fieldErrors: Record<string, string> = {};
+      for (const issue of error.issues) {
+        const key = issue.path.join('.') || 'body';
+        fieldErrors[key] = issue.message;
+      }
+      return reply.code(400).send({
+        code: 'VALIDATION_ERROR',
+        message: 'Request validation failed.',
+        fieldErrors,
+      });
+    }
+
+    if (error instanceof AppError) {
+      if (error.retryAfterSeconds !== undefined) {
+        void reply.header('Retry-After', String(error.retryAfterSeconds));
+      }
+      return reply.code(error.statusCode).send({
+        code: error.code,
+        message: error.message,
+        ...(error.fieldErrors ? { fieldErrors: error.fieldErrors } : {}),
+        ...(error.retryAfterSeconds !== undefined
+          ? { retryAfterSeconds: error.retryAfterSeconds }
+          : {}),
+      });
+    }
+
+    if (error instanceof DatabaseError) {
+      request.log.error({ err: error, pgCode: error.code }, 'Unhandled PostgreSQL error');
+      return reply.code(500).send({
+        code: 'DATABASE_ERROR',
+        message: 'A database error occurred while processing your request.',
+      });
+    }
+
+    const statusCode =
+      typeof (error as { statusCode?: number }).statusCode === 'number'
+        ? (error as { statusCode: number }).statusCode
+        : 500;
+
+    if (statusCode >= 500) {
+      request.log.error({ err: error }, 'Unhandled server error');
+      return reply.code(500).send({
+        code: 'INTERNAL_ERROR',
+        message: 'Internal server error.',
+      });
+    }
+
+    const retryAfterSeconds = (error as { retryAfterSeconds?: number }).retryAfterSeconds;
+    return reply.code(statusCode).send({
+      code: (error as { code?: string }).code ?? 'REQUEST_ERROR',
+      message: error instanceof Error ? error.message : 'Request failed.',
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+    });
+  });
+
+  app.after(() => {
+    registerHealthRoutes(app, checkReadiness);
+
+    if (pool) {
+      const resolvedLiveKitAdapter = livekitAdapter ?? createLiveKitAdapter(env);
+      registerAuthRoutes(app, {
+        pool,
+        env,
+        otpAdapter: otpAdapter ?? createOtpAdapter(env),
+        verifyFirebaseToken,
+      });
+      registerUserRoutes(app, { pool, env });
+      registerRoomRoutes(app, {
+        pool,
+        env,
+        livekitAdapter: resolvedLiveKitAdapter,
+        inviteResolveMaxPerMinute,
+      });
+      registerSearchRoutes(app, { pool, env });
+      registerEconomyRoutes(app, { pool, env });
+      registerSocialRoutes(app, { pool, env });
+
+      if (env.NODE_ENV !== 'test' && env.ROOM_SWEEP_INTERVAL_MS > 0) {
+        const sweepTimer = setInterval(() => {
+          void expireAbandonedRooms(
+            pool,
+            {
+              createdTtlSeconds: env.ROOM_CREATED_TTL_SECONDS,
+              idleTtlSeconds: env.ROOM_IDLE_TTL_SECONDS,
+              emptyGraceSeconds: env.ROOM_EMPTY_GRACE_SECONDS,
+              hostReconnectGraceSeconds: env.ROOM_HOST_RECONNECT_GRACE_SECONDS,
+              pendingJoinTtlSeconds: env.ROOM_PENDING_JOIN_TTL_SECONDS,
+            },
+            resolvedLiveKitAdapter,
+          ).catch(() => {});
+        }, env.ROOM_SWEEP_INTERVAL_MS);
+        sweepTimer.unref();
+
+        app.addHook('onClose', async () => {
+          clearInterval(sweepTimer);
+        });
+      }
+    }
+  });
+
+  return app;
+}

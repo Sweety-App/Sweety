@@ -1,0 +1,510 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import EmbeddedPostgres from 'embedded-postgres';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from '../src/app.js';
+import { checkDbHealth, withTransaction } from '../src/database/connection/pool.js';
+import { parseEnv } from '../src/config/env.js';
+import { runMigrations } from '../src/database/connection/migrator.js';
+
+const TEST_PORT = 55432;
+
+describe('PostgreSQL migrations and schema integrity', () => {
+  let embeddedPg: EmbeddedPostgres | null = null;
+  let pgDataDir: string | null = null;
+  let adminPool: Pool;
+  let testPool: Pool;
+  let testDbName = 'cadence_test';
+  let testDbUrl = '';
+
+  beforeAll(async () => {
+    const externalUrl = process.env.TEST_DATABASE_URL;
+    if (externalUrl) {
+      testDbUrl = externalUrl;
+      testPool = new Pool({ connectionString: externalUrl });
+      return;
+    }
+
+    pgDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cadence-pg-test-'));
+    embeddedPg = new EmbeddedPostgres({
+      databaseDir: pgDataDir,
+      user: 'postgres',
+      password: 'postgres_test_password',
+      port: TEST_PORT,
+      persistent: false,
+      initdbFlags: ['--encoding=UTF8', '--locale=C'],
+      onLog: () => { },
+    });
+
+    await embeddedPg.initialise();
+    await embeddedPg.start();
+
+    adminPool = new Pool({
+      connectionString: `postgresql://postgres:postgres_test_password@127.0.0.1:${TEST_PORT}/postgres`,
+    });
+
+    testDbName = `cadence_test_${Date.now()}`;
+    await adminPool.query(`CREATE DATABASE ${testDbName}`);
+
+    testDbUrl = `postgresql://postgres:postgres_test_password@127.0.0.1:${TEST_PORT}/${testDbName}`;
+    testPool = new Pool({ connectionString: testDbUrl });
+  }, 60_000);
+
+  afterAll(async () => {
+    if (testPool) await testPool.end();
+    if (adminPool) {
+      await adminPool.query(`DROP DATABASE IF EXISTS ${testDbName}`).catch(() => { });
+      await adminPool.end();
+    }
+    if (embeddedPg) {
+      await embeddedPg.stop();
+    }
+    if (pgDataDir) {
+      await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => { });
+    }
+  }, 30_000);
+
+  it('runs migrations cleanly, verifies idempotency, and rolls back bad migrations', async () => {
+    const firstRun = await runMigrations(testPool);
+    expect(firstRun.applied).toEqual([
+      '0001_initial_schema.sql',
+      '0002_seed_defaults.sql',
+      '0003_user_profile_avatars.sql',
+      '0004_predefined_avatars.sql',
+      '0005_room_discovery_metadata.sql',
+      '0006_room_lifecycle.sql',
+      '0007_room_status_timestamps_flex.sql',
+      '0008_voice_room_full_lifecycle.sql',
+      '0009_livekit_opaque_identities.sql',
+    ]);
+    expect(firstRun.alreadyApplied).toEqual([]);
+
+    const secondRun = await runMigrations(testPool);
+    expect(secondRun.applied).toEqual([]);
+    expect(secondRun.alreadyApplied).toEqual([
+      '0001_initial_schema.sql',
+      '0002_seed_defaults.sql',
+      '0003_user_profile_avatars.sql',
+      '0004_predefined_avatars.sql',
+      '0005_room_discovery_metadata.sql',
+      '0006_room_lifecycle.sql',
+      '0007_room_status_timestamps_flex.sql',
+      '0008_voice_room_full_lifecycle.sql',
+      '0009_livekit_opaque_identities.sql',
+    ]);
+
+    const tablesRes = await testPool.query<{ table_name: string }>(
+      `SELECT table_name
+       FROM information_schema.tables
+       WHERE table_schema = 'public'
+       ORDER BY table_name ASC`,
+    );
+
+    const tableNames = tablesRes.rows.map((r) => r.table_name);
+    expect(tableNames).toEqual(
+      expect.arrayContaining([
+        'users',
+        'auth_otp_challenges',
+        'user_profiles',
+        'auth_sessions',
+        'device_push_tokens',
+        'admin_users',
+        'admin_permissions',
+        'admin_sessions',
+        'platform_settings',
+        'rooms',
+        'room_participants',
+        'room_speaker_requests',
+        'room_invitations',
+        'room_invite_links',
+        'room_invite_link_redemptions',
+        'room_bans',
+        'room_events',
+        'room_outbox_events',
+        'room_idempotency_keys',
+        'livekit_webhook_events',
+        'room_moderation_events',
+        'room_messages',
+        'friend_requests',
+        'friendships',
+        'conversations',
+        'conversation_members',
+        'direct_messages',
+        'gifts',
+        'wallet_accounts',
+        'wallet_transactions',
+        'gift_transactions',
+        'notifications',
+        'user_blocks',
+        'reports',
+        'admin_audit_logs',
+        'schema_migrations',
+      ]),
+    );
+
+    const giftsCount = await testPool.query<{ count: string }>(
+      'SELECT COUNT(*)::text AS count FROM gifts',
+    );
+    expect(Number(giftsCount.rows[0]?.count)).toBe(5);
+
+    const settingsRow = await testPool.query<{ welcome_demo_coins: number }>(
+      'SELECT welcome_demo_coins FROM platform_settings WHERE id = 1',
+    );
+    expect(settingsRow.rows[0]?.welcome_demo_coins).toBe(1000);
+
+    // Tamper & rollback check in temporary migration folder
+    const tmpMigrations = await fs.mkdtemp(path.join(os.tmpdir(), 'cadence-mig-tmp-'));
+    try {
+      await fs.writeFile(
+        path.join(tmpMigrations, '0001_initial_schema.sql'),
+        '-- tampered sql',
+        'utf8',
+      );
+      await expect(runMigrations(testPool, tmpMigrations)).rejects.toThrow(
+        /Migration checksum mismatch/,
+      );
+
+      // Copy exact checksums for 0001, 0002 and 0003, then test failing 0004 rollback
+      const realMigrationsDir = path.resolve(__dirname, '../src/database/migrations');
+      await fs.copyFile(
+        path.join(realMigrationsDir, '0001_initial_schema.sql'),
+        path.join(tmpMigrations, '0001_initial_schema.sql'),
+      );
+      await fs.copyFile(
+        path.join(realMigrationsDir, '0002_seed_defaults.sql'),
+        path.join(tmpMigrations, '0002_seed_defaults.sql'),
+      );
+      await fs.copyFile(
+        path.join(realMigrationsDir, '0003_user_profile_avatars.sql'),
+        path.join(tmpMigrations, '0003_user_profile_avatars.sql'),
+      );
+      await fs.copyFile(
+        path.join(realMigrationsDir, '0004_predefined_avatars.sql'),
+        path.join(tmpMigrations, '0004_predefined_avatars.sql'),
+      );
+      await fs.copyFile(
+        path.join(realMigrationsDir, '0005_room_discovery_metadata.sql'),
+        path.join(tmpMigrations, '0005_room_discovery_metadata.sql'),
+      );
+      await fs.copyFile(
+        path.join(realMigrationsDir, '0006_room_lifecycle.sql'),
+        path.join(tmpMigrations, '0006_room_lifecycle.sql'),
+      );
+      await fs.copyFile(
+        path.join(realMigrationsDir, '0007_room_status_timestamps_flex.sql'),
+        path.join(tmpMigrations, '0007_room_status_timestamps_flex.sql'),
+      );
+      await fs.copyFile(
+        path.join(realMigrationsDir, '0008_voice_room_full_lifecycle.sql'),
+        path.join(tmpMigrations, '0008_voice_room_full_lifecycle.sql'),
+      );
+      await fs.writeFile(
+        path.join(tmpMigrations, '0009_broken.sql'),
+        'CREATE TABLE should_roll_back (id INT); INVALID SQL SYNTAX HERE;',
+        'utf8',
+      );
+
+      await expect(runMigrations(testPool, tmpMigrations)).rejects.toThrow();
+
+      const rolledBackCheck = await testPool.query<{ exists: boolean }>(
+        `SELECT EXISTS (
+          SELECT 1 FROM information_schema.tables
+          WHERE table_schema = 'public' AND table_name = 'should_roll_back'
+        ) AS exists`,
+      );
+      expect(rolledBackCheck.rows[0]?.exists).toBe(false);
+    } finally {
+      await fs.rm(tmpMigrations, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces constraints, uniqueness, and transaction-safe wallet and room invariants', async () => {
+    const userARes = await testPool.query<{ id: string }>(
+      `INSERT INTO users (phone_e164, username, profile_completed)
+       VALUES ($1, $2, TRUE) RETURNING id`,
+      ['+919000000001', 'Aarav_Host'],
+    );
+    const userA = userARes.rows[0]!.id;
+
+    const userBRes = await testPool.query<{ id: string }>(
+      `INSERT INTO users (phone_e164, username, profile_completed)
+       VALUES ($1, $2, TRUE) RETURNING id`,
+      ['+919000000002', 'Maya_Listener'],
+    );
+    const userB = userBRes.rows[0]!.id;
+
+    // Case-insensitive username uniqueness
+    await expect(
+      testPool.query(`INSERT INTO users (phone_e164, username) VALUES ($1, $2)`, [
+        '+919000000003',
+        'aarav_host',
+      ]),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Profiles and wallets (verify avatar_id default, CHECK constraint, and removed avatar_object_key)
+    await testPool.query(
+      `INSERT INTO user_profiles (user_id, display_name) VALUES ($1, $2), ($3, $4)`,
+      [userA, 'Aarav', userB, 'Maya'],
+    );
+    const defaultAvatarCheck = await testPool.query<{ avatar_id: string }>(
+      `SELECT avatar_id FROM user_profiles WHERE user_id = $1`,
+      [userA],
+    );
+    expect(defaultAvatarCheck.rows[0]?.avatar_id).toBe('avatar_01');
+
+    const objectKeyColCheck = await testPool.query<{ exists: boolean }>(
+      `SELECT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'user_profiles' AND column_name = 'avatar_object_key'
+      ) AS exists`,
+    );
+    expect(objectKeyColCheck.rows[0]?.exists).toBe(false);
+
+    await expect(
+      testPool.query(`UPDATE user_profiles SET avatar_id = 'invalid_avatar' WHERE user_id = $1`, [
+        userA,
+      ]),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    await testPool.query(
+      `INSERT INTO wallet_accounts (user_id, coin_balance) VALUES ($1, 100), ($2, 50)`,
+      [userA, userB],
+    );
+
+    // One live room per host
+    const roomRes = await testPool.query<{ id: string }>(
+      `INSERT INTO rooms (host_user_id, title, category, max_speakers)
+       VALUES ($1, $2, 'tech', 4) RETURNING id`,
+      [userA, 'Late Night Systems'],
+    );
+    const roomId = roomRes.rows[0]!.id;
+
+    const roomCheckRes = await testPool.query<{
+      is_public: boolean;
+      visibility: string;
+      language: string | null;
+      max_participants: number;
+      host_leave_policy: string;
+      livekit_room_name: string;
+    }>(
+      `SELECT is_public, visibility, language, max_participants, host_leave_policy, livekit_room_name
+       FROM rooms WHERE id = $1`,
+      [roomId],
+    );
+    expect(roomCheckRes.rows[0]).toMatchObject({
+      is_public: true,
+      visibility: 'PUBLIC',
+      language: null,
+      max_participants: 50,
+      host_leave_policy: 'transfer',
+    });
+    expect(roomCheckRes.rows[0]?.livekit_room_name).toMatch(/^vr_/);
+
+    await expect(
+      testPool.query(`UPDATE rooms SET max_participants = 2 WHERE id = $1`, [roomId]),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    await expect(
+      testPool.query(`UPDATE rooms SET language = 'x' WHERE id = $1`, [roomId]),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    await expect(
+      testPool.query(
+        `INSERT INTO rooms (host_user_id, title, category) VALUES ($1, $2, 'general')`,
+        [userA, 'Duplicate Live Room'],
+      ),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Seat uniqueness & listener seat check
+    await testPool.query(
+      `INSERT INTO room_participants (room_id, user_id, role, seat_index, is_muted)
+       VALUES ($1, $2, 'host', 0, FALSE)`,
+      [roomId, userA],
+    );
+
+    await expect(
+      testPool.query(
+        `INSERT INTO room_participants (room_id, user_id, role, seat_index, is_muted)
+         VALUES ($1, $2, 'speaker', 0, TRUE)`,
+        [roomId, userB],
+      ),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    await expect(
+      testPool.query(
+        `INSERT INTO room_participants (room_id, user_id, role, seat_index, is_muted)
+         VALUES ($1, $2, 'listener', 1, TRUE)`,
+        [roomId, userB],
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    await testPool.query(
+      `INSERT INTO room_participants (room_id, user_id, role, seat_index, is_muted)
+       VALUES ($1, $2, 'speaker', 1, FALSE)`,
+      [roomId, userB],
+    );
+
+    // Canonical friendship order & bidirectional pending request uniqueness
+    const [low, high] = userA < userB ? [userA, userB] : [userB, userA];
+    await expect(
+      testPool.query(`INSERT INTO friendships (user_low_id, user_high_id) VALUES ($1, $2)`, [
+        high,
+        low,
+      ]),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    await testPool.query(`INSERT INTO friendships (user_low_id, user_high_id) VALUES ($1, $2)`, [
+      low,
+      high,
+    ]);
+
+    await testPool.query(
+      `INSERT INTO friend_requests (sender_user_id, receiver_user_id, status)
+       VALUES ($1, $2, 'pending')`,
+      [userA, userB],
+    );
+    await expect(
+      testPool.query(
+        `INSERT INTO friend_requests (sender_user_id, receiver_user_id, status)
+         VALUES ($1, $2, 'pending')`,
+        [userB, userA],
+      ),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Wallet debit & gift transaction atomicity
+    const giftRow = await testPool.query<{ id: string; coin_cost: number }>(
+      `SELECT id, coin_cost FROM gifts WHERE name = 'Warm Coffee'`,
+    );
+    const gift = giftRow.rows[0]!;
+
+    // Insufficient funds fails CHECK (coin_balance >= 0) and rolls back
+    await expect(
+      withTransaction(testPool, async (client) => {
+        await client.query(
+          `UPDATE wallet_accounts SET coin_balance = coin_balance - 999 WHERE user_id = $1`,
+          [userA],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23514' });
+
+    // Valid atomic gift debit
+    await withTransaction(testPool, async (client) => {
+      const walletRes = await client.query<{ coin_balance: number }>(
+        `SELECT coin_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
+        [userA],
+      );
+      const nextBalance = walletRes.rows[0]!.coin_balance - gift.coin_cost;
+      await client.query(
+        `UPDATE wallet_accounts SET coin_balance = $1, updated_at = now() WHERE user_id = $2`,
+        [nextBalance, userA],
+      );
+      const txRes = await client.query<{ id: string }>(
+        `INSERT INTO wallet_transactions
+          (user_id, entry_type, delta, balance_after, description, reference_id, idempotency_key)
+         VALUES ($1, 'gift_sent', $2, $3, $4, $5, $6)
+         RETURNING id`,
+        [userA, -gift.coin_cost, nextBalance, 'Sent Warm Coffee', roomId, 'gift-key-1'],
+      );
+      await client.query(
+        `INSERT INTO gift_transactions
+          (room_id, sender_user_id, recipient_user_id, gift_id, quantity, unit_coin_cost, total_coin_cost, wallet_transaction_id, idempotency_key)
+         VALUES ($1, $2, $3, $4, 1, $5, $5, $6, $7)`,
+        [roomId, userA, userB, gift.id, gift.coin_cost, txRes.rows[0]!.id, 'gift-key-1'],
+      );
+    });
+
+    const afterBal = await testPool.query<{ coin_balance: number }>(
+      `SELECT coin_balance FROM wallet_accounts WHERE user_id = $1`,
+      [userA],
+    );
+    expect(afterBal.rows[0]?.coin_balance).toBe(75);
+
+    // Health endpoint readiness check against real migrated Postgres
+    expect((await checkDbHealth(testPool)).ok).toBe(true);
+    const app = buildApp({
+      env: parseEnv({
+        NODE_ENV: 'test',
+        DATABASE_URL: testDbUrl,
+        JWT_ACCESS_SECRET: 'test-access-secret-123456',
+        JWT_REFRESH_SECRET: 'test-refresh-secret-123456',
+      }),
+      checkReadiness: () => checkDbHealth(testPool),
+    });
+    const readyRes = await app.inject({ method: 'GET', url: '/health/ready' });
+    expect(readyRes.statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('migrates legacy avatar_key values to predefined avatar_id values without losing profiles', async () => {
+    if (!adminPool) return;
+
+    const upgradeDbName = `cadence_upgrade_${Date.now()}`;
+    await adminPool.query(`CREATE DATABASE ${upgradeDbName}`);
+    const upgradePool = new Pool({
+      connectionString: `postgresql://postgres:postgres_test_password@127.0.0.1:${TEST_PORT}/${upgradeDbName}`,
+    });
+    const upgradeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cadence-upgrade-mig-'));
+
+    try {
+      const realMigrationsDir = path.resolve(import.meta.dirname, '../src/database/migrations');
+      for (const file of [
+        '0001_initial_schema.sql',
+        '0002_seed_defaults.sql',
+        '0003_user_profile_avatars.sql',
+      ]) {
+        await fs.copyFile(path.join(realMigrationsDir, file), path.join(upgradeDir, file));
+      }
+
+      await runMigrations(upgradePool, upgradeDir);
+
+      const legacyCases = [
+        { phone: '+919111111101', key: 'indigo', expected: 'avatar_01' },
+        { phone: '+919111111102', key: 'forest', expected: 'avatar_02' },
+        { phone: '+919111111103', key: 'amber', expected: 'avatar_03' },
+        { phone: '+919111111104', key: 'plum', expected: 'avatar_04' },
+        { phone: '+919111111105', key: 'slate', expected: 'avatar_05' },
+        { phone: '+919111111106', key: 'stone', expected: 'avatar_01' },
+      ];
+
+      for (const item of legacyCases) {
+        const userRes = await upgradePool.query<{ id: string }>(
+          `INSERT INTO users (phone_e164, username, profile_completed)
+           VALUES ($1, $2, TRUE) RETURNING id`,
+          [item.phone, `legacy_${item.key}`],
+        );
+        const uid = userRes.rows[0]!.id;
+        await upgradePool.query(
+          `INSERT INTO user_profiles (user_id, display_name, avatar_key, avatar_object_key)
+           VALUES ($1, $2, $3, $4)`,
+          [uid, `User ${item.key}`, item.key, `avatars/${uid}/11111111-1111-4111-8111-111111111111.png`],
+        );
+      }
+
+      await fs.copyFile(
+        path.join(realMigrationsDir, '0004_predefined_avatars.sql'),
+        path.join(upgradeDir, '0004_predefined_avatars.sql'),
+      );
+      const upgradeRun = await runMigrations(upgradePool, upgradeDir);
+      expect(upgradeRun.applied).toEqual(['0004_predefined_avatars.sql']);
+
+      const migratedRows = await upgradePool.query<{ username: string; avatar_id: string }>(
+        `SELECT u.username, up.avatar_id
+         FROM users u
+         JOIN user_profiles up ON up.user_id = u.id
+         ORDER BY u.phone_e164 ASC`,
+      );
+      expect(migratedRows.rows).toEqual(
+        legacyCases.map((item) => ({
+          username: `legacy_${item.key}`,
+          avatar_id: item.expected,
+        })),
+      );
+    } finally {
+      await upgradePool.end();
+      await adminPool.query(`DROP DATABASE IF EXISTS ${upgradeDbName}`).catch(() => { });
+      await fs.rm(upgradeDir, { recursive: true, force: true });
+    }
+  });
+});
