@@ -3,7 +3,6 @@ import { z } from 'zod';
 export const ROOM_CATEGORIES = [
   'general',
   'friendship',
-  'tech',
   'music',
   'languages',
   'gaming',
@@ -269,12 +268,14 @@ export const sendDmSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
-export const sendGiftSchema = z.object({
-  recipientUserId: z.string().min(1),
-  giftId: z.string().min(1),
-  quantity: z.number().int().min(1).max(99),
-  idempotencyKey: z.string().min(8),
-});
+export const sendGiftSchema = z
+  .object({
+    recipientUserId: z.string().min(1),
+    giftId: z.string().min(1),
+    quantity: z.number().int().min(1).max(99),
+    idempotencyKey: z.string().min(8),
+  })
+  .strict();
 
 export const privacySettingsSchema = z.object({
   dmPolicy: z.enum(PRIVACY_AUDIENCE),
@@ -425,15 +426,64 @@ export interface SpeakerRequestItem {
   requestedAt?: string;
 }
 
+export const GIFT_CATEGORIES = ['appreciation', 'celebration', 'spotlight', 'vip'] as const;
+export type GiftCategory = (typeof GIFT_CATEGORIES)[number];
+
+export type WalletTransactionStatus = 'pending' | 'completed' | 'failed' | 'reversed';
+export type GiftDeliveryStatus = 'pending' | 'committed' | 'delivered' | 'failed';
+
+export interface GiftCategoryItem {
+  category: GiftCategory;
+  label: string;
+  giftCount: number;
+  displayOrder: number;
+}
+
 export interface RoomGiftFeedItem {
   id: string;
   roomId: string;
   giftId: string;
   giftName: string;
   iconKey: string;
+  category?: GiftCategory;
   quantity: number;
   unitCoinCost: number;
   totalCoinCost: number;
+  deliveryStatus?: GiftDeliveryStatus;
+  sender: UserSummary;
+  recipient: UserSummary;
+  createdAt: string;
+}
+
+export interface RoomGiftDeliveredEvent {
+  giftTransactionId: string;
+  roomId: string;
+  giftId: string;
+  giftName: string;
+  iconKey: string;
+  category: GiftCategory;
+  quantity: number;
+  unitCoinCost: number;
+  totalCoinCost: number;
+  sender: UserSummary;
+  recipient: UserSummary;
+  deliveredAt: string;
+}
+
+export interface GiftHistoryItem {
+  id: string;
+  roomId: string;
+  roomTitle: string;
+  giftId: string;
+  giftName: string;
+  giftDescription: string;
+  iconKey: string;
+  category: GiftCategory;
+  quantity: number;
+  unitCoinCost: number;
+  totalCoinCost: number;
+  deliveryStatus: GiftDeliveryStatus;
+  walletTransactionId?: string;
   sender: UserSummary;
   recipient: UserSummary;
   createdAt: string;
@@ -527,34 +577,47 @@ export interface GiftCatalogItem {
   iconKey: string;
   coinCost: number;
   tier: 'standard' | 'featured';
+  category?: GiftCategory;
+  displayOrder?: number;
   active: boolean;
 }
 
 export interface WalletSummary {
+  walletId?: string;
   coinBalance: number;
   canClaimDemoRefill: boolean;
   nextRefillAt: string | null;
   refillAmount: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface WalletTransaction {
   id: string;
+  walletId?: string;
   entryType: 'welcome_grant' | 'demo_topup' | 'gift_sent' | 'admin_adjustment';
+  status?: WalletTransactionStatus;
   delta: number;
+  balanceBefore?: number;
   balanceAfter: number;
   description: string;
+  referenceId?: string | null;
+  giftTransactionId?: string | null;
+  metadata?: Record<string, unknown>;
+  actorUserId?: string | null;
+  actorAdminId?: string | null;
   createdAt: string;
 }
 
 export interface NotificationItem {
   id: string;
   type:
-    | 'friend_request'
-    | 'friend_accepted'
-    | 'gift_received'
-    | 'speaker_approved'
-    | 'room_invitation'
-    | 'moderation_notice';
+  | 'friend_request'
+  | 'friend_accepted'
+  | 'gift_received'
+  | 'speaker_approved'
+  | 'room_invitation'
+  | 'moderation_notice';
   title: string;
   body: string;
   readAt: string | null;

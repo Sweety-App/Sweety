@@ -144,7 +144,7 @@ export function DiscoverEmptyState({
               colors={gradients.brandPulse.colors}
               start={gradients.brandPulse.start}
               end={gradients.brandPulse.end}
-              borderRadius={radii.full}
+              borderRadius={radii.md}
               style={styles.primaryBtn}
             >
               <Mic size={16} strokeWidth={2.1} color={colors.text.primary} />

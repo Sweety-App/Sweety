@@ -46,8 +46,6 @@ function renderCategoryIcon(category: RoomCategory, active: boolean, accent: str
   switch (category) {
     case 'friendship':
       return <HeartHandshake size={size} strokeWidth={iconTokens.strokeWidth} color={color} />;
-    case 'tech':
-      return <Cpu size={size} strokeWidth={iconTokens.strokeWidth} color={color} />;
     case 'music':
       return <Music2 size={size} strokeWidth={iconTokens.strokeWidth} color={color} />;
     case 'languages':
@@ -115,7 +113,7 @@ export function CreateRoomFormSections({
         <TextInput
           value={title}
           onChangeText={onChangeTitle}
-          placeholder="Late night acoustic chill & intros"
+          placeholder="Room Title"
           placeholderTextColor={colors.text.muted}
           maxLength={100}
           style={[styles.inputBox, Boolean(errors.title) && styles.inputBoxError]}
@@ -161,13 +159,13 @@ export function CreateRoomFormSections({
                   styles.categoryPill,
                   active
                     ? {
-                        backgroundColor: palette.accent,
-                        borderColor: 'rgba(255, 255, 255, 0.35)',
-                      }
+                      backgroundColor: palette.accent,
+                      borderColor: 'rgba(255, 255, 255, 0.35)',
+                    }
                     : {
-                        backgroundColor: palette.tint,
-                        borderColor: palette.border,
-                      },
+                      backgroundColor: palette.tint,
+                      borderColor: palette.border,
+                    },
                   pressed && styles.pressed,
                 ]}
               >

@@ -16,6 +16,7 @@ import {
   RoomConfirmModal,
   RoomMenuSheet,
 } from '@/screens/live-room/LiveRoomModals';
+import { LiveRoomGiftToast } from '@/screens/live-room/LiveRoomGiftToast';
 import {
   LiveRoomEndedOverlayCard,
   LiveRoomLoadingView,
@@ -41,7 +42,14 @@ export default function LiveVoiceRoomScreen() {
   const queryClient = useQueryClient();
   const { id = '' } = useLocalSearchParams<{ id: string }>();
   const { user, activeRoom, setActiveRoom, updateActiveRoomMute } = useSession();
-  const { connectionState, subscribeRoom, unsubscribeRoom, updateRoomSyncCursor } = useMessaging();
+  const {
+    connectionState,
+    roomGiftAlerts,
+    dismissRoomGiftAlert,
+    subscribeRoom,
+    unsubscribeRoom,
+    updateRoomSyncCursor,
+  } = useMessaging();
 
   const [selectedParticipant, setSelectedParticipant] = useState<RoomParticipant | null>(null);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
@@ -513,6 +521,7 @@ export default function LiveVoiceRoomScreen() {
     room.status === 'ended' || room.status === 'expired' || voice.connectionState === 'ended';
   const headerModerators = stageParticipants.filter((p) => p.role === 'moderator');
   const recentMessages = (messagesQuery.data?.messages ?? []).slice(-3);
+  const activeGiftAlert = (roomGiftAlerts[id] ?? [])[0] ?? null;
 
   return (
     <StudioBackdrop>
@@ -592,6 +601,14 @@ export default function LiveVoiceRoomScreen() {
             onDismiss={actionError ? () => setActionError(null) : undefined}
           />
         ) : null}
+
+        <LiveRoomGiftToast
+          gift={activeGiftAlert}
+          onDismiss={(giftTxId) => dismissRoomGiftAlert(id, giftTxId)}
+          onPressGift={() =>
+            router.push({ pathname: '/room/[id]/gifts', params: { id: room.id } })
+          }
+        />
       </View>
 
       <View style={styles.mainStageWrap}>

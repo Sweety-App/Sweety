@@ -10,11 +10,13 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, CheckCircle2, RefreshCw, WifiOff } from 'lucide-react-native';
+import { AlertCircle, CheckCircle2, History, RefreshCw, WifiOff } from 'lucide-react-native';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { useSession } from '@/context/session';
 import {
   GiftCatalogGrid,
+  GiftCategoryTabs,
+  GiftConfirmationModal,
   GiftSendControls,
   GiftsHeader,
   RecipientCarousel,
@@ -31,6 +33,7 @@ import {
   spacing,
   typography,
 } from '@/theme';
+import type { GiftCategory } from '@/types/api';
 
 export default function GiftSelectionScreen() {
   const router = useRouter();
@@ -42,15 +45,23 @@ export default function GiftSelectionScreen() {
   const { user, setUser } = useSession();
 
   const [recipientId, setRecipientId] = useState<string>(initialRecipientId ?? '');
+  const [selectedCategory, setSelectedCategory] = useState<GiftCategory | 'all'>('all');
   const [selectedGiftId, setSelectedGiftId] = useState<string>('');
   const [quantity, setQuantity] = useState<number>(1);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [sentNotice, setSentNotice] = useState<string | null>(null);
   const [attemptNonce, setAttemptNonce] = useState<number>(() => Date.now());
   const [isRefreshing, setIsRefreshing] = useState(false);
 
+  const categoriesQuery = useQuery({
+    queryKey: ['gifts', 'categories'],
+    queryFn: api.listGiftCategories,
+  });
+
   const catalogQuery = useQuery({
-    queryKey: ['gifts'],
-    queryFn: api.listGiftCatalog,
+    queryKey: ['gifts', 'catalog', selectedCategory],
+    queryFn: () =>
+      api.listGiftCatalog(selectedCategory === 'all' ? undefined : selectedCategory),
   });
 
   const walletQuery = useQuery({
@@ -58,33 +69,40 @@ export default function GiftSelectionScreen() {
     queryFn: api.getWallet,
   });
 
-  const participantsQuery = useQuery({
-    queryKey: ['room', id, 'participants'],
-    queryFn: () => api.listRoomParticipants(id),
+  const recipientsQuery = useQuery({
+    queryKey: ['room', id, 'gift-recipients'],
+    queryFn: () => api.listRoomGiftRecipients(id),
     enabled: Boolean(id),
+    refetchInterval: 8000,
   });
 
   const giftFeedQuery = useQuery({
     queryKey: ['room', id, 'gifts'],
     queryFn: () => api.listRoomGiftFeed(id),
     enabled: Boolean(id),
-    refetchInterval: 5000,
+    refetchInterval: 8000,
   });
 
-  const recipients = useMemo(() => {
-    const speakers = participantsQuery.data?.speakers ?? [];
-    const listeners = participantsQuery.data?.listeners ?? [];
-    return [...speakers, ...listeners].filter((p) => p.userId !== user?.id);
-  }, [participantsQuery.data, user?.id]);
+  const recipients = useMemo(
+    () => (recipientsQuery.data?.recipients ?? []).filter((p) => p.userId !== user?.id),
+    [recipientsQuery.data?.recipients, user?.id],
+  );
 
   useEffect(() => {
-    if (!recipientId && recipients.length > 0) {
+    if (recipients.length === 0) {
+      if (recipientId) setRecipientId('');
+      return;
+    }
+    const stillEligible = recipients.some((r) => r.userId === recipientId);
+    if (!stillEligible) {
       setRecipientId(recipients[0]!.userId);
     }
   }, [recipientId, recipients]);
 
+  const categories = categoriesQuery.data?.categories ?? [];
   const gifts = (catalogQuery.data?.gifts ?? []).filter((g) => g.active);
   const selectedGift = gifts.find((g) => g.id === selectedGiftId) ?? null;
+  const selectedRecipient = recipients.find((r) => r.userId === recipientId) ?? null;
   const balance = walletQuery.data?.coinBalance ?? user?.coinBalance ?? 0;
   const totalCost = selectedGift ? selectedGift.coinCost * quantity : 0;
   const insufficient = selectedGift ? balance < totalCost : false;
@@ -103,12 +121,18 @@ export default function GiftSelectionScreen() {
         idempotencyKey: stableIdempotencyKey,
       }),
     onSuccess: (res) => {
+      setConfirmOpen(false);
       if (user) setUser({ ...user, coinBalance: res.newBalance });
-      setSentNotice(`Sent ${quantity}x ${res.giftName ?? selectedGift?.name ?? 'gift'}!`);
+      setSentNotice(
+        res.idempotentReplay
+          ? `Gift already recorded (${res.giftName}) — wallet balance ${res.newBalance} coins.`
+          : `Sent ${quantity}x ${res.giftName ?? selectedGift?.name ?? 'gift'}!`,
+      );
       setAttemptNonce(Date.now());
       void queryClient.invalidateQueries({ queryKey: ['wallet'] });
       void queryClient.invalidateQueries({ queryKey: ['room', id, 'gifts'] });
       void queryClient.invalidateQueries({ queryKey: ['room', id, 'messages'] });
+      void queryClient.invalidateQueries({ queryKey: ['gifts', 'history'] });
     },
   });
 
@@ -116,9 +140,10 @@ export default function GiftSelectionScreen() {
     setIsRefreshing(true);
     try {
       await Promise.all([
+        categoriesQuery.refetch(),
         catalogQuery.refetch(),
         walletQuery.refetch(),
-        participantsQuery.refetch(),
+        recipientsQuery.refetch(),
         giftFeedQuery.refetch(),
       ]);
     } finally {
@@ -126,8 +151,11 @@ export default function GiftSelectionScreen() {
     }
   };
 
-  const isLoading = catalogQuery.isPending || walletQuery.isPending || participantsQuery.isPending;
-  const firstError = catalogQuery.error ?? walletQuery.error ?? participantsQuery.error;
+  const isLoading =
+    (catalogQuery.isPending && !catalogQuery.data) ||
+    (walletQuery.isPending && !walletQuery.data) ||
+    (recipientsQuery.isPending && !recipientsQuery.data);
+  const firstError = catalogQuery.error ?? walletQuery.error ?? recipientsQuery.error;
   const recentGifts = giftFeedQuery.data?.gifts ?? [];
 
   return (
@@ -155,9 +183,10 @@ export default function GiftSelectionScreen() {
             <Text style={styles.stateBody}>{getErrorMessage(firstError)}</Text>
             <Pressable
               onPress={() => {
+                void categoriesQuery.refetch();
                 void catalogQuery.refetch();
                 void walletQuery.refetch();
-                void participantsQuery.refetch();
+                void recipientsQuery.refetch();
               }}
               accessibilityRole="button"
               style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
@@ -188,7 +217,7 @@ export default function GiftSelectionScreen() {
             </View>
           ) : null}
 
-          {sendMutation.isError ? (
+          {sendMutation.isError && !confirmOpen ? (
             <View style={styles.errorBanner}>
               <AlertCircle size={16} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
               <Text style={styles.errorBannerText}>{getErrorMessage(sendMutation.error)}</Text>
@@ -196,12 +225,13 @@ export default function GiftSelectionScreen() {
           ) : null}
 
           <View style={styles.section}>
-            <Text style={styles.sectionLabel}>1. SELECT RECIPIENT</Text>
+            <Text style={styles.sectionLabel}>1. SELECT ELIGIBLE RECIPIENT</Text>
             <RecipientCarousel
               recipients={recipients}
               selectedId={recipientId}
               onSelect={(uid) => {
                 setRecipientId(uid);
+                setAttemptNonce(Date.now());
                 setSentNotice(null);
                 if (sendMutation.isError) sendMutation.reset();
               }}
@@ -209,12 +239,36 @@ export default function GiftSelectionScreen() {
           </View>
 
           <View style={styles.section}>
-            <Text style={styles.sectionLabel}>2. CHOOSE GIFT</Text>
+            <View style={styles.sectionHeadRow}>
+              <Text style={styles.sectionLabel}>2. CHOOSE GIFT</Text>
+              <Pressable
+                onPress={() => router.push('/gifts?tab=sent' as never)}
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.historyLinkPill, pressed && styles.pressed]}
+              >
+                <History size={12} color={colors.accent.primaryText} />
+                <Text style={styles.historyLinkText}>My Gift History</Text>
+              </Pressable>
+            </View>
+
+            <GiftCategoryTabs
+              categories={categories}
+              selectedCategory={selectedCategory}
+              onSelectCategory={(cat) => {
+                setSelectedCategory(cat);
+                setSelectedGiftId('');
+                setAttemptNonce(Date.now());
+                setSentNotice(null);
+                if (sendMutation.isError) sendMutation.reset();
+              }}
+            />
+
             <GiftCatalogGrid
               gifts={gifts}
               selectedGiftId={selectedGiftId}
               onSelectGift={(gid) => {
                 setSelectedGiftId(gid);
+                setAttemptNonce(Date.now());
                 setSentNotice(null);
                 if (sendMutation.isError) sendMutation.reset();
               }}
@@ -227,14 +281,19 @@ export default function GiftSelectionScreen() {
             balance={balance}
             totalCost={totalCost}
             insufficient={insufficient}
-            hasRecipient={Boolean(recipientId)}
+            hasRecipient={Boolean(selectedRecipient)}
             sending={sendMutation.isPending}
             onSelectQuantity={(q) => {
               setQuantity(q);
+              setAttemptNonce(Date.now());
               if (sendMutation.isError) sendMutation.reset();
             }}
             onOpenWallet={() => router.push('/wallet')}
-            onSendGift={() => sendMutation.mutate()}
+            onSendGift={() => {
+              if (!selectedGift || !selectedRecipient || insufficient) return;
+              if (sendMutation.isError) sendMutation.reset();
+              setConfirmOpen(true);
+            }}
           />
 
           <RoomGiftFeedSection
@@ -248,6 +307,27 @@ export default function GiftSelectionScreen() {
           />
         </ScrollView>
       )}
+
+      <GiftConfirmationModal
+        visible={confirmOpen}
+        gift={selectedGift}
+        recipient={selectedRecipient}
+        quantity={quantity}
+        balance={balance}
+        totalCost={totalCost}
+        sending={sendMutation.isPending}
+        errorMessage={sendMutation.isError ? getErrorMessage(sendMutation.error) : undefined}
+        onConfirm={() => {
+          if (!sendMutation.isPending) {
+            sendMutation.mutate();
+          }
+        }}
+        onCancel={() => {
+          if (!sendMutation.isPending) {
+            setConfirmOpen(false);
+          }
+        }}
+      />
     </StudioBackdrop>
   );
 }
@@ -308,9 +388,29 @@ const styles = StyleSheet.create({
   section: {
     gap: spacing[1],
   },
+  sectionHeadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
   sectionLabel: {
     ...typography.overline,
     color: colors.text.secondary,
+  },
+  historyLinkPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.full,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+  },
+  historyLinkText: {
+    ...typography.micro,
+    color: colors.accent.primaryText,
   },
   successBanner: {
     flexDirection: 'row',

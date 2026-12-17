@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -12,9 +13,6 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import * as Facebook from 'expo-auth-session/providers/facebook';
-import * as Google from 'expo-auth-session/providers/google';
-import * as WebBrowser from 'expo-web-browser';
 import {
   AlertCircle,
   ArrowLeft,
@@ -34,21 +32,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { useSession } from '@/context/session';
-import { api, getErrorMessage } from '@/services/api';
+import { ApiError, getErrorMessage } from '@/services/api';
 import {
-  checkEmailVerificationStatus,
-  confirmPasswordResetWithCode,
-  getOAuthClientConfig,
-  isFirebaseConfigured,
+  AccountConflictNeedsLinkingError,
   mapFirebaseAuthError,
-  registerWithEmailPassword,
-  sendPasswordReset,
-  sendVerificationEmailToCurrentUser,
-  signInWithEmailPassword,
-  signInWithFacebookAccessToken,
-  signInWithFacebookPopup,
-  signInWithGoogleCredentialTokens,
-  signInWithGooglePopup,
   signOutFirebase,
 } from '@/services/firebaseAuth';
 import {
@@ -62,9 +49,7 @@ import {
   spacing,
   typography,
 } from '@/theme';
-import { emailSchema, passwordSchema } from '@/types/api';
-
-WebBrowser.maybeCompleteAuthSession();
+import { type AuthTokens, emailSchema, passwordSchema } from '@/types/api';
 
 type AuthMode = 'login' | 'register' | 'verify_email' | 'forgot_password' | 'reset_confirm';
 type BusyAction =
@@ -172,10 +157,18 @@ function EmailField({
 export default function ConsolidatedAuthScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { setAuthenticatedSession } = useSession();
-
-  const firebaseReady = isFirebaseConfigured();
-  const oauthConfig = useMemo(() => getOAuthClientConfig(), []);
+  const {
+    signUpWithEmail,
+    signInWithEmail,
+    signInWithGoogle,
+    signInWithFacebook,
+    sendPasswordResetEmail,
+    confirmPasswordReset,
+    sendEmailVerification,
+    checkEmailVerification,
+    pendingAccountLink,
+    clearPendingProviderLink,
+  } = useSession();
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
@@ -191,23 +184,8 @@ export default function ConsolidatedAuthScreen() {
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [policySheetVisible, setPolicySheetVisible] = useState(false);
-
-  const [googleRequest, googleResponse, promptGoogleAuth] = Google.useIdTokenAuthRequest({
-    clientId: oauthConfig.googleWebClientId || 'unconfigured-google-client',
-    webClientId: oauthConfig.googleWebClientId || 'unconfigured-google-web-client',
-    androidClientId:
-      oauthConfig.googleAndroidClientId ||
-      oauthConfig.googleWebClientId ||
-      'unconfigured-google-android-client',
-    iosClientId:
-      oauthConfig.googleIosClientId ||
-      oauthConfig.googleWebClientId ||
-      'unconfigured-google-ios-client',
-  });
-
-  const [facebookRequest, facebookResponse, promptFacebookAuth] = Facebook.useAuthRequest({
-    clientId: oauthConfig.facebookAppId || 'unconfigured-facebook-app-id',
-  });
+  const busyActionRef = useRef<BusyAction>(null);
+  busyActionRef.current = busyAction;
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -215,9 +193,7 @@ export default function ConsolidatedAuthScreen() {
     return () => clearTimeout(timer);
   }, [resendCooldown]);
 
-  const exchangeFirebaseIdToken = async (idToken: string) => {
-    const tokens = await api.verifyFirebaseToken(idToken, `${Platform.OS} app`);
-    await setAuthenticatedSession(tokens);
+  const navigateAfterAuth = (tokens: AuthTokens) => {
     if (tokens.isNewUser || !tokens.user.profileCompleted) {
       router.replace('/(auth)/profile-setup');
     } else {
@@ -225,72 +201,52 @@ export default function ConsolidatedAuthScreen() {
     }
   };
 
-  useEffect(() => {
-    if (!googleResponse) return;
-    if (googleResponse.type === 'cancel' || googleResponse.type === 'dismiss') {
-      setBusyAction(null);
-      return;
-    }
-    if (googleResponse.type !== 'success') {
-      setBusyAction(null);
-      setErrorMessage('Google Sign-In could not be completed. Please try again.');
-      return;
-    }
-
-    const idToken =
-      googleResponse.params?.id_token ?? googleResponse.authentication?.idToken ?? null;
-    const accessToken =
-      googleResponse.authentication?.accessToken ?? googleResponse.params?.access_token ?? null;
-
-    setBusyAction('google');
-    setErrorMessage(null);
-    void (async () => {
-      try {
-        const res = await signInWithGoogleCredentialTokens({ idToken, accessToken });
-        await exchangeFirebaseIdToken(res.idToken);
-      } catch (error) {
-        setErrorMessage(getFriendlyError(error));
-      } finally {
-        setBusyAction(null);
-      }
-    })();
-  }, [googleResponse]);
+  const checkVerificationRef = useRef(checkEmailVerification);
+  checkVerificationRef.current = checkEmailVerification;
+  const navigateAfterAuthRef = useRef(navigateAfterAuth);
+  navigateAfterAuthRef.current = navigateAfterAuth;
 
   useEffect(() => {
-    if (!facebookResponse) return;
-    if (facebookResponse.type === 'cancel' || facebookResponse.type === 'dismiss') {
-      setBusyAction(null);
-      return;
-    }
-    if (facebookResponse.type !== 'success') {
-      setBusyAction(null);
-      setErrorMessage('Facebook Sign-In could not be completed. Please try again.');
-      return;
-    }
-
-    const accessToken =
-      facebookResponse.authentication?.accessToken ?? facebookResponse.params?.access_token ?? '';
-
-    setBusyAction('facebook');
-    setErrorMessage(null);
-    void (async () => {
-      try {
-        const res = await signInWithFacebookAccessToken(accessToken);
-        await exchangeFirebaseIdToken(res.idToken);
-      } catch (error) {
-        setErrorMessage(getFriendlyError(error));
-      } finally {
-        setBusyAction(null);
-      }
-    })();
-  }, [facebookResponse]);
+    if (mode !== 'verify_email') return;
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active' || busyActionRef.current !== null) return;
+      setBusyAction('check_verify');
+      setErrorMessage(null);
+      void (async () => {
+        try {
+          const res = await checkVerificationRef.current();
+          if (res.verified && res.tokens) {
+            navigateAfterAuthRef.current(res.tokens);
+          }
+        } catch {
+          // Keep user on verification screen until manual retry succeeds
+        } finally {
+          setBusyAction(null);
+        }
+      })();
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [mode]);
 
   const getFriendlyError = (error: unknown): string => {
-    const firebaseCode =
+    if (error instanceof AccountConflictNeedsLinkingError) {
+      return error.message;
+    }
+    if (error instanceof ApiError) {
+      return getErrorMessage(error);
+    }
+    const code =
       typeof error === 'object' && error !== null && 'code' in error
         ? String((error as { code?: unknown }).code ?? '')
         : '';
-    if (firebaseCode.startsWith('auth/')) {
+    if (
+      code.startsWith('auth/') ||
+      code === 'DEVELOPER_ERROR' ||
+      code === 'PLAY_SERVICES_NOT_AVAILABLE' ||
+      code === 'IN_PROGRESS'
+    ) {
       return mapFirebaseAuthError(error);
     }
     return getErrorMessage(error);
@@ -328,23 +284,19 @@ export default function ConsolidatedAuthScreen() {
     setErrorMessage(null);
     setInfoMessage(null);
     if (!emailCheck.success || !password) return;
-    if (!firebaseReady) {
-      setErrorMessage(
-        'Firebase Auth is not configured yet. Add EXPO_PUBLIC_FIREBASE_* values in android-app/.env.',
-      );
-      return;
-    }
 
     setBusyAction('email_login');
     try {
-      const res = await signInWithEmailPassword(emailCheck.data, password);
+      const res = await signInWithEmail(emailCheck.data, password);
       if (res.status === 'needs_verification') {
         setPendingEmail(res.email);
         setInfoMessage('Verify your email link first, then tap Continue below.');
         setMode('verify_email');
         return;
       }
-      await exchangeFirebaseIdToken(res.idToken);
+      if (res.status === 'authenticated') {
+        navigateAfterAuth(res.tokens);
+      }
     } catch (error) {
       setErrorMessage(getFriendlyError(error));
     } finally {
@@ -357,16 +309,10 @@ export default function ConsolidatedAuthScreen() {
     setErrorMessage(null);
     setInfoMessage(null);
     if (!emailCheck.success || !passwordRuleCheck.success || password !== confirmPassword) return;
-    if (!firebaseReady) {
-      setErrorMessage(
-        'Firebase Auth is not configured yet. Add EXPO_PUBLIC_FIREBASE_* values in android-app/.env.',
-      );
-      return;
-    }
 
     setBusyAction('email_register');
     try {
-      const outcome = await registerWithEmailPassword(emailCheck.data, password);
+      const outcome = await signUpWithEmail(emailCheck.data, password);
       setPendingEmail(outcome.email);
       setResendCooldown(30);
       setInfoMessage(`Verification link sent to ${outcome.email}.`);
@@ -383,14 +329,14 @@ export default function ConsolidatedAuthScreen() {
     setInfoMessage(null);
     setBusyAction('check_verify');
     try {
-      const res = await checkEmailVerificationStatus();
-      if (!res.verified) {
+      const res = await checkEmailVerification();
+      if (!res.verified || !res.tokens) {
         setErrorMessage(
           'Your email is still unverified. Click the link in your inbox, then try again.',
         );
         return;
       }
-      await exchangeFirebaseIdToken(res.idToken);
+      navigateAfterAuth(res.tokens);
     } catch (error) {
       setErrorMessage(getFriendlyError(error));
     } finally {
@@ -404,7 +350,7 @@ export default function ConsolidatedAuthScreen() {
     setInfoMessage(null);
     setBusyAction('resend_verify');
     try {
-      await sendVerificationEmailToCurrentUser();
+      await sendEmailVerification();
       setResendCooldown(30);
       setInfoMessage(`Verification email resent to ${pendingEmail || email}.`);
     } catch (error) {
@@ -419,16 +365,10 @@ export default function ConsolidatedAuthScreen() {
     setErrorMessage(null);
     setInfoMessage(null);
     if (!emailCheck.success) return;
-    if (!firebaseReady) {
-      setErrorMessage(
-        'Firebase Auth is not configured yet. Add EXPO_PUBLIC_FIREBASE_* values in android-app/.env.',
-      );
-      return;
-    }
 
     setBusyAction('send_reset');
     try {
-      await sendPasswordReset(emailCheck.data);
+      await sendPasswordResetEmail(emailCheck.data);
       setInfoMessage(`Password reset instructions sent to ${emailCheck.data}.`);
     } catch (error) {
       setErrorMessage(getFriendlyError(error));
@@ -445,7 +385,7 @@ export default function ConsolidatedAuthScreen() {
 
     setBusyAction('confirm_reset');
     try {
-      await confirmPasswordResetWithCode(resetCode, password);
+      await confirmPasswordReset(resetCode, password);
       setResetCode('');
       setPassword('');
       setConfirmPassword('');
@@ -461,82 +401,32 @@ export default function ConsolidatedAuthScreen() {
   const handleGoogleSignIn = async () => {
     setErrorMessage(null);
     setInfoMessage(null);
-    if (!firebaseReady) {
-      setErrorMessage(
-        'Firebase Auth is not configured yet. Add EXPO_PUBLIC_FIREBASE_* values in android-app/.env.',
-      );
-      return;
-    }
-
-    if (Platform.OS === 'web') {
-      setBusyAction('google');
-      try {
-        const res = await signInWithGooglePopup();
-        await exchangeFirebaseIdToken(res.idToken);
-      } catch (error) {
-        setErrorMessage(getFriendlyError(error));
-      } finally {
-        setBusyAction(null);
-      }
-      return;
-    }
-
-    if (
-      !oauthConfig.googleWebClientId &&
-      !oauthConfig.googleAndroidClientId &&
-      !oauthConfig.googleIosClientId
-    ) {
-      setErrorMessage(
-        'Google OAuth client ID is not configured. Set EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID / EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID.',
-      );
-      return;
-    }
-
     setBusyAction('google');
     try {
-      await promptGoogleAuth();
+      const outcome = await signInWithGoogle();
+      if (outcome.status === 'authenticated') {
+        navigateAfterAuth(outcome.tokens);
+      }
     } catch (error) {
-      setBusyAction(null);
       setErrorMessage(getFriendlyError(error));
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleFacebookSignIn = async () => {
     setErrorMessage(null);
     setInfoMessage(null);
-    if (!firebaseReady) {
-      setErrorMessage(
-        'Firebase Auth is not configured yet. Add EXPO_PUBLIC_FIREBASE_* values in android-app/.env.',
-      );
-      return;
-    }
-
-    if (Platform.OS === 'web') {
-      setBusyAction('facebook');
-      try {
-        const res = await signInWithFacebookPopup();
-        await exchangeFirebaseIdToken(res.idToken);
-      } catch (error) {
-        setErrorMessage(getFriendlyError(error));
-      } finally {
-        setBusyAction(null);
-      }
-      return;
-    }
-
-    if (!oauthConfig.facebookAppId) {
-      setErrorMessage(
-        'Facebook App ID is not configured. Set EXPO_PUBLIC_FACEBOOK_APP_ID in android-app/.env.',
-      );
-      return;
-    }
-
     setBusyAction('facebook');
     try {
-      await promptFacebookAuth();
+      const outcome = await signInWithFacebook();
+      if (outcome.status === 'authenticated') {
+        navigateAfterAuth(outcome.tokens);
+      }
     } catch (error) {
-      setBusyAction(null);
       setErrorMessage(getFriendlyError(error));
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -551,7 +441,7 @@ export default function ConsolidatedAuthScreen() {
       <View style={styles.socialButtonsRow}>
         <Pressable
           onPress={() => void handleGoogleSignIn()}
-          disabled={isBusy || (Platform.OS !== 'web' && !googleRequest)}
+          disabled={isBusy}
           accessibilityRole="button"
           accessibilityLabel="Continue with Google"
           style={({ pressed }) => [
@@ -574,7 +464,7 @@ export default function ConsolidatedAuthScreen() {
 
         <Pressable
           onPress={() => void handleFacebookSignIn()}
-          disabled={isBusy || (Platform.OS !== 'web' && !facebookRequest)}
+          disabled={isBusy}
           accessibilityRole="button"
           accessibilityLabel="Continue with Facebook"
           style={({ pressed }) => [
@@ -671,6 +561,22 @@ export default function ConsolidatedAuthScreen() {
               <View style={styles.infoBanner}>
                 <CheckCircle2 size={16} color={colors.status.live} />
                 <Text style={styles.infoBannerText}>{infoMessage}</Text>
+              </View>
+            ) : null}
+
+            {pendingAccountLink ? (
+              <View style={styles.infoBanner}>
+                <ShieldCheck size={16} color={colors.accent.highlight} />
+                <View style={styles.flex}>
+                  <Text style={styles.infoBannerText}>
+                    Sign in with your original method for{' '}
+                    {pendingAccountLink.email ?? 'this account'} to safely link{' '}
+                    {pendingAccountLink.attemptedProvider === 'google' ? 'Google' : 'Facebook'}.
+                  </Text>
+                </View>
+                <Pressable onPress={clearPendingProviderLink} hitSlop={8} accessibilityRole="button">
+                  <X size={15} color={colors.text.secondary} />
+                </Pressable>
               </View>
             ) : null}
 

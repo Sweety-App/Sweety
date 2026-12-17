@@ -41,7 +41,7 @@ export function CreateRoomStudioHero({
 }: CreateRoomStudioHeroProps) {
   const cover = getPresetRoomCover(coverImageId);
   const palette = categoryPalette[category];
-  const displayTitle = title.trim() || 'Your Voice Lounge Title';
+  const displayTitle = title.trim() || 'Title';
 
   return (
     <View style={styles.wrap}>
@@ -66,12 +66,11 @@ export function CreateRoomStudioHero({
 
         <View style={styles.headerCopy}>
           <View style={styles.eyebrowRow}>
-            <Sparkles size={13} strokeWidth={2.1} color={colors.accent.highlight} />
             <Text style={styles.eyebrow}>OPEN YOUR MICROPHONE</Text>
           </View>
-          <Text style={styles.heading}>Host a Voice Stage</Text>
+          <Text style={styles.heading}>Create a Room</Text>
           <Text style={styles.subheading}>
-            Set the vibe, configure stage seats, and invite people in seconds.
+            Where Voices Become Friendships.
           </Text>
         </View>
       </View>

@@ -90,12 +90,6 @@ export const categoryPalette = {
     border: 'rgba(255, 59, 157, 0.42)',
     icon: 'heart-handshake',
   },
-  tech: {
-    accent: '#38BDF8',
-    tint: 'rgba(56, 189, 248, 0.18)',
-    border: 'rgba(56, 189, 248, 0.42)',
-    icon: 'cpu',
-  },
   music: {
     accent: '#C084FF',
     tint: 'rgba(192, 132, 255, 0.18)',

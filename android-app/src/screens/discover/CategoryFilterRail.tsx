@@ -48,7 +48,6 @@ const CATEGORY_LABELS: Record<RoomCategory | 'all', string> = {
   all: 'All Stages',
   general: 'General',
   friendship: 'Friendship',
-  tech: 'Tech',
   music: 'Music',
   languages: 'Languages',
   gaming: 'Gaming',
@@ -63,8 +62,6 @@ function renderCategoryIcon(category: RoomCategory | 'all', active: boolean, acc
       return <Sparkles size={size} strokeWidth={iconTokens.strokeWidth} color={color} />;
     case 'friendship':
       return <HeartHandshake size={size} strokeWidth={iconTokens.strokeWidth} color={color} />;
-    case 'tech':
-      return <Cpu size={size} strokeWidth={iconTokens.strokeWidth} color={color} />;
     case 'music':
       return <Music2 size={size} strokeWidth={iconTokens.strokeWidth} color={color} />;
     case 'languages':
@@ -119,13 +116,13 @@ export function CategoryFilterRail({
                 styles.categoryPill,
                 isSelected
                   ? {
-                      backgroundColor: palette?.accent ?? colors.accent.primary,
-                      borderColor: 'rgba(255, 255, 255, 0.35)',
-                    }
+                    backgroundColor: palette?.accent ?? colors.accent.primary,
+                    borderColor: 'rgba(255, 255, 255, 0.35)',
+                  }
                   : {
-                      backgroundColor: palette?.tint ?? colors.bg.surface,
-                      borderColor: palette?.border ?? colors.border.subtle,
-                    },
+                    backgroundColor: palette?.tint ?? colors.bg.surface,
+                    borderColor: palette?.border ?? colors.border.subtle,
+                  },
                 pressed && styles.pressed,
               ]}
             >

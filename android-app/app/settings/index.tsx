@@ -10,6 +10,7 @@ import {
   Lock,
   LogOut,
   ShieldAlert,
+  Trash2,
   UserCheck,
 } from 'lucide-react-native';
 import { colors, fontWeights, iconTokens, spacing, typography } from '@/constants/theme';
@@ -19,8 +20,8 @@ import { AppButton, ConfirmDialog, ScreenHeader, ScreenShell, StatusBanner } fro
 
 export default function SettingsScreen() {
   const router = useRouter();
-  const { user, signOut, signOutAllDevices } = useSession();
-  const [confirmMode, setConfirmMode] = useState<'single' | 'all' | null>(null);
+  const { user, signOut, signOutAllDevices, deleteAccount } = useSession();
+  const [confirmMode, setConfirmMode] = useState<'single' | 'all' | 'delete' | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -28,7 +29,9 @@ export default function SettingsScreen() {
     setSigningOut(true);
     setActionError(null);
     try {
-      if (confirmMode === 'all') {
+      if (confirmMode === 'delete') {
+        await deleteAccount();
+      } else if (confirmMode === 'all') {
         await signOutAllDevices();
       } else {
         await signOut();
@@ -140,6 +143,25 @@ export default function SettingsScreen() {
                 color={colors.text.muted}
               />
             </Pressable>
+            <Pressable
+              disabled={signingOut}
+              onPress={() => setConfirmMode('delete')}
+              style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+            >
+              <View style={styles.rowLeft}>
+                <Trash2
+                  size={20}
+                  strokeWidth={iconTokens.strokeWidth}
+                  color={colors.status.danger}
+                />
+                <Text style={styles.signOutText}>Delete Account</Text>
+              </View>
+              <ChevronRight
+                size={18}
+                strokeWidth={iconTokens.strokeWidth}
+                color={colors.text.muted}
+              />
+            </Pressable>
           </View>
         </View>
 
@@ -159,13 +181,27 @@ export default function SettingsScreen() {
 
       <ConfirmDialog
         visible={Boolean(confirmMode)}
-        title={confirmMode === 'all' ? 'Sign out on all devices?' : 'Sign out of Sweety?'}
-        body={
-          confirmMode === 'all'
-            ? 'This revokes every active session on all devices immediately.'
-            : 'You will disconnect from any active room and will need to sign back in to continue.'
+        title={
+          confirmMode === 'delete'
+            ? 'Delete your Sweety account?'
+            : confirmMode === 'all'
+              ? 'Sign out on all devices?'
+              : 'Sign out of Sweety?'
         }
-        confirmLabel={confirmMode === 'all' ? 'Revoke All Sessions' : 'Sign Out'}
+        body={
+          confirmMode === 'delete'
+            ? 'This permanently removes your Firebase sign-in identity and deactivates your profile, friends, and active room participation.'
+            : confirmMode === 'all'
+              ? 'This revokes every active session on all devices immediately.'
+              : 'You will disconnect from any active room and will need to sign back in to continue.'
+        }
+        confirmLabel={
+          confirmMode === 'delete'
+            ? 'Delete Account'
+            : confirmMode === 'all'
+              ? 'Revoke All Sessions'
+              : 'Sign Out'
+        }
         loading={signingOut}
         onConfirm={() => void handleSignOut()}
         onCancel={() => setConfirmMode(null)}

@@ -39,31 +39,25 @@ const FEATURED_TILES: readonly {
   tagline: string;
   gradientColors: readonly [string, string];
 }[] = [
-  {
-    category: 'music',
-    title: 'Music & Jam',
-    tagline: 'Late-night sessions',
-    gradientColors: ['#341463', '#190E33'],
-  },
-  {
-    category: 'friendship',
-    title: 'Friendship',
-    tagline: 'Meet warm voices',
-    gradientColors: ['#4B123F', '#1B0E2E'],
-  },
-  {
-    category: 'tech',
-    title: 'Tech & Builders',
-    tagline: 'Code, AI & ship',
-    gradientColors: ['#103554', '#130F2E'],
-  },
-  {
-    category: 'gaming',
-    title: 'Gaming Squad',
-    tagline: 'Co-op & comms',
-    gradientColors: ['#4D1437', '#1C0D2C'],
-  },
-];
+    {
+      category: 'music',
+      title: 'Music & Jam',
+      tagline: 'Late-night sessions',
+      gradientColors: ['#341463', '#190E33'],
+    },
+    {
+      category: 'friendship',
+      title: 'Friendship',
+      tagline: 'Meet warm voices',
+      gradientColors: ['#4B123F', '#1B0E2E'],
+    },
+    {
+      category: 'gaming',
+      title: 'Gaming Squad',
+      tagline: 'Co-op & comms',
+      gradientColors: ['#4D1437', '#1C0D2C'],
+    },
+  ];
 
 const QUICK_CHIPS: readonly { category: RoomCategory; label: string }[] = ROOM_CATEGORIES.map(
   (category) => ({
@@ -76,8 +70,6 @@ function renderTopicIcon(category: RoomCategory, color: string, size: number) {
   switch (category) {
     case 'friendship':
       return <HeartHandshake size={size} strokeWidth={iconTokens.strokeWidth} color={color} />;
-    case 'tech':
-      return <Cpu size={size} strokeWidth={iconTokens.strokeWidth} color={color} />;
     case 'music':
       return <Music2 size={size} strokeWidth={iconTokens.strokeWidth} color={color} />;
     case 'languages':
@@ -145,9 +137,6 @@ export function PopularTopicsSection({
             borderRadius={radii.lg}
             style={styles.emptyRecentCard}
           >
-            <View style={styles.emptyOrb}>
-              <Sparkles size={20} strokeWidth={iconTokens.strokeWidth} color={colors.accent.highlight} />
-            </View>
             <View style={styles.emptyCopy}>
               <Text style={styles.emptyTitle}>Nothing searched yet</Text>
               <Text style={styles.emptyBody}>

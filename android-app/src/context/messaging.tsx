@@ -26,7 +26,13 @@ import {
   MessagingSocketClient,
   type MessagingSocketConnectionState,
 } from '@/services/realtime/messagingSocket';
-import type { DmMessage, DmThreadSummary, RoomChatMessage } from '@/types/api';
+import type {
+  DmMessage,
+  DmThreadSummary,
+  RoomChatMessage,
+  RoomGiftDeliveredEvent,
+  RoomGiftFeedItem,
+} from '@/types/api';
 
 type RoomMessagesCache = {
   messages: RoomChatMessage[];
@@ -41,6 +47,11 @@ type DmMessagesCache = {
   syncCursor?: string | null;
 };
 
+type RoomGiftFeedCache = {
+  gifts: RoomGiftFeedItem[];
+  nextCursor?: string | null;
+};
+
 type DmInboxCache = {
   threads: DmThreadSummary[];
   nextCursor?: string | null;
@@ -50,6 +61,8 @@ interface MessagingContextValue {
   connectionState: MessagingSocketConnectionState;
   outbox: PendingOutboxSnapshot;
   confirmedKeys: ReadonlySet<string>;
+  roomGiftAlerts: Record<string, RoomGiftDeliveredEvent[]>;
+  dismissRoomGiftAlert: (roomId: string, giftTransactionId: string) => void;
   subscribeRoom: (roomId: string, syncCursor?: string | null) => void;
   unsubscribeRoom: (roomId: string) => void;
   updateRoomSyncCursor: (roomId: string, syncCursor?: string | null) => void;
@@ -110,11 +123,15 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     useState<MessagingSocketConnectionState>('disconnected');
   const [outbox, setOutbox] = useState<PendingOutboxSnapshot>(EMPTY_OUTBOX);
   const [confirmedKeys, setConfirmedKeys] = useState<Set<string>>(() => new Set());
+  const [roomGiftAlerts, setRoomGiftAlerts] = useState<Record<string, RoomGiftDeliveredEvent[]>>(
+    {},
+  );
 
   const outboxRef = useRef<PendingOutboxSnapshot>(EMPTY_OUTBOX);
   const userRef = useRef(user);
   userRef.current = user;
   const inflightKeysRef = useRef<Set<string>>(new Set());
+  const seenGiftIdsRef = useRef<Set<string>>(new Set());
 
   const socketRef = useRef<MessagingSocketClient | null>(null);
   if (!socketRef.current) {
@@ -145,6 +162,20 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       const next = new Set(prev);
       next.add(key);
       return next;
+    });
+  }, []);
+
+  const dismissRoomGiftAlert = useCallback((roomId: string, giftTransactionId: string) => {
+    setRoomGiftAlerts((prev) => {
+      const current = prev[roomId];
+      if (!current) return prev;
+      const next = current.filter((item) => item.giftTransactionId !== giftTransactionId);
+      if (next.length === 0) {
+        const clone = { ...prev };
+        delete clone[roomId];
+        return clone;
+      }
+      return { ...prev, [roomId]: next };
     });
   }, []);
 
@@ -247,6 +278,53 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             ),
           };
         });
+        return;
+      }
+
+      if (event.type === 'room.gift.delivered') {
+        const g = event.gift;
+        if (seenGiftIdsRef.current.has(g.giftTransactionId)) return;
+        seenGiftIdsRef.current.add(g.giftTransactionId);
+
+        queryClient.setQueryData<RoomGiftFeedCache>(['room', event.roomId, 'gifts'], (old) => {
+          const prevList = old?.gifts ?? [];
+          if (prevList.some((item) => item.id === g.giftTransactionId)) return old;
+          const nextItem: RoomGiftFeedItem = {
+            id: g.giftTransactionId,
+            roomId: g.roomId,
+            giftId: g.giftId,
+            giftName: g.giftName,
+            iconKey: g.iconKey,
+            category: g.category,
+            quantity: g.quantity,
+            unitCoinCost: g.unitCoinCost,
+            totalCoinCost: g.totalCoinCost,
+            deliveryStatus: 'delivered',
+            sender: g.sender,
+            recipient: g.recipient,
+            createdAt: g.deliveredAt,
+          };
+          return {
+            gifts: [nextItem, ...prevList],
+            nextCursor: old?.nextCursor ?? null,
+          };
+        });
+
+        setRoomGiftAlerts((prev) => {
+          const queue = prev[event.roomId] ?? [];
+          if (queue.some((q) => q.giftTransactionId === g.giftTransactionId)) return prev;
+          return {
+            ...prev,
+            [event.roomId]: [...queue, g].slice(-5),
+          };
+        });
+
+        const uid = userRef.current?.id;
+        if (uid && (g.sender.id === uid || g.recipient.id === uid)) {
+          void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+          void queryClient.invalidateQueries({ queryKey: ['gifts', 'history'] });
+          void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+        }
         return;
       }
 
@@ -411,6 +489,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       outboxRef.current = EMPTY_OUTBOX;
       setOutbox(EMPTY_OUTBOX);
       setConfirmedKeys(new Set());
+      setRoomGiftAlerts({});
+      seenGiftIdsRef.current.clear();
       return;
     }
 
@@ -524,6 +604,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     connectionState,
     outbox,
     confirmedKeys,
+    roomGiftAlerts,
+    dismissRoomGiftAlert,
     subscribeRoom: (roomId, syncCursor) => socketRef.current?.subscribeRoom(roomId, syncCursor),
     unsubscribeRoom: (roomId) => socketRef.current?.unsubscribeRoom(roomId),
     updateRoomSyncCursor: (roomId, syncCursor) =>

@@ -20,6 +20,9 @@ import {
   type FriendItem,
   type FriendRequestItem,
   type GiftCatalogItem,
+  type GiftCategory,
+  type GiftCategoryItem,
+  type GiftHistoryItem,
   type HostLeavePolicy,
   type NotificationItem,
   type PrivacySettings,
@@ -93,7 +96,9 @@ export class ApiError extends Error {
 
 interface TokenBridge {
   getAccessToken: () => string | null;
+  getFreshAccessToken?: () => Promise<string | null>;
   getRefreshToken: () => string | null;
+  refreshAuthToken?: () => Promise<string | null>;
   onTokensRefreshed: (tokens: { accessToken: string; refreshToken: string }) => Promise<void>;
   onAuthInvalidated: () => Promise<void>;
 }
@@ -316,6 +321,24 @@ function getValidatedBaseUrlForRequest(method: string, path: string): string {
 async function refreshAccessToken(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
 
+  if (tokenBridge.refreshAuthToken) {
+    refreshPromise = (async () => {
+      try {
+        const nextToken = await tokenBridge.refreshAuthToken!();
+        if (!nextToken) {
+          await tokenBridge.onAuthInvalidated();
+          return null;
+        }
+        return nextToken;
+      } catch {
+        return null;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+    return refreshPromise;
+  }
+
   const refreshToken = tokenBridge.getRefreshToken();
   if (!refreshToken) return null;
 
@@ -359,17 +382,24 @@ export async function apiRequest<T>(
   options: {
     method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
     body?: unknown;
+    headers?: Record<string, string>;
     auth?: boolean;
     timeoutMs?: number;
   } = {},
 ): Promise<T> {
-  const { method = 'GET', body, auth = true, timeoutMs = DEFAULT_TIMEOUT_MS } = options;
+  const {
+    method = 'GET',
+    body,
+    headers: customHeaders,
+    auth = true,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+  } = options;
   const baseUrl = getValidatedBaseUrlForRequest(method, path);
   const url = `${baseUrl}${path}`;
 
   const makeHeaders = (token: string | null): Record<string, string> => {
-    const headers: Record<string, string> = {};
-    if (body !== undefined) {
+    const headers: Record<string, string> = { ...(customHeaders ?? {}) };
+    if (body !== undefined && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
     if (auth && token) {
@@ -381,13 +411,15 @@ export async function apiRequest<T>(
   const requestBody: BodyInit | undefined =
     body === undefined ? undefined : JSON.stringify(body);
 
-  const initialToken = tokenBridge.getAccessToken();
+  const initialToken = auth
+    ? ((await tokenBridge.getFreshAccessToken?.()) ?? tokenBridge.getAccessToken())
+    : null;
   let res = await performInstrumentedFetch({
     method,
     url,
     headers: makeHeaders(initialToken),
     body: requestBody,
-    hasAuthToken: Boolean(auth && initialToken),
+    hasAuthToken: Boolean((auth && initialToken) || customHeaders?.Authorization),
     timeoutMs,
   });
 
@@ -560,11 +592,12 @@ function buildSearchPath(
 }
 
 export const api = {
-  // Authentication (Firebase Auth token exchange & session rotation)
+  // Authentication (Firebase ID token Authorization bearer sync)
   verifyFirebaseToken: (idToken: string, deviceLabel?: string) =>
     apiRequest<AuthTokens>('/api/v1/auth/firebase', {
       method: 'POST',
-      body: deviceLabel ? { idToken, deviceLabel } : { idToken },
+      headers: { Authorization: `Bearer ${idToken}` },
+      body: deviceLabel ? { deviceLabel } : {},
       auth: false,
     }),
 
@@ -596,6 +629,8 @@ export const api = {
     bio?: string;
     avatarId?: AvatarId;
   }) => apiRequest<UserMe>('/api/v1/users/me', { method: 'PATCH', body: input }),
+
+  deleteAccount: () => apiRequest<void>('/api/v1/users/me', { method: 'DELETE' }),
 
   getUserProfile: (userId: string) =>
     apiRequest<PublicProfile>(`/api/v1/users/${encodeURIComponent(userId)}`),
@@ -907,6 +942,11 @@ export const api = {
       },
     ),
 
+  listRoomGiftRecipients: (roomId: string) =>
+    apiRequest<{ recipients: RoomParticipant[] }>(
+      `/api/v1/rooms/${encodeURIComponent(roomId)}/gift-recipients`,
+    ),
+
   listRoomGiftFeed: (roomId: string, cursor?: string) =>
     apiRequest<{ gifts: RoomGiftFeedItem[]; nextCursor: string | null }>(
       `/api/v1/rooms/${encodeURIComponent(roomId)}/gifts${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
@@ -917,10 +957,17 @@ export const api = {
     input: { recipientUserId: string; giftId: string; quantity: number; idempotencyKey: string },
   ) =>
     apiRequest<{
-      giftTransactionId?: string;
+      giftTransactionId: string;
+      walletTransactionId?: string;
+      balanceBefore?: number;
       newBalance: number;
-      giftName?: string;
-      totalCost?: number;
+      giftName: string;
+      iconKey?: string;
+      category?: GiftCategory;
+      unitCoinCost?: number;
+      totalCost: number;
+      idempotentReplay?: boolean;
+      deliveryStatus?: string;
     }>(`/api/v1/rooms/${encodeURIComponent(roomId)}/gifts`, {
       method: 'POST',
       body: input,
@@ -1064,16 +1111,66 @@ export const api = {
     }),
 
   // Gifts & Demo Wallet
-  listGiftCatalog: () => apiRequest<{ gifts: GiftCatalogItem[] }>('/api/v1/gifts'),
+  listGiftCategories: () =>
+    apiRequest<{ categories: GiftCategoryItem[] }>('/api/v1/gifts/categories'),
+
+  listGiftCatalog: (category?: GiftCategory) =>
+    apiRequest<{ gifts: GiftCatalogItem[] }>(
+      `/api/v1/gifts${category ? `?category=${encodeURIComponent(category)}` : ''}`,
+    ),
+
+  getGiftDetails: (giftId: string) =>
+    apiRequest<{ gift: GiftCatalogItem }>(`/api/v1/gifts/${encodeURIComponent(giftId)}`),
+
+  listSentGiftHistory: (options?: { cursor?: string | null; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (options?.cursor) qs.set('cursor', options.cursor);
+    if (typeof options?.limit === 'number') qs.set('limit', String(options.limit));
+    const suffix = qs.toString();
+    return apiRequest<{ gifts: GiftHistoryItem[]; nextCursor: string | null }>(
+      `/api/v1/gifts/history/sent${suffix ? `?${suffix}` : ''}`,
+    );
+  },
+
+  listReceivedGiftHistory: (options?: { cursor?: string | null; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (options?.cursor) qs.set('cursor', options.cursor);
+    if (typeof options?.limit === 'number') qs.set('limit', String(options.limit));
+    const suffix = qs.toString();
+    return apiRequest<{ gifts: GiftHistoryItem[]; nextCursor: string | null }>(
+      `/api/v1/gifts/history/received${suffix ? `?${suffix}` : ''}`,
+    );
+  },
+
+  getGiftTransactionDetails: (giftTransactionId: string) =>
+    apiRequest<{ gift: GiftHistoryItem }>(
+      `/api/v1/gifts/transactions/${encodeURIComponent(giftTransactionId)}`,
+    ),
 
   getWallet: () => apiRequest<WalletSummary>('/api/v1/wallet'),
 
   claimDemoRefill: () =>
     apiRequest<WalletSummary>('/api/v1/wallet/demo-topup', { method: 'POST', body: {} }),
 
-  listWalletTransactions: (filter?: 'all' | 'credits' | 'gifts' | 'admin') =>
-    apiRequest<{ transactions: WalletTransaction[]; coinBalance: number }>(
-      `/api/v1/wallet/transactions${filter && filter !== 'all' ? `?filter=${filter}` : ''}`,
+  listWalletTransactions: (
+    filter?: 'all' | 'credits' | 'gifts' | 'admin',
+    options?: { cursor?: string | null; limit?: number },
+  ) => {
+    const qs = new URLSearchParams();
+    if (filter && filter !== 'all') qs.set('filter', filter);
+    if (options?.cursor) qs.set('cursor', options.cursor);
+    if (typeof options?.limit === 'number') qs.set('limit', String(options.limit));
+    const suffix = qs.toString();
+    return apiRequest<{
+      transactions: WalletTransaction[];
+      coinBalance: number;
+      nextCursor: string | null;
+    }>(`/api/v1/wallet/transactions${suffix ? `?${suffix}` : ''}`);
+  },
+
+  getWalletTransactionDetails: (transactionId: string) =>
+    apiRequest<{ transaction: WalletTransaction }>(
+      `/api/v1/wallet/transactions/${encodeURIComponent(transactionId)}`,
     ),
 
   // Activity: Notifications & Invitations

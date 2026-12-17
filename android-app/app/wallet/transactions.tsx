@@ -1,11 +1,40 @@
-import React, { useState } from 'react';
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
-import { useQuery } from '@tanstack/react-query';
-import { History } from 'lucide-react-native';
-import { colors, fontWeights, iconTokens, radii, spacing, typography } from '@/constants/theme';
-import { type WalletTransaction } from '@/types/api';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  Modal,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import {
+  ArrowLeft,
+  ChevronRight,
+  Gift,
+  History,
+  RefreshCw,
+  WifiOff,
+  X,
+} from 'lucide-react-native';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { api, getErrorMessage } from '@/services/api';
-import { EmptyState, ErrorState, LoadingState, ScreenHeader, ScreenShell } from '@/components/ui';
+import {
+  colors,
+  fontWeights,
+  iconTokens,
+  layoutTokens,
+  motion,
+  radii,
+  shadows,
+  spacing,
+  tabularNums,
+  typography,
+} from '@/theme';
+import type { WalletTransaction } from '@/types/api';
 
 const FILTERS = [
   { key: 'all', label: 'All' },
@@ -15,41 +44,99 @@ const FILTERS = [
 ] as const;
 
 export default function TransactionHistoryScreen() {
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]['key']>('all');
+  const router = useRouter();
+  const { txId: initialTxId } = useLocalSearchParams<{ txId?: string }>();
 
-  const txQuery = useQuery({
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]['key']>('all');
+  const [selectedTxId, setSelectedTxId] = useState<string | null>(initialTxId ?? null);
+
+  useEffect(() => {
+    if (initialTxId) setSelectedTxId(initialTxId);
+  }, [initialTxId]);
+
+  const txQuery = useInfiniteQuery({
     queryKey: ['wallet', 'transactions', filter],
-    queryFn: () => api.listWalletTransactions(filter),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) =>
+      api.listWalletTransactions(filter, { cursor: pageParam, limit: 20 }),
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   });
 
-  const transactions = txQuery.data?.transactions ?? [];
+  const detailQuery = useQuery({
+    queryKey: ['wallet', 'transaction', selectedTxId],
+    queryFn: () => api.getWalletTransactionDetails(selectedTxId!),
+    enabled: Boolean(selectedTxId),
+  });
 
-  const renderTx = ({ item }: { item: WalletTransaction }) => (
-    <View style={styles.row}>
-      <View style={styles.copy}>
-        <Text style={styles.desc}>{item.description}</Text>
-        <Text style={styles.meta}>
-          {item.entryType.replace(/_/g, ' ')} · {new Date(item.createdAt).toLocaleString()}
-        </Text>
-      </View>
-      <View style={styles.amounts}>
-        <Text style={[styles.delta, item.delta >= 0 ? styles.credit : styles.debit]}>
-          {item.delta >= 0 ? `+${item.delta}` : item.delta}
-        </Text>
-        <Text style={styles.balanceAfter}>Bal: {item.balanceAfter}</Text>
-      </View>
-    </View>
-  );
+  const transactions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: WalletTransaction[] = [];
+    for (const page of txQuery.data?.pages ?? []) {
+      for (const tx of page.transactions) {
+        if (seen.has(tx.id)) continue;
+        seen.add(tx.id);
+        list.push(tx);
+      }
+    }
+    return list;
+  }, [txQuery.data?.pages]);
+
+  const currentBalance = txQuery.data?.pages[0]?.coinBalance;
+  const detailTx = detailQuery.data?.transaction;
+
+  const renderTx = ({ item }: { item: WalletTransaction }) => {
+    const isCredit = item.delta >= 0;
+    return (
+      <Pressable
+        onPress={() => setSelectedTxId(item.id)}
+        accessibilityRole="button"
+        accessibilityLabel={`${item.description}, ${isCredit ? '+' : ''}${item.delta} coins`}
+        style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+      >
+        <View style={styles.copy}>
+          <Text numberOfLines={1} style={styles.desc}>
+            {item.description}
+          </Text>
+          <Text style={styles.meta}>
+            {item.entryType.replace(/_/g, ' ')} · {item.status ?? 'completed'} ·{' '}
+            {new Date(item.createdAt).toLocaleString()}
+          </Text>
+        </View>
+        <View style={styles.amounts}>
+          <Text style={[styles.delta, tabularNums, isCredit ? styles.credit : styles.debit]}>
+            {isCredit ? `+${item.delta}` : item.delta}
+          </Text>
+          <Text style={[styles.balanceAfter, tabularNums]}>
+            {typeof item.balanceBefore === 'number'
+              ? `${item.balanceBefore} -> ${item.balanceAfter}`
+              : `Bal: ${item.balanceAfter}`}
+          </Text>
+        </View>
+        <ChevronRight size={15} color={colors.text.muted} />
+      </Pressable>
+    );
+  };
 
   return (
-    <ScreenShell>
-      <ScreenHeader
-        title="Transaction History"
-        subtitle={
-          txQuery.data ? `Balance: ${txQuery.data.coinBalance.toLocaleString()} coins` : undefined
-        }
-        fallbackRoute="/wallet"
-      />
+    <StudioBackdrop>
+      <View style={styles.header}>
+        <Pressable
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/wallet'))}
+          accessibilityRole="button"
+          accessibilityLabel="Back to demo wallet"
+          style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
+        >
+          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+        </Pressable>
+        <View style={styles.headerCopy}>
+          <Text style={styles.headerTitle}>Transaction History</Text>
+          <Text style={[styles.headerSubtitle, tabularNums]}>
+            {typeof currentBalance === 'number'
+              ? `Current balance: ${currentBalance.toLocaleString()} demo coins`
+              : 'Authoritative PostgreSQL coin ledger'}
+          </Text>
+        </View>
+      </View>
 
       <View style={styles.filterBar}>
         {FILTERS.map((f) => {
@@ -58,7 +145,13 @@ export default function TransactionHistoryScreen() {
             <Pressable
               key={f.key}
               onPress={() => setFilter(f.key)}
-              style={[styles.filterPill, active && styles.filterPillActive]}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              style={({ pressed }) => [
+                styles.filterPill,
+                active && styles.filterPillActive,
+                pressed && styles.pressed,
+              ]}
             >
               <Text style={[styles.filterText, active && styles.filterTextActive]}>{f.label}</Text>
             </Pressable>
@@ -67,94 +160,332 @@ export default function TransactionHistoryScreen() {
       </View>
 
       {txQuery.isPending ? (
-        <LoadingState rows={5} />
+        <View style={styles.centerBox}>
+          <ActivityIndicator size="large" color={colors.accent.primaryText} />
+          <Text style={styles.loadingText}>Loading transaction ledger...</Text>
+        </View>
       ) : txQuery.isError ? (
-        <ErrorState
-          title="Could not load transactions"
-          message={getErrorMessage(txQuery.error)}
-          onRetry={() => void txQuery.refetch()}
-        />
+        <View style={styles.statePad}>
+          <View style={styles.errorCard}>
+            <WifiOff size={24} color={colors.status.danger} />
+            <Text style={styles.stateTitle}>Could not load transactions</Text>
+            <Text style={styles.stateBody}>{getErrorMessage(txQuery.error)}</Text>
+            <Pressable
+              onPress={() => void txQuery.refetch()}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
+            >
+              <RefreshCw size={15} color={colors.text.primary} />
+              <Text style={styles.retryText}>Retry</Text>
+            </Pressable>
+          </View>
+        </View>
       ) : (
         <FlatList
           data={transactions}
           keyExtractor={(item) => item.id}
           renderItem={renderTx}
-          contentContainerStyle={transactions.length === 0 ? styles.emptyGrow : undefined}
+          onEndReached={() => {
+            if (txQuery.hasNextPage && !txQuery.isFetchingNextPage) {
+              void txQuery.fetchNextPage();
+            }
+          }}
+          onEndReachedThreshold={0.35}
+          contentContainerStyle={
+            transactions.length === 0 ? styles.emptyGrow : styles.listContent
+          }
           refreshControl={
             <RefreshControl
-              refreshing={txQuery.isRefetching}
+              refreshing={txQuery.isRefetching && !txQuery.isFetchingNextPage}
               onRefresh={() => void txQuery.refetch()}
-              tintColor={colors.accent.primary}
+              tintColor={colors.accent.primaryText}
+              colors={[colors.accent.primary, colors.accent.secondary]}
+              progressBackgroundColor={colors.bg.elevated}
             />
           }
+          ListFooterComponent={
+            txQuery.isFetchingNextPage ? (
+              <View style={styles.footerSpinner}>
+                <ActivityIndicator size="small" color={colors.accent.primaryText} />
+              </View>
+            ) : undefined
+          }
           ListEmptyComponent={
-            <EmptyState
-              icon={
-                <History size={24} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
-              }
-              title="No transactions found"
-              body="Demo coin credits and virtual gifts you send will appear in this ledger."
-              actionLabel={filter !== 'all' ? 'Show All Transactions' : undefined}
-              onAction={filter !== 'all' ? () => setFilter('all') : undefined}
-            />
+            <View style={styles.emptyCard}>
+              <History size={26} color={colors.text.muted} />
+              <Text style={styles.stateTitle}>No transactions found</Text>
+              <Text style={styles.stateBody}>
+                Welcome grants, demo coin refills, and virtual gift debits appear in this ledger.
+              </Text>
+              {filter !== 'all' ? (
+                <Pressable
+                  onPress={() => setFilter('all')}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
+                >
+                  <Text style={styles.retryText}>Show All Transactions</Text>
+                </Pressable>
+              ) : null}
+            </View>
           }
         />
       )}
-    </ScreenShell>
+
+      <Modal
+        visible={Boolean(selectedTxId)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedTxId(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setSelectedTxId(null)} />
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Transaction Details</Text>
+              <Pressable
+                onPress={() => setSelectedTxId(null)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Close transaction details"
+                style={styles.modalCloseBtn}
+              >
+                <X size={17} color={colors.text.secondary} />
+              </Pressable>
+            </View>
+
+            {detailQuery.isPending ? (
+              <View style={styles.modalLoading}>
+                <ActivityIndicator size="small" color={colors.accent.primaryText} />
+              </View>
+            ) : detailQuery.isError || !detailTx ? (
+              <View style={styles.modalLoading}>
+                <Text style={styles.modalErrorText}>
+                  {detailQuery.error
+                    ? getErrorMessage(detailQuery.error)
+                    : 'Transaction details unavailable.'}
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.detailBody}>
+                <Text
+                  style={[
+                    styles.detailDelta,
+                    tabularNums,
+                    detailTx.delta >= 0 ? styles.credit : styles.debit,
+                  ]}
+                >
+                  {detailTx.delta >= 0 ? `+${detailTx.delta}` : detailTx.delta} coins
+                </Text>
+                <Text style={styles.detailDesc}>{detailTx.description}</Text>
+
+                <View style={styles.detailBox}>
+                  <DetailRow label="Status" value={(detailTx.status ?? 'completed').toUpperCase()} />
+                  <DetailRow label="Entry Type" value={detailTx.entryType.replace(/_/g, ' ')} />
+                  <DetailRow
+                    label="Balance Before"
+                    value={
+                      typeof detailTx.balanceBefore === 'number'
+                        ? `${detailTx.balanceBefore.toLocaleString()} coins`
+                        : '—'
+                    }
+                  />
+                  <DetailRow
+                    label="Balance After"
+                    value={`${detailTx.balanceAfter.toLocaleString()} coins`}
+                  />
+                  <DetailRow
+                    label="Timestamp"
+                    value={new Date(detailTx.createdAt).toLocaleString()}
+                  />
+                  <DetailRow label="Transaction ID" value={detailTx.id} mono />
+                </View>
+
+                {detailTx.giftTransactionId ? (
+                  <Pressable
+                    onPress={() => {
+                      const gid = detailTx.giftTransactionId!;
+                      setSelectedTxId(null);
+                      router.push(`/gifts?tab=sent&giftTxId=${gid}` as never);
+                    }}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [styles.linkedGiftBtn, pressed && styles.pressed]}
+                  >
+                    <Gift size={16} color={colors.accent.highlight} />
+                    <Text style={styles.linkedGiftText}>View Linked Gift Receipt</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            )}
+          </View>
+        </View>
+      </Modal>
+    </StudioBackdrop>
+  );
+}
+
+function DetailRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <View style={styles.detailRow}>
+      <Text style={styles.detailLabel}>{label}</Text>
+      <Text
+        numberOfLines={1}
+        ellipsizeMode="middle"
+        style={[styles.detailValue, tabularNums, mono && styles.detailMono]}
+      >
+        {value}
+      </Text>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  filterBar: {
-    backgroundColor: colors.bg.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border.subtle,
-    paddingHorizontal: spacing[2],
-    paddingVertical: spacing.compact,
+  header: {
     flexDirection: 'row',
-    gap: spacing[1],
+    alignItems: 'center',
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing[1],
+    paddingBottom: spacing.compact,
+    gap: spacing.compact,
+  },
+  backBtn: {
+    width: layoutTokens.mobile.minTouchTarget,
+    height: layoutTokens.mobile.minTouchTarget,
+    borderRadius: radii.full,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerCopy: {
+    flex: 1,
+    gap: 1,
+  },
+  headerTitle: {
+    ...typography.h2,
+    color: colors.text.primary,
+  },
+  headerSubtitle: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
+  filterBar: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingBottom: spacing.compact,
   },
   filterPill: {
-    paddingHorizontal: spacing.compact,
-    paddingVertical: 6,
-    borderRadius: radii.sm,
-    backgroundColor: colors.bg.subtle,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: radii.full,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   filterPillActive: {
     backgroundColor: colors.accent.subtle,
-    borderWidth: 1,
-    borderColor: colors.accent.border,
+    borderColor: colors.accent.primary,
   },
   filterText: {
-    fontSize: typography.caption.fontSize,
-    fontWeight: fontWeights.medium,
+    ...typography.caption,
+    fontWeight: fontWeights.semibold,
     color: colors.text.secondary,
   },
   filterTextActive: {
-    color: colors.accent.primary,
+    color: colors.accent.primaryText,
+    fontWeight: fontWeights.bold,
+  },
+  centerBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.compact,
+  },
+  loadingText: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
+  statePad: {
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing[3],
+  },
+  errorCard: {
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.status.dangerBorder,
+    borderRadius: radii.xl,
+    padding: spacing[3],
+    alignItems: 'center',
+    gap: spacing.compact,
+  },
+  emptyCard: {
+    margin: layoutTokens.mobile.screenGutter,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    borderRadius: radii.xl,
+    padding: spacing[3],
+    alignItems: 'center',
+    gap: spacing.compact,
+  },
+  stateTitle: {
+    ...typography.h3,
+    color: colors.text.primary,
+  },
+  stateBody: {
+    ...typography.body,
+    color: colors.text.secondary,
+    textAlign: 'center',
+  },
+  retryBtn: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: spacing[2],
+    borderRadius: radii.full,
+    backgroundColor: colors.accent.primary,
+  },
+  retryText: {
+    ...typography.label,
+    fontWeight: fontWeights.bold,
+    color: colors.text.primary,
+  },
+  listContent: {
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingBottom: spacing[6],
+    gap: spacing[1],
+  },
+  emptyGrow: {
+    flexGrow: 1,
+    justifyContent: 'center',
   },
   row: {
     backgroundColor: colors.bg.surface,
-    paddingHorizontal: spacing[2],
-    paddingVertical: spacing.compact,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border.subtle,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    borderRadius: radii.lg,
+    paddingHorizontal: spacing.compact,
+    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: spacing.compact,
   },
   copy: {
     flex: 1,
-    gap: 2,
+    gap: 3,
   },
   desc: {
-    fontSize: typography.body.fontSize,
-    fontWeight: fontWeights.medium,
+    ...typography.body,
+    fontWeight: fontWeights.semibold,
     color: colors.text.primary,
   },
   meta: {
-    fontSize: typography.caption.fontSize,
+    ...typography.caption,
+    fontSize: 11,
     color: colors.text.muted,
     textTransform: 'capitalize',
   },
@@ -163,23 +494,123 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   delta: {
-    fontSize: typography.label.fontSize,
-    fontWeight: fontWeights.semibold,
-    fontVariant: ['tabular-nums'],
+    ...typography.label,
+    fontWeight: fontWeights.bold,
   },
   credit: {
     color: colors.status.live,
   },
   debit: {
-    color: colors.text.primary,
+    color: colors.accent.secondary,
   },
   balanceAfter: {
+    ...typography.caption,
     fontSize: 11,
     color: colors.text.muted,
-    fontVariant: ['tabular-nums'],
   },
-  emptyGrow: {
-    flexGrow: 1,
+  footerSpinner: {
+    paddingVertical: spacing[2],
+    alignItems: 'center',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(6, 3, 14, 0.78)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: colors.bg.surface,
+    borderTopLeftRadius: radii.sheet,
+    borderTopRightRadius: radii.sheet,
+    borderTopWidth: 1,
+    borderColor: colors.border.glass,
+    padding: spacing[2],
+    paddingBottom: spacing[4],
+    gap: spacing.compact,
+    ...shadows.sheet,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  modalTitle: {
+    ...typography.h3,
+    color: colors.text.primary,
+  },
+  modalCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.full,
+    backgroundColor: colors.bg.elevated,
+    alignItems: 'center',
     justifyContent: 'center',
+  },
+  modalLoading: {
+    paddingVertical: spacing[3],
+    alignItems: 'center',
+  },
+  modalErrorText: {
+    ...typography.body,
+    color: colors.status.danger,
+  },
+  detailBody: {
+    gap: spacing.compact,
+  },
+  detailDelta: {
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: fontWeights.extrabold,
+  },
+  detailDesc: {
+    ...typography.body,
+    color: colors.text.secondary,
+  },
+  detailBox: {
+    backgroundColor: colors.bg.canvas,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    padding: spacing.compact,
+    gap: 8,
+  },
+  detailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[2],
+  },
+  detailLabel: {
+    ...typography.caption,
+    color: colors.text.muted,
+  },
+  detailValue: {
+    flex: 1,
+    textAlign: 'right',
+    ...typography.caption,
+    fontWeight: fontWeights.semibold,
+    color: colors.text.primary,
+  },
+  detailMono: {
+    fontSize: 11,
+    color: colors.text.secondary,
+  },
+  linkedGiftBtn: {
+    minHeight: 46,
+    borderRadius: radii.full,
+    backgroundColor: colors.accent.highlightSubtle,
+    borderWidth: 1,
+    borderColor: colors.accent.highlightBorder,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  linkedGiftText: {
+    ...typography.label,
+    color: colors.accent.highlight,
+    fontWeight: fontWeights.bold,
+  },
+  pressed: {
+    opacity: motion.pressFeedback.opacity,
   },
 });

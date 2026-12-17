@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Coins, Search, SlidersHorizontal } from 'lucide-react-native';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import {
@@ -41,30 +41,15 @@ export function DiscoverHeader({
       <View style={styles.topRow}>
         <View style={styles.brandGroup}>
           <View style={styles.brandGlyph}>
-            <Svg width={36} height={36} viewBox="0 0 36 36">
-              <Defs>
-                <LinearGradient id="sweetyGlyph" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <Stop offset="0%" stopColor={colors.accent.primary} />
-                  <Stop offset="100%" stopColor={colors.accent.secondary} />
-                </LinearGradient>
-              </Defs>
-              <Rect x="0" y="0" width="36" height="36" rx="12" fill="url(#sweetyGlyph)" />
-              <Rect x="9" y="14" width="3.5" height="8" rx="1.75" fill="#FFFFFF" />
-              <Rect x="16" y="8" width="4" height="20" rx="2" fill="#FFFFFF" />
-              <Rect x="23.5" y="12" width="3.5" height="12" rx="1.75" fill={colors.accent.highlight} />
-            </Svg>
+            <Image
+              style={styles.image}
+              source={require('../../../assets/images/sweety-splash.png')}
+            />
           </View>
           <View>
             <View style={styles.titleRow}>
               <Text style={styles.brandName}>Sweety</Text>
-              <View style={styles.onAirBadge}>
-                <View style={styles.onAirDot} />
-                <Text style={[styles.onAirText, tabularNums]}>
-                  {typeof liveRoomCount === 'number' && liveRoomCount > 0
-                    ? `${liveRoomCount} LIVE`
-                    : 'LIVE AUDIO'}
-                </Text>
-              </View>
+
             </View>
             <Text numberOfLines={1} style={styles.subtitle}>
               {firstName ? `Welcome back, ${firstName}` : 'Drop into a live voice lounge'}
@@ -222,5 +207,11 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: motion.pressFeedback.opacity,
     transform: [{ scale: 0.985 }],
+  },
+  image: {
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+    borderRadius: 999,
   },
 });

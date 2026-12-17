@@ -79,7 +79,7 @@ export function CreateRoomSubmitPanel({
           colors={gradients.brandPulse.colors}
           start={gradients.brandPulse.start}
           end={gradients.brandPulse.end}
-          borderRadius={radii.full}
+          borderRadius={radii.md}
           style={styles.primaryBtn}
         >
           {submittingMode === 'live' ? (

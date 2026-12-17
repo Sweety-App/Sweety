@@ -15,9 +15,12 @@ import {
   Coins,
   Gift,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Wallet,
+  X,
 } from 'lucide-react-native';
+import { Modal } from 'react-native';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { getPresetAvatar } from '@/constants/avatars';
 import { GiftArtwork } from '@/screens/room-gifts/GiftArtwork';
@@ -37,6 +40,8 @@ import {
 } from '@/theme';
 import type {
   GiftCatalogItem,
+  GiftCategory,
+  GiftCategoryItem,
   RoomGiftFeedItem,
   RoomParticipant,
 } from '@/types/api';
@@ -149,6 +154,65 @@ export function RecipientCarousel({
   );
 }
 
+export function GiftCategoryTabs({
+  categories,
+  selectedCategory,
+  onSelectCategory,
+}: {
+  categories: GiftCategoryItem[];
+  selectedCategory: GiftCategory | 'all';
+  onSelectCategory: (cat: GiftCategory | 'all') => void;
+}) {
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={styles.categoryRow}
+    >
+      <Pressable
+        onPress={() => onSelectCategory('all')}
+        accessibilityRole="tab"
+        accessibilityState={{ selected: selectedCategory === 'all' }}
+        style={({ pressed }) => [
+          styles.categoryPill,
+          selectedCategory === 'all' && styles.categoryPillActive,
+          pressed && styles.pressed,
+        ]}
+      >
+        <Text
+          style={[
+            styles.categoryPillText,
+            selectedCategory === 'all' && styles.categoryPillTextActive,
+          ]}
+        >
+          All Gifts
+        </Text>
+      </Pressable>
+
+      {categories.map((cat) => {
+        const active = cat.category === selectedCategory;
+        return (
+          <Pressable
+            key={cat.category}
+            onPress={() => onSelectCategory(cat.category)}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: active }}
+            style={({ pressed }) => [
+              styles.categoryPill,
+              active && styles.categoryPillActive,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.categoryPillText, active && styles.categoryPillTextActive]}>
+              {cat.label} ({cat.giftCount})
+            </Text>
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
 export function GiftCatalogGrid({
   gifts,
   selectedGiftId,
@@ -242,7 +306,7 @@ export function GiftSendControls({
   onSendGift: () => void;
 }) {
   const disabled = !hasRecipient || !selectedGift || insufficient || sending;
-  const ctaLabel = selectedGift ? `Send Gift (${totalCost} demo coins)` : 'Select a Gift';
+  const ctaLabel = selectedGift ? `Review & Send (${totalCost} demo coins)` : 'Select a Gift';
 
   return (
     <View style={styles.sendPanel}>
@@ -323,6 +387,151 @@ export function GiftSendControls({
         </SoftGradientSurface>
       </Pressable>
     </View>
+  );
+}
+
+export function GiftConfirmationModal({
+  visible,
+  gift,
+  recipient,
+  quantity,
+  balance,
+  totalCost,
+  sending,
+  errorMessage,
+  onConfirm,
+  onCancel,
+}: {
+  visible: boolean;
+  gift: GiftCatalogItem | null;
+  recipient: RoomParticipant | null;
+  quantity: number;
+  balance: number;
+  totalCost: number;
+  sending: boolean;
+  errorMessage?: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  if (!gift || !recipient) return null;
+
+  const recipientAvatar = getPresetAvatar(recipient.avatarId);
+  const expectedRemaining = Math.max(0, balance - totalCost);
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+      <View style={styles.confirmOverlay}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={sending ? undefined : onCancel} />
+        <View style={styles.confirmCard}>
+          <View style={styles.confirmHeader}>
+            <View style={styles.confirmTitleRow}>
+              <ShieldCheck size={18} color={colors.accent.highlight} />
+              <Text style={styles.confirmTitle}>Confirm Virtual Gift</Text>
+            </View>
+            <Pressable
+              onPress={onCancel}
+              disabled={sending}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel confirmation"
+              style={styles.confirmCloseBtn}
+            >
+              <X size={17} color={colors.text.secondary} />
+            </Pressable>
+          </View>
+
+          <View style={styles.confirmHero}>
+            <GiftArtwork iconKey={gift.iconKey} tier={gift.tier} size={58} />
+            <View style={styles.confirmGiftCopy}>
+              <Text style={styles.confirmGiftName}>
+                {quantity}x {gift.name}
+              </Text>
+              <Text style={styles.confirmGiftMeta}>
+                {gift.category ? gift.category.toUpperCase() : 'GIFT'} · {gift.coinCost} coins each
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.confirmRecipientRow}>
+            <Image source={recipientAvatar.image} style={styles.confirmRecipientAvatar} />
+            <View style={styles.confirmRecipientCopy}>
+              <Text style={styles.confirmRecipientLabel}>RECIPIENT</Text>
+              <Text numberOfLines={1} style={styles.confirmRecipientName}>
+                {recipient.displayName} (@{recipient.username || 'member'})
+              </Text>
+            </View>
+            <View style={styles.confirmRoleChip}>
+              <Text style={styles.confirmRoleText}>{recipient.role.toUpperCase()}</Text>
+            </View>
+          </View>
+
+          <View style={styles.confirmLedgerBox}>
+            <View style={styles.confirmLedgerRow}>
+              <Text style={styles.confirmLedgerLabel}>Current Demo Balance</Text>
+              <Text style={[styles.confirmLedgerVal, tabularNums]}>
+                {balance.toLocaleString()} coins
+              </Text>
+            </View>
+            <View style={styles.confirmLedgerRow}>
+              <Text style={styles.confirmLedgerLabel}>Gift Price ({quantity}x)</Text>
+              <Text style={[styles.confirmLedgerDebit, tabularNums]}>
+                -{totalCost.toLocaleString()} coins
+              </Text>
+            </View>
+            <View style={[styles.confirmLedgerRow, styles.confirmLedgerTotalRow]}>
+              <Text style={styles.confirmLedgerTotalLabel}>Expected Remaining Balance</Text>
+              <Text style={[styles.confirmLedgerTotalVal, tabularNums]}>
+                {expectedRemaining.toLocaleString()} coins
+              </Text>
+            </View>
+            <Text style={styles.confirmLedgerNote}>
+              Expected balance is informational only; the server ledger confirms the authoritative
+              balance atomically.
+            </Text>
+          </View>
+
+          {errorMessage ? (
+            <View style={styles.confirmErrorBox}>
+              <AlertCircle size={15} color={colors.status.danger} />
+              <Text style={styles.confirmErrorText}>{errorMessage}</Text>
+            </View>
+          ) : null}
+
+          <View style={styles.confirmActions}>
+            <Pressable
+              onPress={onCancel}
+              disabled={sending}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.cancelConfirmBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.cancelConfirmText}>Cancel</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={onConfirm}
+              disabled={sending}
+              accessibilityRole="button"
+              accessibilityLabel={`Confirm sending ${quantity}x ${gift.name} for ${totalCost} demo coins`}
+              style={({ pressed }) => [styles.confirmPrimaryWrap, pressed && !sending && styles.pressed]}
+            >
+              <SoftGradientSurface
+                colors={gradients.brandPulse.colors}
+                start={gradients.brandPulse.start}
+                end={gradients.brandPulse.end}
+                borderRadius={radii.full}
+                style={styles.confirmPrimaryBtn}
+              >
+                {sending ? (
+                  <ActivityIndicator size="small" color={colors.text.primary} />
+                ) : (
+                  <Text style={styles.confirmPrimaryText}>Confirm & Send</Text>
+                )}
+              </SoftGradientSurface>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -753,5 +962,225 @@ const styles = StyleSheet.create({
   },
   disabled: {
     opacity: 0.52,
+  },
+  categoryRow: {
+    gap: 8,
+    paddingBottom: 6,
+  },
+  categoryPill: {
+    minHeight: 36,
+    paddingHorizontal: 14,
+    borderRadius: radii.full,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  categoryPillActive: {
+    backgroundColor: colors.accent.subtle,
+    borderColor: colors.accent.primary,
+  },
+  categoryPillText: {
+    ...typography.caption,
+    fontWeight: fontWeights.semibold,
+    color: colors.text.secondary,
+  },
+  categoryPillTextActive: {
+    color: colors.accent.primaryText,
+    fontWeight: fontWeights.bold,
+  },
+  confirmOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(6, 3, 14, 0.78)',
+    justifyContent: 'center',
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+  },
+  confirmCard: {
+    backgroundColor: colors.bg.surface,
+    borderRadius: radii.xl,
+    borderWidth: 1,
+    borderColor: colors.border.glass,
+    padding: spacing[2],
+    gap: spacing.compact,
+    ...shadows.sheet,
+  },
+  confirmHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  confirmTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  confirmTitle: {
+    ...typography.h3,
+    color: colors.text.primary,
+  },
+  confirmCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.full,
+    backgroundColor: colors.bg.elevated,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmHero: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.compact,
+    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.lg,
+    padding: spacing.compact,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+  },
+  confirmGiftCopy: {
+    flex: 1,
+    gap: 2,
+  },
+  confirmGiftName: {
+    ...typography.label,
+    fontSize: 16,
+    color: colors.text.primary,
+  },
+  confirmGiftMeta: {
+    ...typography.caption,
+    color: colors.accent.highlight,
+  },
+  confirmRecipientRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.lg,
+    padding: spacing.compact,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+  },
+  confirmRecipientAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: radii.full,
+    backgroundColor: colors.bg.surface,
+  },
+  confirmRecipientCopy: {
+    flex: 1,
+    gap: 1,
+  },
+  confirmRecipientLabel: {
+    ...typography.micro,
+    color: colors.text.muted,
+  },
+  confirmRecipientName: {
+    ...typography.label,
+    color: colors.text.primary,
+  },
+  confirmRoleChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.full,
+    backgroundColor: colors.accent.subtle,
+  },
+  confirmRoleText: {
+    ...typography.micro,
+    color: colors.accent.primaryText,
+  },
+  confirmLedgerBox: {
+    backgroundColor: colors.bg.canvas,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    padding: spacing.compact,
+    gap: 6,
+  },
+  confirmLedgerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  confirmLedgerLabel: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
+  confirmLedgerVal: {
+    ...typography.caption,
+    fontWeight: fontWeights.semibold,
+    color: colors.text.primary,
+  },
+  confirmLedgerDebit: {
+    ...typography.caption,
+    fontWeight: fontWeights.bold,
+    color: colors.accent.secondary,
+  },
+  confirmLedgerTotalRow: {
+    marginTop: 4,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: colors.border.subtle,
+  },
+  confirmLedgerTotalLabel: {
+    ...typography.label,
+    color: colors.text.primary,
+  },
+  confirmLedgerTotalVal: {
+    ...typography.label,
+    color: colors.status.live,
+  },
+  confirmLedgerNote: {
+    ...typography.caption,
+    fontSize: 11,
+    color: colors.text.muted,
+    marginTop: 2,
+  },
+  confirmErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: colors.status.dangerSubtle,
+    borderWidth: 1,
+    borderColor: colors.status.dangerBorder,
+    borderRadius: radii.md,
+    padding: 10,
+  },
+  confirmErrorText: {
+    flex: 1,
+    ...typography.caption,
+    color: colors.status.danger,
+  },
+  confirmActions: {
+    flexDirection: 'row',
+    gap: spacing[1],
+    marginTop: 2,
+  },
+  cancelConfirmBtn: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: radii.full,
+    backgroundColor: colors.bg.elevated,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cancelConfirmText: {
+    ...typography.label,
+    color: colors.text.secondary,
+  },
+  confirmPrimaryWrap: {
+    flex: 1.5,
+  },
+  confirmPrimaryBtn: {
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing[2],
+  },
+  confirmPrimaryText: {
+    ...typography.label,
+    fontWeight: fontWeights.extrabold,
+    color: colors.text.primary,
   },
 });

@@ -1,5 +1,10 @@
 import { getApiBaseUrl } from '@/services/api';
-import type { DmMessage, DmThreadSummary, RoomChatMessage } from '@/types/api';
+import type {
+  DmMessage,
+  DmThreadSummary,
+  RoomChatMessage,
+  RoomGiftDeliveredEvent,
+} from '@/types/api';
 
 export type MessagingSocketConnectionState =
   | 'disconnected'
@@ -23,6 +28,11 @@ export type MessagingServerEvent =
       roomId: string;
       message: RoomChatMessage;
       cursor: string;
+    }
+  | {
+      type: 'room.gift.delivered';
+      roomId: string;
+      gift: RoomGiftDeliveredEvent;
     }
   | { type: 'room.ended'; roomId: string }
   | { type: 'dm.subscribed'; threadId: string; syncCursor: string | null }

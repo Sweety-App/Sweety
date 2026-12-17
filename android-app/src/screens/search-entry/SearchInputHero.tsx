@@ -47,7 +47,6 @@ export function SearchInputHero({
           <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
         </Pressable>
         <View style={styles.headerCopy}>
-          <Text style={styles.eyebrow}>DISCOVER VOICES & PEOPLE</Text>
           <Text style={styles.title}>Search Studio</Text>
         </View>
       </View>
