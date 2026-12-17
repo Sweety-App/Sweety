@@ -39,6 +39,7 @@
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
+      "./plugins/withFirebaseBom",
       "expo-router",
       "expo-dev-client",
       "expo-secure-store",

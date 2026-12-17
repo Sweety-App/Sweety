@@ -7,12 +7,17 @@
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:691615625905:android:8177750f2f3faf73aa6890",
+        "mobilesdk_app_id": "1:691615625905:android:3997e52cd094fbcdaa6890",
         "android_client_info": {
-          "package_name": "sweety.com"
+          "package_name": "com.sweetyvoice.app"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "691615625905-7kk4lo144qq7timcmjtio2rh6u42ai2u.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyCQFREoz4wSxSHzvONCvhGw9VyD4eugxrY"
@@ -20,7 +25,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "691615625905-7kk4lo144qq7timcmjtio2rh6u42ai2u.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
