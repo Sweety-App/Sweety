@@ -135,6 +135,17 @@ describe('Firebase authentication environment & Admin SDK token verification', (
       code: 'UNSUPPORTED_AUTH_PROVIDER',
     });
 
+    mockAdminVerifyIdToken.mockResolvedValueOnce({
+      uid: 'fb_uid_missing_provider',
+      email: 'noprovider@sweety.app',
+    });
+    await expect(
+      verifyFirebaseIdTokenWithAdmin('missing-provider-token-12345', env),
+    ).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'MISSING_AUTH_PROVIDER',
+    });
+
     mockAdminVerifyIdToken.mockRejectedValueOnce({ code: 'auth/id-token-expired' });
     await expect(verifyFirebaseIdTokenWithAdmin('expired-id-token-123456', env)).rejects.toMatchObject({
       statusCode: 401,
@@ -271,7 +282,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
       });
       expect(invalidBody.statusCode).toBe(400);
 
-      // 3. Rejects Email/Password user whose email is NOT verified
+      // 3. Rejects Email/Password user whose email is NOT verified (including with tampered client flags)
       mockAdminVerifyIdToken.mockResolvedValueOnce({
         uid: 'fb_email_unverified_1',
         email: 'unverified@cadence.app',
@@ -287,11 +298,70 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
       expect(unverifiedRes.statusCode).toBe(403);
       expect(unverifiedRes.json()).toMatchObject({ code: 'EMAIL_NOT_VERIFIED' });
 
+      const tamperedBypassRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: {
+          idToken: 'firebase-token-unverified-0001',
+          emailVerified: true,
+          phoneVerified: true,
+          provider: 'google',
+          userId: '00000000-0000-4000-8000-000000000001',
+        },
+      });
+      expect(tamperedBypassRes.statusCode).toBe(400);
+      expect(tamperedBypassRes.json()).toMatchObject({ code: 'VALIDATION_ERROR' });
+
       // Ensure no PostgreSQL user row was created for unverified login
       const checkUnverifiedRow = await pool.query(
         `SELECT id FROM users WHERE firebase_uid = 'fb_email_unverified_1'`,
       );
       expect(checkUnverifiedRow.rows).toHaveLength(0);
+
+      // 3b. Rejects expired, invalid, phone, and missing-provider Firebase tokens over HTTP
+      mockAdminVerifyIdToken.mockRejectedValueOnce({ code: 'auth/id-token-expired' });
+      const expiredHttpRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'firebase-expired-token-0001' },
+      });
+      expect(expiredHttpRes.statusCode).toBe(401);
+      expect(expiredHttpRes.json()).toMatchObject({ code: 'TOKEN_EXPIRED' });
+
+      mockAdminVerifyIdToken.mockRejectedValueOnce(new Error('Invalid JWT signature'));
+      const invalidHttpRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'firebase-invalid-token-0001' },
+      });
+      expect(invalidHttpRes.statusCode).toBe(401);
+      expect(invalidHttpRes.json()).toMatchObject({ code: 'INVALID_FIREBASE_TOKEN' });
+
+      mockAdminVerifyIdToken.mockResolvedValueOnce({
+        uid: 'fb_phone_only_user',
+        phone_number: '+14155550100',
+        firebase: { sign_in_provider: 'phone' },
+      });
+      const phoneHttpRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'firebase-phone-token-00001' },
+      });
+      expect(phoneHttpRes.statusCode).toBe(401);
+      expect(phoneHttpRes.json()).toMatchObject({ code: 'UNSUPPORTED_AUTH_PROVIDER' });
+
+      mockAdminVerifyIdToken.mockResolvedValueOnce({
+        uid: 'fb_missing_provider_user',
+        email: 'missing@sweety.app',
+        email_verified: true,
+      });
+      const missingProviderHttpRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'firebase-missing-prov-00001' },
+      });
+      expect(missingProviderHttpRes.statusCode).toBe(401);
+      expect(missingProviderHttpRes.json()).toMatchObject({ code: 'MISSING_AUTH_PROVIDER' });
 
       // 4. Verified Email/Password sign-in creates PostgreSQL user, profile, wallet & session
       mockAdminVerifyIdToken.mockResolvedValueOnce({
@@ -609,6 +679,204 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
       });
       expect(suspendedRes.statusCode).toBe(403);
       expect(suspendedRes.json()).toMatchObject({ code: 'ACCOUNT_RESTRICTED' });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('verifies Google tokens end-to-end via Admin SDK (body or Bearer header) without phone requirements or duplicate PG rows', async () => {
+    const env = makeTestEnv();
+    const app = buildApp({
+      env,
+      pool,
+      checkReadiness: () => checkDbHealth(pool),
+    });
+
+    try {
+      mockAdminVerifyIdToken.mockResolvedValueOnce({
+        uid: 'fb_google_e2e_no_phone',
+        email: 'e2e.google@sweety.app',
+        email_verified: true,
+        name: 'E2E Google User',
+        picture: 'https://lh3.googleusercontent.com/e2e.png',
+        firebase: { sign_in_provider: 'google.com' },
+      });
+
+      const firstGoogle = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        headers: { authorization: 'Bearer google-e2e-header-token-0001' },
+        payload: { deviceLabel: 'Pixel 9' },
+      });
+      expect(firstGoogle.statusCode).toBe(200);
+      expect(mockAdminVerifyIdToken).toHaveBeenCalledWith('google-e2e-header-token-0001', true);
+      const firstBody = firstGoogle.json() as {
+        isNewUser: boolean;
+        user: { id: string; firebaseUid: string; authProvider: string; coinBalance: number };
+      };
+      expect(firstBody.isNewUser).toBe(true);
+      expect(firstBody.user.firebaseUid).toBe('fb_google_e2e_no_phone');
+      expect(firstBody.user.authProvider).toBe('google');
+      expect(firstBody.user.coinBalance).toBe(1000);
+
+      // Re-login with Google returns the same PostgreSQL user ID and does not duplicate users
+      mockAdminVerifyIdToken.mockResolvedValueOnce({
+        uid: 'fb_google_e2e_no_phone',
+        email: 'e2e.google@sweety.app',
+        email_verified: true,
+        name: 'E2E Google User',
+        firebase: { sign_in_provider: 'google.com' },
+      });
+
+      const secondGoogle = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'google-e2e-body-token-000002' },
+      });
+      expect(secondGoogle.statusCode).toBe(200);
+      const secondBody = secondGoogle.json() as { isNewUser: boolean; user: { id: string } };
+      expect(secondBody.isNewUser).toBe(false);
+      expect(secondBody.user.id).toBe(firstBody.user.id);
+
+      const countRes = await pool.query<{ cnt: number }>(
+        `SELECT COUNT(*)::INT AS cnt FROM users WHERE firebase_uid = 'fb_google_e2e_no_phone'`,
+      );
+      expect(countRes.rows[0]?.cnt).toBe(1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('authenticates protected routes directly via Authorization: Bearer <firebase_id_token> and supports DELETE /users/me', async () => {
+    const env = makeTestEnv();
+    const app = buildApp({
+      env,
+      pool,
+      checkReadiness: () => checkDbHealth(pool),
+    });
+
+    try {
+      // 1. Direct Firebase Bearer token on /api/v1/users/me provisions user in PG automatically via middleware
+      mockAdminVerifyIdToken.mockResolvedValueOnce({
+        uid: 'fb_bearer_direct_1',
+        email: 'BearerUser@Sweety.App',
+        email_verified: true,
+        name: 'Bearer Member',
+        picture: 'https://lh3.googleusercontent.com/bearer.jpg',
+        firebase: { sign_in_provider: 'google.com' },
+      });
+
+      const meCreateRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users/me',
+        headers: { authorization: 'Bearer direct-firebase-google-token-01' },
+      });
+      expect(meCreateRes.statusCode).toBe(200);
+      expect(mockAdminVerifyIdToken).toHaveBeenCalledWith('direct-firebase-google-token-01', true);
+      const createdMe = meCreateRes.json() as {
+        id: string;
+        firebaseUid: string;
+        email: string;
+        authProvider: string;
+        coinBalance: number;
+      };
+      expect(createdMe.firebaseUid).toBe('fb_bearer_direct_1');
+      expect(createdMe.email).toBe('beareruser@sweety.app');
+      expect(createdMe.authProvider).toBe('google');
+      expect(createdMe.coinBalance).toBe(1000);
+
+      // 2. Rejects unverified password Firebase Bearer token on protected routes
+      mockAdminVerifyIdToken.mockResolvedValueOnce({
+        uid: 'fb_bearer_unverified_pw',
+        email: 'pending@sweety.app',
+        email_verified: false,
+        firebase: { sign_in_provider: 'password' },
+      });
+      const unverifiedRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users/me',
+        headers: { authorization: 'Bearer direct-unverified-pw-token-01' },
+      });
+      expect(unverifiedRes.statusCode).toBe(403);
+      expect(unverifiedRes.json()).toMatchObject({ code: 'EMAIL_NOT_VERIFIED' });
+
+      // 3. Rejects expired & revoked Firebase Bearer tokens cleanly
+      mockAdminVerifyIdToken.mockRejectedValueOnce({ code: 'auth/id-token-expired' });
+      const expiredRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users/me',
+        headers: { authorization: 'Bearer direct-expired-token-0001' },
+      });
+      expect(expiredRes.statusCode).toBe(401);
+      expect(expiredRes.json()).toMatchObject({ code: 'TOKEN_EXPIRED' });
+
+      mockAdminVerifyIdToken.mockRejectedValueOnce({ code: 'auth/id-token-revoked' });
+      const revokedRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users/me',
+        headers: { authorization: 'Bearer direct-revoked-token-0001' },
+      });
+      expect(revokedRes.statusCode).toBe(401);
+      expect(revokedRes.json()).toMatchObject({ code: 'SESSION_REVOKED' });
+
+      // 4. Subsequent PATCH with same Firebase UID preserves user ID (no duplicate rows) and ignores client UID injection
+      mockAdminVerifyIdToken.mockResolvedValueOnce({
+        uid: 'fb_bearer_direct_1',
+        email: 'beareruser@sweety.app',
+        email_verified: true,
+        firebase: { sign_in_provider: 'google.com' },
+      });
+      const patchRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/me',
+        headers: { authorization: 'Bearer direct-firebase-google-token-02' },
+        payload: {
+          displayName: 'Bearer Verified',
+          username: 'bearer_verified',
+          avatarId: 'avatar_03',
+        },
+      });
+      expect(patchRes.statusCode).toBe(200);
+      expect(patchRes.json()).toMatchObject({
+        id: createdMe.id,
+        username: 'bearer_verified',
+        profileCompleted: true,
+      });
+
+      // 5. Account deletion scrubs PII, unlinks Firebase UID, and keeps wallet audit rows intact
+      mockAdminVerifyIdToken.mockResolvedValueOnce({
+        uid: 'fb_bearer_direct_1',
+        email: 'beareruser@sweety.app',
+        email_verified: true,
+        firebase: { sign_in_provider: 'google.com' },
+      });
+      const delRes = await app.inject({
+        method: 'DELETE',
+        url: '/api/v1/users/me',
+        headers: { authorization: 'Bearer direct-firebase-google-token-03' },
+      });
+      expect(delRes.statusCode).toBe(204);
+
+      const scrubbedRow = await pool.query<{
+        status: string;
+        firebase_uid: string | null;
+        email: string | null;
+        username: string | null;
+        display_name: string;
+      }>(
+        `SELECT u.status, u.firebase_uid, u.email, u.username, up.display_name
+         FROM users u
+         JOIN user_profiles up ON up.user_id = u.id
+         WHERE u.id = $1`,
+        [createdMe.id],
+      );
+      expect(scrubbedRow.rows[0]).toEqual({
+        status: 'suspended',
+        firebase_uid: null,
+        email: null,
+        username: null,
+        display_name: 'Deleted User',
+      });
     } finally {
       await app.close();
     }

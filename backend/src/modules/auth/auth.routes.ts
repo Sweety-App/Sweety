@@ -1,6 +1,4 @@
 import type { FastifyInstance } from 'fastify';
-import { type App, cert, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import type { AppEnv } from '../../config/env.js';
@@ -8,8 +6,7 @@ import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
 import { AppError } from '../../utils/errors.js';
 import { generateRefreshToken, signAccessToken } from '../../utils/tokens.js';
 import {
-  type AuthProvider,
-  type VerifiedFirebaseIdentity,
+  type FirebaseTokenVerifier,
   firebaseAuthSchema,
   listActiveSessions,
   logoutSchema,
@@ -19,9 +16,10 @@ import {
   revokeSessionById,
   rotateRefreshSession,
   syncFirebaseUserAndCreateSession,
+  verifyFirebaseIdTokenWithAdmin,
 } from './auth.model.js';
 
-export type FirebaseTokenVerifier = (idToken: string) => Promise<VerifiedFirebaseIdentity>;
+export { type FirebaseTokenVerifier, verifyFirebaseIdTokenWithAdmin };
 
 export interface AuthRoutesDeps {
   pool: Pool;
@@ -33,88 +31,9 @@ const sessionIdParamSchema = z.object({
   sessionId: z.string().uuid('Invalid session ID.'),
 });
 
-function mapFirebaseSignInProvider(rawProvider: unknown): AuthProvider {
-  if (rawProvider === 'password') return 'password';
-  if (rawProvider === 'google.com') return 'google';
-  if (rawProvider === 'facebook.com') return 'facebook';
-  throw new AppError(
-    401,
-    'UNSUPPORTED_AUTH_PROVIDER',
-    'Only Email/Password, Google Sign-In, and Facebook Sign-In are supported.',
-  );
-}
-
-function getOrInitializeFirebaseAdminApp(env: AppEnv): App {
-  if (!env.FIREBASE_PROJECT_ID) {
-    throw new AppError(
-      503,
-      'FIREBASE_NOT_CONFIGURED',
-      'Firebase authentication is not configured on the server.',
-    );
-  }
-
-  const appName = `sweety-firebase-admin:${env.FIREBASE_PROJECT_ID}`;
-  const existing = getApps().find((app) => app.name === appName);
-  if (existing) return existing;
-
-  const hasServiceAccount = Boolean(env.FIREBASE_CLIENT_EMAIL && env.FIREBASE_PRIVATE_KEY);
-  return initializeApp(
-    hasServiceAccount
-      ? {
-          projectId: env.FIREBASE_PROJECT_ID,
-          credential: cert({
-            projectId: env.FIREBASE_PROJECT_ID,
-            clientEmail: env.FIREBASE_CLIENT_EMAIL!,
-            privateKey: env.FIREBASE_PRIVATE_KEY!.replace(/\\n/g, '\n'),
-          }),
-        }
-      : {
-          projectId: env.FIREBASE_PROJECT_ID,
-        },
-    appName,
-  );
-}
-
-export async function verifyFirebaseIdTokenWithAdmin(
-  idToken: string,
-  env: AppEnv,
-): Promise<VerifiedFirebaseIdentity> {
-  const adminApp = getOrInitializeFirebaseAdminApp(env);
-  try {
-    const decoded = await getAuth(adminApp).verifyIdToken(idToken, true);
-    const provider = mapFirebaseSignInProvider(decoded.firebase?.sign_in_provider);
-
-    if (!decoded.uid) {
-      throw new AppError(401, 'INVALID_FIREBASE_TOKEN', 'Firebase token missing subject UID.');
-    }
-
-    return {
-      firebaseUid: decoded.uid,
-      email: typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : null,
-      emailVerified: Boolean(decoded.email_verified),
-      provider,
-      displayName: typeof decoded.name === 'string' ? decoded.name : null,
-      photoUrl: typeof decoded.picture === 'string' ? decoded.picture : null,
-    };
-  } catch (error) {
-    if (error instanceof AppError) throw error;
-    const errCode =
-      typeof error === 'object' && error !== null && 'code' in error
-        ? String((error as { code?: unknown }).code ?? '')
-        : '';
-    if (errCode === 'auth/id-token-expired') {
-      throw new AppError(401, 'TOKEN_EXPIRED', 'Firebase session token has expired.');
-    }
-    if (errCode === 'auth/id-token-revoked') {
-      throw new AppError(401, 'SESSION_REVOKED', 'Firebase session has been revoked.');
-    }
-    throw new AppError(401, 'INVALID_FIREBASE_TOKEN', 'Invalid or expired Firebase ID token.');
-  }
-}
-
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): void {
   const { pool, env } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
 
   const refreshExpiresAt = () => new Date(Date.now() + env.JWT_REFRESH_TTL_DAYS * 86_400_000);
 
@@ -131,9 +50,22 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
   const verifier: FirebaseTokenVerifier =
     deps.verifyFirebaseToken ?? ((token) => verifyFirebaseIdTokenWithAdmin(token, env));
 
+  const firebaseAuthRequestSchema = firebaseAuthSchema.partial({ idToken: true });
+
   app.post('/api/v1/auth/firebase', { config: authRateLimit }, async (request) => {
-    const body = firebaseAuthSchema.parse(request.body);
-    const identity = await verifier(body.idToken);
+    const body = firebaseAuthRequestSchema.parse(request.body ?? {});
+    const authHeader = request.headers.authorization;
+    const bearerMatch =
+      typeof authHeader === 'string' ? authHeader.trim().match(/^Bearer\s+(.+)$/i) : null;
+    const resolvedIdToken = body.idToken ?? bearerMatch?.[1]?.trim() ?? '';
+
+    if (resolvedIdToken.length < 20) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Valid Firebase ID token is required.', {
+        idToken: 'Valid Firebase ID token is required.',
+      });
+    }
+
+    const identity = await verifier(resolvedIdToken);
     const refreshToken = generateRefreshToken();
 
     const sessionResult = await syncFirebaseUserAndCreateSession(pool, {

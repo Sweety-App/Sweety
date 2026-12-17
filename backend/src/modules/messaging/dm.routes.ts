@@ -10,6 +10,7 @@ import {
   sendDmMessageResult,
 } from '../../database/queries/social.queries.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
+import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import {
   messageHistoryQuerySchema,
   openDmThreadSchema,
@@ -46,11 +47,12 @@ export interface DmRoutesDeps {
   pool: Pool;
   env: AppEnv;
   realtimeHub?: MessagingRealtimeHub;
+  verifyFirebaseToken?: FirebaseTokenVerifier;
 }
 
 export function registerDmRoutes(app: FastifyInstance, deps: DmRoutesDeps): void {
   const { pool, env, realtimeHub } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
 
   app.get('/api/v1/dm/threads', { preHandler: requireUserAuth }, async (request) => {
     const query = dmThreadsQuerySchema.parse(request.query);

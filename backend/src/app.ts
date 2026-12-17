@@ -11,7 +11,9 @@ import { expireAbandonedRooms } from './database/queries/rooms.queries.js';
 import { type LiveKitAdapter, createLiveKitAdapter } from './providers/livekit.provider.js';
 import { type VerifiedFirebaseIdentity } from './modules/auth/auth.model.js';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
+import { registerAdminEconomyRoutes } from './modules/economy/admin-wallet.routes.js';
 import { registerEconomyRoutes } from './modules/economy/economy.routes.js';
+import { processPendingGiftOutboxEvents } from './database/queries/economy.queries.js';
 import { registerHealthRoutes } from './modules/health/health.routes.js';
 import { registerDmRoutes } from './modules/messaging/dm.routes.js';
 import { createMessagingRealtimeHub } from './modules/realtime/messaging.ws.js';
@@ -206,7 +208,7 @@ export function buildApp({
 
     if (pool) {
       const resolvedLiveKitAdapter = livekitAdapter ?? createLiveKitAdapter(env);
-      const realtimeHub = createMessagingRealtimeHub({ pool, env });
+      const realtimeHub = createMessagingRealtimeHub({ pool, env, verifyFirebaseToken });
       realtimeHub.attachToServer(app.server);
       app.addHook('onClose', async () => {
         await realtimeHub.close();
@@ -217,18 +219,20 @@ export function buildApp({
         env,
         verifyFirebaseToken,
       });
-      registerUserRoutes(app, { pool, env });
+      registerUserRoutes(app, { pool, env, verifyFirebaseToken });
       registerRoomRoutes(app, {
         pool,
         env,
         livekitAdapter: resolvedLiveKitAdapter,
         inviteResolveMaxPerMinute,
         realtimeHub,
+        verifyFirebaseToken,
       });
-      registerSearchRoutes(app, { pool, env });
-      registerEconomyRoutes(app, { pool, env, realtimeHub });
-      registerSocialRoutes(app, { pool, env, realtimeHub });
-      registerDmRoutes(app, { pool, env, realtimeHub });
+      registerSearchRoutes(app, { pool, env, verifyFirebaseToken });
+      registerEconomyRoutes(app, { pool, env, realtimeHub, verifyFirebaseToken });
+      registerAdminEconomyRoutes(app, { pool, env });
+      registerSocialRoutes(app, { pool, env, realtimeHub, verifyFirebaseToken });
+      registerDmRoutes(app, { pool, env, realtimeHub, verifyFirebaseToken });
 
       if (env.NODE_ENV !== 'test' && env.ROOM_SWEEP_INTERVAL_MS > 0) {
         const sweepTimer = setInterval(() => {
@@ -243,6 +247,7 @@ export function buildApp({
             },
             resolvedLiveKitAdapter,
           ).catch(() => {});
+          void processPendingGiftOutboxEvents(pool, realtimeHub).catch(() => {});
         }, env.ROOM_SWEEP_INTERVAL_MS);
         sweepTimer.unref();
 

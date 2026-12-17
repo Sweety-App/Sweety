@@ -30,6 +30,7 @@ import {
   transferHostOwnership,
 } from '../../database/queries/rooms.queries.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
+import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import {
   createRoomInvitationSchema,
   createRoomSchema,
@@ -104,11 +105,12 @@ export interface RoomRoutesDeps {
   livekitAdapter: LiveKitAdapter;
   inviteResolveMaxPerMinute?: number;
   realtimeHub?: MessagingRealtimeHub;
+  verifyFirebaseToken?: FirebaseTokenVerifier;
 }
 
 export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): void {
   const { pool, env, livekitAdapter, realtimeHub } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
 
   const createRoomRateLimit =
     env.NODE_ENV === 'test'

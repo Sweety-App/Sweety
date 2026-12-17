@@ -5,6 +5,7 @@ import { patchProfileSchema, privacySettingsSchema } from '../../types/contracts
 import type { AppEnv } from '../../config/env.js';
 import { AppError } from '../../utils/errors.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
+import { type FirebaseTokenVerifier, deleteUserAccount } from '../auth/auth.model.js';
 import {
   getPrivacySettings,
   getPublicUserProfile,
@@ -20,11 +21,12 @@ const userIdParamSchema = z.object({
 export interface UserRoutesDeps {
   pool: Pool;
   env: AppEnv;
+  verifyFirebaseToken?: FirebaseTokenVerifier;
 }
 
 export function registerUserRoutes(app: FastifyInstance, deps: UserRoutesDeps): void {
   const { pool, env } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
 
   app.get('/api/v1/users/me', { preHandler: requireUserAuth }, async (request) => {
     const user = await getUserMe(pool, request.authUser!.userId);
@@ -37,6 +39,11 @@ export function registerUserRoutes(app: FastifyInstance, deps: UserRoutesDeps): 
   app.patch('/api/v1/users/me', { preHandler: requireUserAuth }, async (request) => {
     const body = patchProfileSchema.parse(request.body);
     return updateMyProfile(pool, request.authUser!.userId, body);
+  });
+
+  app.delete('/api/v1/users/me', { preHandler: requireUserAuth }, async (request, reply) => {
+    await deleteUserAccount(pool, request.authUser!.userId);
+    return reply.code(204).send();
   });
 
   // Custom avatar file uploads are deferred to a future phase; predefined avatars are updated via PATCH /api/v1/users/me.

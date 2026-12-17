@@ -1,10 +1,15 @@
 import crypto from 'node:crypto';
+import { type App, cert, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
+import type { AppEnv } from '../../config/env.js';
 import { type SqlExecutor, query, withTransaction } from '../../database/connection/pool.js';
 import { getUserMe } from '../../database/queries/users.queries.js';
 import type { UserMe } from '../../types/contracts.js';
 import { AppError, mapPgError } from '../../utils/errors.js';
+
+export type FirebaseTokenVerifier = (idToken: string) => Promise<VerifiedFirebaseIdentity>;
 
 export const AUTH_PROVIDERS = ['password', 'google', 'facebook'] as const;
 export type AuthProvider = (typeof AUTH_PROVIDERS)[number];
@@ -82,20 +87,100 @@ function sanitizePhotoUrl(raw?: string | null): string | null {
   return trimmed.slice(0, 512);
 }
 
+function mapFirebaseSignInProvider(rawProvider: unknown): AuthProvider {
+  if (typeof rawProvider !== 'string' || !rawProvider.trim()) {
+    throw new AppError(
+      401,
+      'MISSING_AUTH_PROVIDER',
+      'Firebase token is missing sign-in provider information.',
+    );
+  }
+  if (rawProvider === 'password') return 'password';
+  if (rawProvider === 'google.com') return 'google';
+  if (rawProvider === 'facebook.com') return 'facebook';
+  throw new AppError(
+    401,
+    'UNSUPPORTED_AUTH_PROVIDER',
+    'Only Email/Password, Google Sign-In, and Facebook Sign-In are supported.',
+  );
+}
+
+function getOrInitializeFirebaseAdminApp(env: AppEnv): App {
+  if (!env.FIREBASE_PROJECT_ID) {
+    throw new AppError(
+      503,
+      'FIREBASE_NOT_CONFIGURED',
+      'Firebase authentication is not configured on the server.',
+    );
+  }
+
+  const appName = `sweety-firebase-admin:${env.FIREBASE_PROJECT_ID}`;
+  const existing = getApps().find((app) => app.name === appName);
+  if (existing) return existing;
+
+  const hasServiceAccount = Boolean(env.FIREBASE_CLIENT_EMAIL && env.FIREBASE_PRIVATE_KEY);
+  return initializeApp(
+    hasServiceAccount
+      ? {
+          projectId: env.FIREBASE_PROJECT_ID,
+          credential: cert({
+            projectId: env.FIREBASE_PROJECT_ID,
+            clientEmail: env.FIREBASE_CLIENT_EMAIL!,
+            privateKey: env.FIREBASE_PRIVATE_KEY!.replace(/\\n/g, '\n'),
+          }),
+        }
+      : {
+          projectId: env.FIREBASE_PROJECT_ID,
+        },
+    appName,
+  );
+}
+
 /**
- * Authoritatively creates or synchronizes the PostgreSQL backup/application user record
- * using a server-verified Firebase Authentication identity and issues an application session.
+ * Verifies a Firebase ID token signature, expiry, issuer, audience, and revocation status
+ * through Firebase Admin SDK and validates its provider claim.
  */
-export async function syncFirebaseUserAndCreateSession(
-  pool: Pool,
-  input: {
-    identity: VerifiedFirebaseIdentity;
-    refreshToken: string;
-    sessionExpiresAt: Date;
-    deviceLabel?: string;
-  },
-): Promise<{ isNewUser: boolean; user: UserMe; sessionId: string }> {
-  const { identity } = input;
+export async function verifyFirebaseIdTokenWithAdmin(
+  idToken: string,
+  env: AppEnv,
+): Promise<VerifiedFirebaseIdentity> {
+  const adminApp = getOrInitializeFirebaseAdminApp(env);
+  try {
+    const decoded = await getAuth(adminApp).verifyIdToken(idToken, true);
+    const provider = mapFirebaseSignInProvider(decoded.firebase?.sign_in_provider);
+
+    if (!decoded.uid) {
+      throw new AppError(401, 'INVALID_FIREBASE_TOKEN', 'Firebase token missing subject UID.');
+    }
+
+    return {
+      firebaseUid: decoded.uid,
+      email: typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : null,
+      emailVerified: Boolean(decoded.email_verified),
+      provider,
+      displayName: typeof decoded.name === 'string' ? decoded.name : null,
+      photoUrl: typeof decoded.picture === 'string' ? decoded.picture : null,
+    };
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    const errCode =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code ?? '')
+        : '';
+    if (errCode === 'auth/id-token-expired') {
+      throw new AppError(401, 'TOKEN_EXPIRED', 'Firebase session token has expired.');
+    }
+    if (errCode === 'auth/id-token-revoked') {
+      throw new AppError(401, 'SESSION_REVOKED', 'Firebase session has been revoked.');
+    }
+    throw new AppError(401, 'INVALID_FIREBASE_TOKEN', 'Invalid or expired Firebase ID token.');
+  }
+}
+
+async function syncOrCreateFirebaseUserInTx(
+  client: PoolClient,
+  identity: VerifiedFirebaseIdentity,
+): Promise<{ isNewUser: boolean; user: UserMe }> {
   const normalizedEmail = identity.email ? identity.email.trim().toLowerCase() : null;
 
   if (identity.provider === 'password') {
@@ -114,147 +199,191 @@ export async function syncFirebaseUserAndCreateSession(
   const sanitizedName = sanitizeDisplayName(identity.displayName);
   const sanitizedPhoto = sanitizePhotoUrl(identity.photoUrl);
 
-  try {
-    return await withTransaction(pool, async (client: PoolClient) => {
-      const uidRes = await client.query<{
+  const uidRes = await client.query<{
+    id: string;
+    status: 'active' | 'suspended' | 'banned';
+    email: string | null;
+    email_verified: boolean;
+    profile_completed: boolean;
+  }>(
+    `SELECT id, status, email, email_verified, profile_completed
+     FROM users
+     WHERE firebase_uid = $1
+     FOR UPDATE`,
+    [identity.firebaseUid],
+  );
+
+  let userId: string;
+  let isNewUser = false;
+
+  if (uidRes.rows[0]) {
+    const existing = uidRes.rows[0];
+    if (existing.status !== 'active') {
+      throw new AppError(403, 'ACCOUNT_RESTRICTED', 'Your account has been suspended.');
+    }
+    userId = existing.id;
+
+    if (normalizedEmail && normalizedEmail !== existing.email?.toLowerCase()) {
+      const emailCollision = await client.query<{ id: string }>(
+        `SELECT id FROM users WHERE lower(email) = lower($1) AND id <> $2`,
+        [normalizedEmail, userId],
+      );
+      if (emailCollision.rows[0]) {
+        throw new AppError(
+          409,
+          'ACCOUNT_PROVIDER_CONFLICT',
+          'Another account already uses this email address.',
+        );
+      }
+    }
+
+    await client.query(
+      `UPDATE users
+       SET email = COALESCE($2, email),
+           email_verified = CASE WHEN $3 THEN TRUE ELSE email_verified END,
+           auth_provider = $4,
+           last_login_at = now(),
+           updated_at = now()
+       WHERE id = $1`,
+      [userId, normalizedEmail, identity.emailVerified, identity.provider],
+    );
+
+    await client.query(
+      `UPDATE user_profiles
+       SET profile_photo_url = COALESCE($2, profile_photo_url),
+           display_name = CASE
+             WHEN $3::TEXT IS NOT NULL AND display_name = 'New Member' THEN $3::TEXT
+             ELSE display_name
+           END,
+           updated_at = now()
+       WHERE user_id = $1`,
+      [userId, sanitizedPhoto, !existing.profile_completed ? sanitizedName : null],
+    );
+  } else {
+    if (normalizedEmail) {
+      const existingByEmailRes = await client.query<{
         id: string;
-        status: 'active' | 'suspended' | 'banned';
-        email: string | null;
-        email_verified: boolean;
-        profile_completed: boolean;
+        firebase_uid: string | null;
+        auth_provider: DbAuthProvider;
       }>(
-        `SELECT id, status, email, email_verified, profile_completed
+        `SELECT id, firebase_uid, auth_provider
          FROM users
-         WHERE firebase_uid = $1
+         WHERE lower(email) = lower($1)
          FOR UPDATE`,
-        [identity.firebaseUid],
+        [normalizedEmail],
       );
 
-      let userId: string;
-      let isNewUser = false;
-
-      if (uidRes.rows[0]) {
-        const existing = uidRes.rows[0];
-        if (existing.status !== 'active') {
-          throw new AppError(403, 'ACCOUNT_RESTRICTED', 'Your account has been suspended.');
-        }
-        userId = existing.id;
-
-        if (normalizedEmail && normalizedEmail !== existing.email?.toLowerCase()) {
-          const emailCollision = await client.query<{ id: string }>(
-            `SELECT id FROM users WHERE lower(email) = lower($1) AND id <> $2`,
-            [normalizedEmail, userId],
-          );
-          if (emailCollision.rows[0]) {
-            throw new AppError(
-              409,
-              'ACCOUNT_PROVIDER_CONFLICT',
-              'Another account already uses this email address.',
-            );
-          }
-        }
-
-        await client.query(
-          `UPDATE users
-           SET email = COALESCE($2, email),
-               email_verified = CASE WHEN $3 THEN TRUE ELSE email_verified END,
-               auth_provider = $4,
-               last_login_at = now(),
-               updated_at = now()
-           WHERE id = $1`,
-          [userId, normalizedEmail, identity.emailVerified, identity.provider],
-        );
-
-        await client.query(
-          `UPDATE user_profiles
-           SET profile_photo_url = COALESCE($2, profile_photo_url),
-               display_name = CASE
-                 WHEN $3::TEXT IS NOT NULL AND display_name = 'New Member' THEN $3::TEXT
-                 ELSE display_name
-               END,
-               updated_at = now()
-           WHERE user_id = $1`,
-          [userId, sanitizedPhoto, !existing.profile_completed ? sanitizedName : null],
-        );
-      } else {
-        if (normalizedEmail) {
-          const existingByEmailRes = await client.query<{
-            id: string;
-            firebase_uid: string | null;
-            auth_provider: DbAuthProvider;
-          }>(
-            `SELECT id, firebase_uid, auth_provider
-             FROM users
-             WHERE lower(email) = lower($1)
-             FOR UPDATE`,
-            [normalizedEmail],
-          );
-
-          const emailOwner = existingByEmailRes.rows[0];
-          if (emailOwner) {
-            if (!emailOwner.firebase_uid) {
-              throw new AppError(
-                409,
-                'ACCOUNT_RECOVERY_REQUIRED',
-                'An existing profile matches this email and requires administrator identity relinking.',
-              );
-            }
-            throw new AppError(
-              409,
-              'ACCOUNT_PROVIDER_CONFLICT',
-              'An account with this email already exists under another sign-in provider. Sign in with your original method.',
-            );
-          }
-        }
-
-        isNewUser = true;
-        const createdRes = await client.query<{ id: string }>(
-          `INSERT INTO users
-             (firebase_uid, email, email_verified, auth_provider, profile_completed, last_login_at)
-           VALUES ($1, $2, $3, $4, FALSE, now())
-           RETURNING id`,
-          [identity.firebaseUid, normalizedEmail, identity.emailVerified, identity.provider],
-        );
-        userId = createdRes.rows[0]!.id;
-
-        const settingsRes = await client.query<{ welcome_demo_coins: number }>(
-          `SELECT welcome_demo_coins FROM platform_settings WHERE id = 1`,
-        );
-        const welcomeCoins = settingsRes.rows[0]?.welcome_demo_coins ?? 1000;
-
-        await client.query(
-          `INSERT INTO user_profiles (user_id, display_name, avatar_id, profile_photo_url)
-           VALUES ($1, $2, $3, $4)`,
-          [userId, sanitizedName ?? 'New Member', DEFAULT_AVATAR_ID, sanitizedPhoto],
-        );
-
-        await client.query(
-          `INSERT INTO wallet_accounts (user_id, coin_balance)
-           VALUES ($1, $2)`,
-          [userId, welcomeCoins],
-        );
-
-        if (welcomeCoins > 0) {
-          await client.query(
-            `INSERT INTO wallet_transactions
-              (user_id, entry_type, delta, balance_after, description, reference_id, idempotency_key)
-             VALUES ($1, 'welcome_grant', $2, $2, 'Welcome demo coins', $3, $4)`,
-            [userId, welcomeCoins, userId, `welcome:${userId}`],
+      const emailOwner = existingByEmailRes.rows[0];
+      if (emailOwner) {
+        if (!emailOwner.firebase_uid) {
+          throw new AppError(
+            409,
+            'ACCOUNT_RECOVERY_REQUIRED',
+            'An existing profile matches this email and requires administrator identity relinking.',
           );
         }
+        throw new AppError(
+          409,
+          'ACCOUNT_PROVIDER_CONFLICT',
+          'An account with this email already exists under another sign-in provider. Sign in with your original method.',
+        );
       }
+    }
 
+    isNewUser = true;
+    const createdRes = await client.query<{ id: string }>(
+      `INSERT INTO users
+         (firebase_uid, email, email_verified, auth_provider, profile_completed, last_login_at)
+       VALUES ($1, $2, $3, $4, FALSE, now())
+       RETURNING id`,
+      [identity.firebaseUid, normalizedEmail, identity.emailVerified, identity.provider],
+    );
+    userId = createdRes.rows[0]!.id;
+
+    const settingsRes = await client.query<{ welcome_demo_coins: number }>(
+      `SELECT welcome_demo_coins FROM platform_settings WHERE id = 1`,
+    );
+    const welcomeCoins = settingsRes.rows[0]?.welcome_demo_coins ?? 1000;
+
+    await client.query(
+      `INSERT INTO user_profiles (user_id, display_name, avatar_id, profile_photo_url)
+       VALUES ($1, $2, $3, $4)`,
+      [userId, sanitizedName ?? 'New Member', DEFAULT_AVATAR_ID, sanitizedPhoto],
+    );
+
+    await client.query(
+      `INSERT INTO wallet_accounts (user_id, coin_balance)
+       VALUES ($1, $2)`,
+      [userId, welcomeCoins],
+    );
+
+    if (welcomeCoins > 0) {
+      await client.query(
+        `INSERT INTO wallet_transactions
+          (user_id, entry_type, status, delta, balance_before, balance_after, description, reference_id, idempotency_key, actor_user_id, metadata)
+         VALUES ($1, 'welcome_grant', 'completed', $2, 0, $2, 'Welcome demo coins', $3, $4, $1, '{"source":"onboarding"}'::jsonb)`,
+        [userId, welcomeCoins, userId, `welcome:${userId}`],
+      );
+    }
+  }
+
+  const user = await getUserMe(client, userId);
+  if (!user) {
+    throw new AppError(500, 'USER_LOAD_FAILED', 'Unable to load synchronized user account.');
+  }
+
+  return { isNewUser, user };
+}
+
+/**
+ * Resolves or provisions the corresponding PostgreSQL user for a Firebase-verified request
+ * without issuing duplicate `auth_sessions` records on every API request.
+ */
+export async function resolveOrSyncFirebaseUser(
+  pool: Pool,
+  identity: VerifiedFirebaseIdentity,
+): Promise<{ isNewUser: boolean; user: UserMe }> {
+  try {
+    return await withTransaction(pool, (client) => syncOrCreateFirebaseUserInTx(client, identity));
+  } catch (error) {
+    mapPgError(error, {
+      uq_users_firebase_uid: {
+        message: 'This Firebase account is already registered.',
+      },
+      uq_users_email_lower: {
+        message: 'An account with this email already exists.',
+      },
+    });
+  }
+}
+
+/**
+ * Authoritatively creates or synchronizes the PostgreSQL backup/application user record
+ * using a server-verified Firebase Authentication identity and issues an application session.
+ */
+export async function syncFirebaseUserAndCreateSession(
+  pool: Pool,
+  input: {
+    identity: VerifiedFirebaseIdentity;
+    refreshToken: string;
+    sessionExpiresAt: Date;
+    deviceLabel?: string;
+  },
+): Promise<{ isNewUser: boolean; user: UserMe; sessionId: string }> {
+  try {
+    return await withTransaction(pool, async (client: PoolClient) => {
+      const { isNewUser, user } = await syncOrCreateFirebaseUserInTx(client, input.identity);
       const sessionRes = await client.query<{ id: string }>(
         `INSERT INTO auth_sessions (user_id, refresh_token_hash, device_label, expires_at)
          VALUES ($1, $2, $3, $4)
          RETURNING id`,
-        [userId, sha256Hex(input.refreshToken), input.deviceLabel ?? null, input.sessionExpiresAt],
+        [
+          user.id,
+          sha256Hex(input.refreshToken),
+          input.deviceLabel ?? null,
+          input.sessionExpiresAt,
+        ],
       );
-
-      const user = await getUserMe(client, userId);
-      if (!user) {
-        throw new AppError(500, 'USER_LOAD_FAILED', 'Unable to load synchronized user account.');
-      }
 
       return { isNewUser, user, sessionId: sessionRes.rows[0]!.id };
     });
@@ -268,6 +397,73 @@ export async function syncFirebaseUserAndCreateSession(
       },
     });
   }
+}
+
+/**
+ * Deactivates and scrubs PII from a deleted account while retaining wallet ledger integrity.
+ */
+export async function deleteUserAccount(pool: Pool, userId: string): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    const existingRes = await client.query<{ id: string }>(
+      `SELECT id FROM users WHERE id = $1 FOR UPDATE`,
+      [userId],
+    );
+    if (!existingRes.rows[0]) {
+      throw new AppError(404, 'USER_NOT_FOUND', 'User account not found.');
+    }
+
+    await client.query(
+      `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId],
+    );
+    await client.query(
+      `UPDATE device_push_tokens SET is_active = FALSE, updated_at = now() WHERE user_id = $1`,
+      [userId],
+    );
+    await client.query(
+      `UPDATE rooms
+       SET status = 'ended', ended_at = now(), updated_at = now()
+       WHERE host_user_id = $1 AND status IN ('created', 'live')`,
+      [userId],
+    );
+    await client.query(
+      `UPDATE room_participants
+       SET left_at = now(), status = 'left', updated_at = now()
+       WHERE user_id = $1 AND left_at IS NULL`,
+      [userId],
+    );
+    await client.query(`DELETE FROM room_speaker_requests WHERE user_id = $1`, [userId]);
+    await client.query(
+      `DELETE FROM friend_requests WHERE sender_user_id = $1 OR receiver_user_id = $1`,
+      [userId],
+    );
+    await client.query(
+      `DELETE FROM friendships WHERE user_low_id = $1 OR user_high_id = $1`,
+      [userId],
+    );
+    await client.query(
+      `UPDATE user_profiles
+       SET display_name = 'Deleted User',
+           bio = '',
+           profile_photo_url = NULL,
+           show_active_status = FALSE,
+           updated_at = now()
+       WHERE user_id = $1`,
+      [userId],
+    );
+    await client.query(
+      `UPDATE users
+       SET status = 'suspended',
+           firebase_uid = NULL,
+           email = NULL,
+           email_verified = FALSE,
+           username = NULL,
+           profile_completed = FALSE,
+           updated_at = now()
+       WHERE id = $1`,
+      [userId],
+    );
+  });
 }
 
 export async function validateActiveAccessSession(

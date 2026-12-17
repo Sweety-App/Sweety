@@ -81,6 +81,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0010_messaging_idempotency_and_limits.sql',
       '0011_firebase_auth_migration.sql',
       '0012_friendship_hardening.sql',
+      '0013_wallet_gift_hardening.sql',
     ]);
     expect(firstRun.alreadyApplied).toEqual([]);
 
@@ -99,6 +100,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0010_messaging_idempotency_and_limits.sql',
       '0011_firebase_auth_migration.sql',
       '0012_friendship_hardening.sql',
+      '0013_wallet_gift_hardening.sql',
     ]);
 
     const tablesRes = await testPool.query<{ table_name: string }>(
@@ -153,7 +155,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
     const giftsCount = await testPool.query<{ count: string }>(
       'SELECT COUNT(*)::text AS count FROM gifts',
     );
-    expect(Number(giftsCount.rows[0]?.count)).toBe(5);
+    expect(Number(giftsCount.rows[0]?.count)).toBe(8);
 
     const settingsRow = await testPool.query<{ welcome_demo_coins: number }>(
       'SELECT welcome_demo_coins FROM platform_settings WHERE id = 1',
@@ -409,23 +411,44 @@ describe('PostgreSQL migrations and schema integrity', () => {
       }),
     ).rejects.toMatchObject({ code: '23514' });
 
+    // Ledger arithmetic invariant fails chk_wallet_tx_balance_equation and rolls back
+    await expect(
+      withTransaction(testPool, async (client) => {
+        await client.query(
+          `INSERT INTO wallet_transactions
+            (user_id, entry_type, delta, balance_before, balance_after, description)
+           VALUES ($1, 'gift_sent', -10, 100, 99, 'Corrupted balance math')`,
+          [userA],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23514' });
+
     // Valid atomic gift debit
     await withTransaction(testPool, async (client) => {
       const walletRes = await client.query<{ coin_balance: number }>(
         `SELECT coin_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
         [userA],
       );
-      const nextBalance = walletRes.rows[0]!.coin_balance - gift.coin_cost;
+      const beforeBalance = walletRes.rows[0]!.coin_balance;
+      const nextBalance = beforeBalance - gift.coin_cost;
       await client.query(
         `UPDATE wallet_accounts SET coin_balance = $1, updated_at = now() WHERE user_id = $2`,
         [nextBalance, userA],
       );
       const txRes = await client.query<{ id: string }>(
         `INSERT INTO wallet_transactions
-          (user_id, entry_type, delta, balance_after, description, reference_id, idempotency_key)
-         VALUES ($1, 'gift_sent', $2, $3, $4, $5, $6)
+          (user_id, entry_type, delta, balance_before, balance_after, description, reference_id, idempotency_key)
+         VALUES ($1, 'gift_sent', $2, $3, $4, $5, $6, $7)
          RETURNING id`,
-        [userA, -gift.coin_cost, nextBalance, 'Sent Warm Coffee', roomId, 'gift-key-1'],
+        [
+          userA,
+          -gift.coin_cost,
+          beforeBalance,
+          nextBalance,
+          'Sent Warm Coffee',
+          roomId,
+          'gift-key-1',
+        ],
       );
       await client.query(
         `INSERT INTO gift_transactions

@@ -17,7 +17,6 @@ import type { DbAuthProvider } from '../modules/auth/auth.model.js';
 export const ROOM_CATEGORIES = [
   'general',
   'friendship',
-  'tech',
   'music',
   'languages',
   'gaming',
@@ -538,15 +537,67 @@ export interface SpeakerRequestItem {
   requestedAt: string;
 }
 
+export const GIFT_CATEGORIES = ['appreciation', 'celebration', 'spotlight', 'vip'] as const;
+export type GiftCategory = (typeof GIFT_CATEGORIES)[number];
+
+export const WALLET_TX_STATUSES = ['pending', 'completed', 'failed', 'reversed'] as const;
+export type WalletTransactionStatus = (typeof WALLET_TX_STATUSES)[number];
+
+export const GIFT_DELIVERY_STATUSES = ['pending', 'committed', 'delivered', 'failed'] as const;
+export type GiftDeliveryStatus = (typeof GIFT_DELIVERY_STATUSES)[number];
+
+export interface GiftCategoryItem {
+  category: GiftCategory;
+  label: string;
+  giftCount: number;
+  displayOrder: number;
+}
+
 export interface RoomGiftFeedItem {
   id: string;
   roomId: string;
   giftId: string;
   giftName: string;
   iconKey: string;
+  category: GiftCategory;
   quantity: number;
   unitCoinCost: number;
   totalCoinCost: number;
+  deliveryStatus: GiftDeliveryStatus;
+  sender: UserSummary;
+  recipient: UserSummary;
+  createdAt: string;
+}
+
+export interface RoomGiftDeliveredEvent {
+  giftTransactionId: string;
+  roomId: string;
+  giftId: string;
+  giftName: string;
+  iconKey: string;
+  category: GiftCategory;
+  quantity: number;
+  unitCoinCost: number;
+  totalCoinCost: number;
+  sender: UserSummary;
+  recipient: UserSummary;
+  deliveredAt: string;
+}
+
+export interface GiftHistoryItem {
+  id: string;
+  roomId: string;
+  roomTitle: string;
+  giftId: string;
+  giftName: string;
+  giftDescription: string;
+  iconKey: string;
+  category: GiftCategory;
+  quantity: number;
+  unitCoinCost: number;
+  totalCoinCost: number;
+  deliveryStatus: GiftDeliveryStatus;
+  walletTransactionId?: string;
   sender: UserSummary;
   recipient: UserSummary;
   createdAt: string;
@@ -632,22 +683,35 @@ export interface GiftCatalogItem {
   iconKey: string;
   coinCost: number;
   tier: 'standard' | 'featured';
+  category: GiftCategory;
+  displayOrder: number;
   active: boolean;
 }
 
 export interface WalletSummary {
+  walletId: string;
   coinBalance: number;
   canClaimDemoRefill: boolean;
   nextRefillAt: string | null;
   refillAmount: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface WalletTransaction {
   id: string;
+  walletId: string;
   entryType: 'welcome_grant' | 'demo_topup' | 'gift_sent' | 'admin_adjustment';
+  status: WalletTransactionStatus;
   delta: number;
+  balanceBefore: number;
   balanceAfter: number;
   description: string;
+  referenceId: string | null;
+  giftTransactionId: string | null;
+  metadata: Record<string, unknown>;
+  actorUserId: string | null;
+  actorAdminId: string | null;
   createdAt: string;
 }
 
@@ -713,15 +777,18 @@ export const adminUpdateUserRoleSchema = z.object({
   reason: adminReasonSchema,
 });
 
-export const adminWalletAdjustSchema = z.object({
-  delta: z
-    .number()
-    .int()
-    .refine((n) => n !== 0 && Math.abs(n) <= 100000, {
-      message: 'Adjustment must be a non-zero integer within ±100,000 demo coins.',
-    }),
-  reason: adminReasonSchema,
-});
+export const adminWalletAdjustSchema = z
+  .object({
+    delta: z
+      .number()
+      .int()
+      .refine((n) => n !== 0 && Math.abs(n) <= 100000, {
+        message: 'Adjustment must be a non-zero integer within ±100,000 demo coins.',
+      }),
+    reason: adminReasonSchema,
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
+  })
+  .strict();
 
 export const adminGiftUpsertSchema = z.object({
   name: z.string().trim().min(2, 'Gift name must be at least 2 characters.').max(40),
@@ -729,6 +796,8 @@ export const adminGiftUpsertSchema = z.object({
   iconKey: z.string().trim().min(1).max(32),
   coinCost: z.number().int().min(1).max(100000),
   tier: z.enum(['standard', 'featured']),
+  category: z.enum(GIFT_CATEGORIES).optional().default('appreciation'),
+  displayOrder: z.number().int().min(0).max(10000).optional().default(100),
   active: z.boolean(),
 });
 

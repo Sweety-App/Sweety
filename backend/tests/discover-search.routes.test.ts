@@ -77,7 +77,7 @@ describe('Discover and Search HTTP endpoints', () => {
         port: TEST_PORT,
         persistent: false,
         initdbFlags: ['--encoding=UTF8', '--locale=C'],
-        onLog: () => {},
+        onLog: () => { },
       });
       await embeddedPg.initialise();
       await embeddedPg.start();
@@ -99,11 +99,11 @@ describe('Discover and Search HTTP endpoints', () => {
   afterAll(async () => {
     if (pool) await pool.end();
     if (adminPool) {
-      await adminPool.query(`DROP DATABASE IF EXISTS ${testDbName}`).catch(() => {});
+      await adminPool.query(`DROP DATABASE IF EXISTS ${testDbName}`).catch(() => { });
       await adminPool.end();
     }
     if (embeddedPg) await embeddedPg.stop();
-    if (pgDataDir) await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => {});
+    if (pgDataDir) await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => { });
   }, 30_000);
 
   it('enforces auth, live public visibility, compact DTOs, sorting, and cursor pagination on Discover', async () => {
@@ -165,7 +165,7 @@ describe('Discover and Search HTTP endpoints', () => {
       // Older room (Room A) gets highest participant count via listeners
       const roomA = await createRoom(pool, hostA.userId, {
         title: 'Systems Architecture Live',
-        category: 'tech',
+        category: 'gaming',
         language: 'English',
         topicNote: 'Detailed preview-only agenda',
         maxSpeakers: 2,
@@ -210,7 +210,7 @@ describe('Discover and Search HTTP endpoints', () => {
       });
       const endedRoom = await createRoom(pool, hostEnded.userId, {
         title: 'Already Finished Stream',
-        category: 'tech',
+        category: 'gaming',
         maxSpeakers: 4,
       });
       await pool.query(
@@ -219,7 +219,7 @@ describe('Discover and Search HTTP endpoints', () => {
       );
       const blockedRoom = await createRoom(pool, hostBlocked.userId, {
         title: 'Hidden Blocked Room',
-        category: 'tech',
+        category: 'gaming',
         maxSpeakers: 4,
       });
       await blockUser(pool, viewer.userId, hostBlocked.userId);
@@ -471,7 +471,7 @@ describe('Discover and Search HTTP endpoints', () => {
       // Room search matches title or language across live public rooms with cursor pagination
       const r1 = await createRoom(pool, member1.userId, {
         title: 'TypeScript Patterns Lounge',
-        category: 'tech',
+        category: 'chill',
         language: 'Japanese',
         maxSpeakers: 4,
       });

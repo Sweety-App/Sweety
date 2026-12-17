@@ -25,6 +25,7 @@ import {
 } from '../../database/queries/social.queries.js';
 import { blockUser, listBlockedUsers, unblockUser } from '../../database/queries/users.queries.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
+import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import { submitReportSchema } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
 import type { MessagingRealtimeHub } from '../realtime/messaging.ws.js';
@@ -74,11 +75,12 @@ export interface SocialRoutesDeps {
   pool: Pool;
   env: AppEnv;
   realtimeHub?: MessagingRealtimeHub;
+  verifyFirebaseToken?: FirebaseTokenVerifier;
 }
 
 export function registerSocialRoutes(app: FastifyInstance, deps: SocialRoutesDeps): void {
   const { pool, env, realtimeHub } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
 
   const friendWriteRateLimit =
     env.NODE_ENV === 'test'

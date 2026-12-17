@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Pool } from 'pg';
 import {
   type AdminAuditLogItem,
@@ -11,6 +12,7 @@ import {
   type AdminUserRow,
   type DbAuthProvider,
   type GiftCatalogItem,
+  type GiftCategory,
   type PlatformRole,
   type ReportReason,
   type ReportStatus,
@@ -468,8 +470,14 @@ export async function adminAdjustUserWallet(
     targetUserId: string;
     delta: number;
     reason: string;
+    idempotencyKey?: string;
   },
-): Promise<{ newBalance: number }> {
+): Promise<{ walletTransactionId: string; balanceBefore: number; newBalance: number; idempotentReplay: boolean }> {
+  const payloadDigest = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ targetUserId: input.targetUserId, delta: input.delta, reason: input.reason }))
+    .digest('hex');
+
   try {
     return await withTransaction(pool, async (client) => {
       const walletRes = await client.query<{ coin_balance: number }>(
@@ -481,8 +489,42 @@ export async function adminAdjustUserWallet(
         throw new AppError(404, 'WALLET_NOT_FOUND', 'User wallet not found.');
       }
 
+      if (input.idempotencyKey) {
+        const existingTx = await client.query<{
+          id: string;
+          entry_type: string;
+          balance_before: number;
+          balance_after: number;
+          request_payload_hash: string | null;
+        }>(
+          `SELECT id, entry_type, balance_before, balance_after, request_payload_hash
+           FROM wallet_transactions
+           WHERE user_id = $1 AND idempotency_key = $2`,
+          [input.targetUserId, input.idempotencyKey],
+        );
+        const existing = existingTx.rows[0];
+        if (existing) {
+          if (
+            existing.entry_type !== 'admin_adjustment' ||
+            (existing.request_payload_hash && existing.request_payload_hash !== payloadDigest)
+          ) {
+            throw new AppError(
+              409,
+              'IDEMPOTENCY_CONFLICT',
+              'Idempotency key was already used with a different wallet adjustment payload.',
+            );
+          }
+          return {
+            walletTransactionId: existing.id,
+            balanceBefore: existing.balance_before,
+            newBalance: existing.balance_after,
+            idempotentReplay: true,
+          };
+        }
+      }
+
       const nextBalance = current + input.delta;
-      if (nextBalance < 0) {
+      if (!Number.isSafeInteger(nextBalance) || nextBalance < 0) {
         throw new AppError(409, 'INSUFFICIENT_COINS', 'Adjustment would produce negative balance.');
       }
 
@@ -491,18 +533,26 @@ export async function adminAdjustUserWallet(
         [nextBalance, input.targetUserId],
       );
 
-      await client.query(
+      const txRes = await client.query<{ id: string }>(
         `INSERT INTO wallet_transactions
-           (user_id, entry_type, delta, balance_after, description, reference_id)
-         VALUES ($1, 'admin_adjustment', $2, $3, $4, $5)`,
+           (user_id, entry_type, status, delta, balance_before, balance_after, description, reference_id, idempotency_key, actor_admin_id, request_payload_hash, metadata)
+         VALUES ($1, 'admin_adjustment', 'completed', $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
+         RETURNING id`,
         [
           input.targetUserId,
           input.delta,
+          current,
           nextBalance,
           `Admin adjustment: ${input.reason}`,
           input.actorAdminId,
+          input.idempotencyKey ?? null,
+          input.actorAdminId,
+          input.idempotencyKey ? payloadDigest : null,
+          JSON.stringify({ source: 'admin_grant', reason: input.reason }),
         ],
       );
+
+      const walletTransactionId = txRes.rows[0]!.id;
 
       await client.query(
         `INSERT INTO admin_audit_logs (actor_admin_id, actor_role, action, target_type, target_id, reason, metadata)
@@ -511,11 +561,21 @@ export async function adminAdjustUserWallet(
           input.actorAdminId,
           input.targetUserId,
           input.reason,
-          JSON.stringify({ delta: input.delta, balanceAfter: nextBalance }),
+          JSON.stringify({
+            delta: input.delta,
+            balanceBefore: current,
+            balanceAfter: nextBalance,
+            walletTransactionId,
+          }),
         ],
       );
 
-      return { newBalance: nextBalance };
+      return {
+        walletTransactionId,
+        balanceBefore: current,
+        newBalance: nextBalance,
+        idempotentReplay: false,
+      };
     });
   } catch (error) {
     mapPgError(error);
@@ -818,9 +878,13 @@ export async function upsertAdminGift(
     iconKey: string;
     coinCost: number;
     tier: 'standard' | 'featured';
+    category?: GiftCategory;
+    displayOrder?: number;
     active: boolean;
   },
 ): Promise<GiftCatalogItem> {
+  const category: GiftCategory = input.category ?? 'appreciation';
+  const displayOrder = input.displayOrder ?? 100;
   try {
     return await withTransaction(pool, async (client) => {
       const res = input.giftId
@@ -831,12 +895,22 @@ export async function upsertAdminGift(
           icon_key: string;
           coin_cost: number;
           tier: 'standard' | 'featured';
+          category: GiftCategory;
+          display_order: number;
           active: boolean;
         }>(
           `UPDATE gifts
-             SET name = $2, description = $3, icon_key = $4, coin_cost = $5, tier = $6, active = $7, updated_at = now()
+             SET name = $2,
+                 description = $3,
+                 icon_key = $4,
+                 coin_cost = $5,
+                 tier = $6,
+                 category = $7,
+                 display_order = $8,
+                 active = $9,
+                 updated_at = now()
              WHERE id = $1
-             RETURNING id, name, description, icon_key, coin_cost, tier, active`,
+             RETURNING id, name, description, icon_key, coin_cost, tier, category, display_order, active`,
           [
             input.giftId,
             input.name,
@@ -844,6 +918,8 @@ export async function upsertAdminGift(
             input.iconKey,
             input.coinCost,
             input.tier,
+            category,
+            displayOrder,
             input.active,
           ],
         )
@@ -854,17 +930,21 @@ export async function upsertAdminGift(
           icon_key: string;
           coin_cost: number;
           tier: 'standard' | 'featured';
+          category: GiftCategory;
+          display_order: number;
           active: boolean;
         }>(
-          `INSERT INTO gifts (name, description, icon_key, coin_cost, tier, active)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             RETURNING id, name, description, icon_key, coin_cost, tier, active`,
+          `INSERT INTO gifts (name, description, icon_key, coin_cost, tier, category, display_order, active)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             RETURNING id, name, description, icon_key, coin_cost, tier, category, display_order, active`,
           [
             input.name,
             input.description,
             input.iconKey,
             input.coinCost,
             input.tier,
+            category,
+            displayOrder,
             input.active,
           ],
         );
@@ -879,7 +959,12 @@ export async function upsertAdminGift(
           input.actorAdminId,
           gift.id,
           `${input.giftId ? 'Updated' : 'Created'} virtual gift "${gift.name}"`,
-          JSON.stringify({ coinCost: gift.coin_cost, active: gift.active }),
+          JSON.stringify({
+            coinCost: gift.coin_cost,
+            category: gift.category,
+            displayOrder: gift.display_order,
+            active: gift.active,
+          }),
         ],
       );
 
@@ -890,6 +975,8 @@ export async function upsertAdminGift(
         iconKey: gift.icon_key,
         coinCost: gift.coin_cost,
         tier: gift.tier,
+        category: gift.category,
+        displayOrder: gift.display_order,
         active: gift.active,
       };
     });
@@ -1069,6 +1156,65 @@ export async function listAdminReports(
       targetRoomId: r.target_room_id,
       createdAt: r.created_at.toISOString(),
       reviewedAt: r.reviewed_at ? r.reviewed_at.toISOString() : null,
+    })),
+    pagination: {
+      page: params.page,
+      pageSize: params.pageSize,
+      totalItems,
+      totalPages: Math.max(1, Math.ceil(totalItems / params.pageSize)),
+    },
+  };
+}
+
+export async function listAdminGifts(
+  db: SqlExecutor,
+  params: { status?: 'all' | 'active' | 'inactive'; page: number; pageSize: number },
+): Promise<{ gifts: GiftCatalogItem[]; pagination: AdminPagination }> {
+  const offset = (params.page - 1) * params.pageSize;
+  const activeFilter =
+    params.status === 'active' ? true : params.status === 'inactive' ? false : null;
+
+  const [countRes, rowsRes] = await Promise.all([
+    query<{ total: number }>(
+      db,
+      `SELECT COUNT(*)::INT AS total
+       FROM gifts
+       WHERE ($1::BOOLEAN IS NULL OR active = $1)`,
+      [activeFilter],
+    ),
+    query<{
+      id: string;
+      name: string;
+      description: string;
+      icon_key: string;
+      coin_cost: number;
+      tier: 'standard' | 'featured';
+      category: GiftCategory;
+      display_order: number;
+      active: boolean;
+    }>(
+      db,
+      `SELECT id, name, description, icon_key, coin_cost, tier, category, display_order, active
+       FROM gifts
+       WHERE ($1::BOOLEAN IS NULL OR active = $1)
+       ORDER BY display_order ASC, coin_cost ASC, name ASC
+       LIMIT $2 OFFSET $3`,
+      [activeFilter, params.pageSize, offset],
+    ),
+  ]);
+
+  const totalItems = countRes.rows[0]?.total ?? 0;
+  return {
+    gifts: rowsRes.rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      description: r.description,
+      iconKey: r.icon_key,
+      coinCost: r.coin_cost,
+      tier: r.tier,
+      category: r.category,
+      displayOrder: r.display_order,
+      active: r.active,
     })),
     pagination: {
       page: params.page,

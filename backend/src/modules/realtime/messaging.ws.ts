@@ -6,7 +6,8 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import type { AppEnv } from '../../config/env.js';
 import { encodeCursor } from '../../database/connection/pool.js';
-import { validateActiveAccessSession } from '../../database/queries/auth.queries.js';
+import { authenticateBearerToken } from '../../middleware/auth.middleware.js';
+import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import { getRoomDetail } from '../../database/queries/room-helpers.js';
 import {
   insertRoomMessageResult,
@@ -23,9 +24,9 @@ import {
   type DmMessage,
   type DmThreadSummary,
   type RoomChatMessage,
+  type RoomGiftDeliveredEvent,
 } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
-import { verifyAccessToken } from '../../utils/tokens.js';
 
 const wsClientFrameSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ping') }).strict(),
@@ -91,6 +92,11 @@ export type WsServerEvent =
       roomId: string;
       message: RoomChatMessage;
       cursor: string;
+    }
+  | {
+      type: 'room.gift.delivered';
+      roomId: string;
+      gift: RoomGiftDeliveredEvent;
     }
   | { type: 'room.ended'; roomId: string }
   | { type: 'dm.subscribed'; threadId: string; syncCursor: string | null }
@@ -159,6 +165,7 @@ export interface MessagingRealtimeHub {
     message: RoomChatMessage,
     cursorOverride?: string,
   ) => Promise<void>;
+  broadcastRoomGiftDelivered: (roomId: string, gift: RoomGiftDeliveredEvent) => Promise<void>;
   broadcastRoomEnded: (roomId: string) => void;
   unsubscribeUserFromRoom: (userId: string, roomId: string, reason?: string) => void;
   broadcastDmMessage: (input: {
@@ -231,8 +238,9 @@ export function createMessagingRealtimeHub(deps: {
   pool: Pool;
   env: AppEnv;
   heartbeatIntervalMs?: number;
+  verifyFirebaseToken?: FirebaseTokenVerifier;
 }): MessagingRealtimeHub {
-  const { pool, env, heartbeatIntervalMs = 25_000 } = deps;
+  const { pool, env, heartbeatIntervalMs = 25_000, verifyFirebaseToken } = deps;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
   const connectionsByUser = new Map<string, Set<ClientConnection>>();
@@ -317,6 +325,36 @@ export function createMessagingRealtimeHub(deps: {
         roomId,
         message,
         cursor,
+      });
+    }
+  };
+
+  const broadcastRoomGiftDeliveredInternal = async (
+    roomId: string,
+    gift: RoomGiftDeliveredEvent,
+  ): Promise<void> => {
+    const subscribers = connectionsByRoom.get(roomId);
+    if (!subscribers || subscribers.size === 0) return;
+
+    const blocksRes = await pool.query<{ blocker_user_id: string; blocked_user_id: string }>(
+      `SELECT blocker_user_id, blocked_user_id
+       FROM user_blocks
+       WHERE blocker_user_id = $1 OR blocked_user_id = $1`,
+      [gift.sender.id],
+    );
+    const blockedPeers = new Set<string>();
+    for (const row of blocksRes.rows) {
+      blockedPeers.add(
+        row.blocker_user_id === gift.sender.id ? row.blocked_user_id : row.blocker_user_id,
+      );
+    }
+
+    for (const conn of [...subscribers]) {
+      if (blockedPeers.has(conn.userId)) continue;
+      sendJson(conn.ws, {
+        type: 'room.gift.delivered',
+        roomId,
+        gift,
       });
     }
   };
@@ -627,8 +665,7 @@ export function createMessagingRealtimeHub(deps: {
 
         void (async () => {
           try {
-            const claims = await verifyAccessToken(token, env);
-            await validateActiveAccessSession(pool, claims.userId, claims.sessionId);
+            const claims = await authenticateBearerToken(pool, env, token, verifyFirebaseToken);
             if (closed || socket.destroyed) return;
             wss.handleUpgrade(request, socket, head, (ws) => {
               wss.emit('connection', ws, request);
@@ -679,6 +716,10 @@ export function createMessagingRealtimeHub(deps: {
 
     async broadcastRoomMessage(roomId, message, cursorOverride) {
       await broadcastRoomMessageInternal(roomId, message, cursorOverride);
+    },
+
+    async broadcastRoomGiftDelivered(roomId, gift) {
+      await broadcastRoomGiftDeliveredInternal(roomId, gift);
     },
 
     broadcastRoomEnded(roomId) {

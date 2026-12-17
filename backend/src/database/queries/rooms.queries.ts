@@ -63,7 +63,6 @@ export { moderateRoomParticipant } from './room-moderation.queries.js';
 const CATEGORY_LABELS: Record<RoomCategory, string> = {
   general: 'General',
   friendship: 'Friendship',
-  tech: 'Tech',
   music: 'Music',
   languages: 'Languages',
   gaming: 'Gaming',
@@ -181,17 +180,17 @@ async function queryLivePublicRooms(
   const res =
     effectiveSort === 'recent'
       ? await query<CompactRoomRow>(
-          db,
-          `${cte}
+        db,
+        `${cte}
            ${filterClause}
              AND ($7::TIMESTAMPTZ IS NULL OR (started_at, id) < ($7::TIMESTAMPTZ, $8::UUID))
            ORDER BY started_at DESC, id DESC
            LIMIT $9`,
-          [...baseArgs, cursor?.ts ?? null, cursor?.id ?? null, limit + 1],
-        )
+        [...baseArgs, cursor?.ts ?? null, cursor?.id ?? null, limit + 1],
+      )
       : await query<CompactRoomRow>(
-          db,
-          `${cte}
+        db,
+        `${cte}
            ${filterClause}
              AND (
                $7::INT IS NULL
@@ -199,8 +198,8 @@ async function queryLivePublicRooms(
              )
            ORDER BY participant_count DESC, started_at DESC, id DESC
            LIMIT $10`,
-          [...baseArgs, cursor?.count ?? null, cursor?.ts ?? null, cursor?.id ?? null, limit + 1],
-        );
+        [...baseArgs, cursor?.count ?? null, cursor?.ts ?? null, cursor?.id ?? null, limit + 1],
+      );
 
   const hasMore = res.rows.length > limit;
   const slice = hasMore ? res.rows.slice(0, limit) : res.rows;
@@ -211,10 +210,10 @@ async function queryLivePublicRooms(
     nextCursor:
       hasMore && last
         ? encodeCursor({
-            ts: last.started_at.toISOString(),
-            id: last.id,
-            ...(effectiveSort === 'popular' ? { count: last.participant_count } : {}),
-          })
+          ts: last.started_at.toISOString(),
+          id: last.id,
+          ...(effectiveSort === 'popular' ? { count: last.participant_count } : {}),
+        })
         : null,
   };
 }

@@ -14,7 +14,6 @@ export type { AvatarId };
 export const ROOM_CATEGORIES = [
   'general',
   'friendship',
-  'tech',
   'music',
   'languages',
   'gaming',
