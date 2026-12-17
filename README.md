@@ -17,8 +17,6 @@ There is **no monorepo workspace**, **no `packages/` directory**, and **no share
 ├── android-app/      # Independent React Native + Expo Router Android application (Sweety)
 ├── website/          # Independent Next.js App Router web console / admin dashboard (Sweety Admin)
 ├── backend/          # Independent Node.js + Fastify API server & PostgreSQL database layer
-├── documentation/    # Product specs, architecture, API reference, schema, design system & deployment
-├── docs/             # Architecture decision records, auth/friendship/messaging/LiveKit guides
 └── README.md         # Platform architecture overview and entry guide
 ```
 
@@ -29,42 +27,3 @@ There is **no monorepo workspace**, **no `packages/` directory**, and **no share
 | **`android-app/`** | Sweety Android social voice mobile app (`com.sweetyvoice.app`, Expo Router, LiveKit) | Android APK / AAB (EAS Build or Gradle) | [android-app/README.md](file:///f:/Achat/android-app/README.md) |
 | **`website/`** | Sweety Admin Web Console (Next.js App Router, Moderation & Operations) | Vercel / Node Server / Container | [website/README.md](file:///f:/Achat/website/README.md) |
 | **`backend/`** | Fastify HTTP API (`sweety-backend`), WebSockets, PostgreSQL (`pg`) & LiveKit coordination | Render / Cloud Run / VM + PostgreSQL | [backend/README.md](file:///f:/Achat/backend/README.md) |
-
-## Quick Start (Each App Runs Independently)
-
-1. **Backend & PostgreSQL (`backend/`):**
-   ```powershell
-   cd backend
-   pnpm install
-   Copy-Item .env.example .env
-   pnpm db:dev      # Starts local PostgreSQL 17 and runs migrations
-   # In another terminal inside backend/:
-   pnpm dev         # Starts API at http://localhost:4000
-   ```
-2. **Website (`website/`):**
-   ```powershell
-   cd website
-   pnpm install
-   Copy-Item .env.example .env.local
-   pnpm dev         # Starts Next.js web app at http://localhost:3001
-   ```
-3. **Android App (`android-app/`):**
-   ```powershell
-   cd android-app
-   pnpm install
-   Copy-Item .env.example .env
-   pnpm start       # Starts Expo bundler; press 'a' for Android emulator
-   ```
-
-*(All three `package.json` projects have zero workspace references and also support `npm install` + `npm run ...`.)*
-
-## Platform Documentation (`documentation/`)
-
-- [PRODUCT_OVERVIEW.md](file:///f:/Achat/documentation/PRODUCT_OVERVIEW.md) — Product vision, personas, journeys, and role model
-- [MVP_SCOPE.md](file:///f:/Achat/documentation/MVP_SCOPE.md) — Testable requirements and current implementation status
-- [ARCHITECTURE.md](file:///f:/Achat/documentation/ARCHITECTURE.md) — Three-application isolation, communication contracts, and zero-ORM `pg` design
-- [API_REFERENCE.md](file:///f:/Achat/documentation/API_REFERENCE.md) — Implemented & planned REST endpoints, auth, WebSockets, and error contracts
-- [DATABASE_SCHEMA.md](file:///f:/Achat/documentation/DATABASE_SCHEMA.md) — PostgreSQL schema, constraints, indexes, and SQL migrations
-- [DESIGN_SYSTEM.md](file:///f:/Achat/documentation/DESIGN_SYSTEM.md) — Visual design tokens, spacing grid, typography, and component rules
-- [PAGE_REFERENCE.md](file:///f:/Achat/documentation/PAGE_REFERENCE.md) — Authoritative functional reference for Sweety mobile screens and admin pages
-- [DEPLOYMENT.md](file:///f:/Achat/documentation/DEPLOYMENT.md) — Environment configuration, migrations, checks, and independent deployment instructions
