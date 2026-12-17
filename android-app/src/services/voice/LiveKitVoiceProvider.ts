@@ -1,12 +1,12 @@
 import type { RoomRole } from '@/types/api';
 import { DEFAULT_AVATAR_ID } from '@/constants/avatars';
 import { createLiveKitAudioSessionAdapter } from './LiveKitAudioSession';
+import { createLiveKitRoomInstance } from './livekitClientFactory';
 import {
   LIVEKIT_ROOM_EVENTS,
   type LiveKitParticipantLike,
   type LiveKitRoomLike,
   type LiveKitTrackPublicationLike,
-  createLiveKitRoomInstance,
 } from './livekitClientTypes';
 import type { VoiceProviderConnectInput, VoiceRoomProvider } from './VoiceRoomProvider';
 import type {

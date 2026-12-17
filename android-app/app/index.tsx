@@ -25,7 +25,7 @@ export default function SplashRoute() {
     void SplashScreen.hideAsync();
 
     if (!hasStoredCredentials) {
-      router.replace('/(auth)/welcome');
+      router.replace('/(auth)');
     }
   }, [isHydrated, hasStoredCredentials, router]);
 
@@ -45,7 +45,7 @@ export default function SplashRoute() {
       (meQuery.error.status === 401 || meQuery.error.status === 403)
     ) {
       void signOut().then(() => {
-        router.replace('/(auth)/welcome');
+        router.replace('/(auth)');
       });
     }
   }, [meQuery.error, router, signOut]);
@@ -69,7 +69,7 @@ export default function SplashRoute() {
             label="Switch Account"
             variant="ghost"
             onPress={() => {
-              void signOut().then(() => router.replace('/(auth)/welcome'));
+              void signOut().then(() => router.replace('/(auth)'));
             }}
           />
           {typeof __DEV__ !== 'undefined' && __DEV__ ? (
@@ -91,7 +91,7 @@ export default function SplashRoute() {
         <View style={styles.logoMark}>
           <Radio size={28} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primary} />
         </View>
-        <Text style={styles.brandName}>Cadence</Text>
+        <Text style={styles.brandName}>Sweety</Text>
         <Text style={styles.tagline}>Live voice rooms and real community</Text>
         <ActivityIndicator size="small" color={colors.accent.primary} style={styles.spinner} />
       </View>

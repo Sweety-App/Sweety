@@ -45,7 +45,7 @@ export default function AdminLoginPage() {
               <Shield size={18} strokeWidth={1.75} />
             </span>
             <div>
-              <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Cadence Admin</h1>
+              <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Sweety Admin</h1>
               <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
                 Trust, Safety & Platform Operations
               </div>
@@ -70,7 +70,7 @@ export default function AdminLoginPage() {
                 type="email"
                 className="input"
                 autoComplete="email"
-                placeholder="admin@cadencevoice.app"
+                placeholder="admin@sweety.app"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
               />

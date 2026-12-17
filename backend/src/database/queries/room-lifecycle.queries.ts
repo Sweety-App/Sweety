@@ -1127,7 +1127,7 @@ export async function authorizeLiveKitTokenForMember(
   return {
     livekitRoomName: row.livekit_room_name,
     participantIdentity: row.livekit_identity,
-    username: row.username ?? 'Cadence Member',
+    username: row.username ?? 'Sweety Member',
     role: row.role,
   };
 }

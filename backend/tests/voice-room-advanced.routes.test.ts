@@ -21,7 +21,7 @@ function makeTestEnv() {
     DATABASE_URL: `postgresql://postgres:postgres_test_password@127.0.0.1:${TEST_PORT}/cadence_vr_adv_test`,
     JWT_ACCESS_SECRET: 'test-access-secret-1234567890',
     JWT_REFRESH_SECRET: 'test-refresh-secret-1234567890',
-    OTP_PROVIDER: 'dev',
+    FIREBASE_PROJECT_ID: 'cadence-firebase-test',
     LIVEKIT_URL: 'ws://127.0.0.1:7880',
     LIVEKIT_API_KEY: 'testlivekitkey',
     LIVEKIT_API_SECRET: 'test-livekit-secret-minimum-16-chars',
@@ -29,6 +29,16 @@ function makeTestEnv() {
     ALLOW_EVENT_HOST_MULTI_ROOM: 'true',
     EVENT_HOST_MAX_ACTIVE_ROOMS: '3',
   });
+}
+
+async function verifyTestFirebaseToken(idToken: string) {
+  const slug = idToken.replace(/^test-fb:/, '').replace(/[^a-zA-Z0-9._-]/g, '_');
+  return {
+    firebaseUid: `fb_${slug}`,
+    email: `${slug.toLowerCase()}@cadence.test`,
+    emailVerified: true,
+    provider: 'password' as const,
+  };
 }
 
 async function signTestWebhook(
@@ -48,25 +58,14 @@ async function signTestWebhook(
 
 async function createUser(
   app: ReturnType<typeof buildApp>,
-  phoneNumber: string,
+  identityKey: string,
   username: string,
   displayName: string,
 ): Promise<{ accessToken: string; userId: string }> {
-  const reqRes = await app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/otp/request',
-    payload: { phoneNumber },
-  });
-  expect(reqRes.statusCode).toBe(200);
-  const { challengeId, devCodeHint } = reqRes.json() as {
-    challengeId: string;
-    devCodeHint: string;
-  };
-
   const verRes = await app.inject({
     method: 'POST',
-    url: '/api/v1/auth/otp/verify',
-    payload: { phoneNumber, challengeId, code: devCodeHint },
+    url: '/api/v1/auth/firebase',
+    payload: { idToken: `test-fb:${identityKey}` },
   });
   expect(verRes.statusCode).toBe(200);
   const verified = verRes.json() as { accessToken: string; user: { id: string } };
@@ -147,6 +146,7 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
       env,
       pool,
       checkReadiness: () => checkDbHealth(pool),
+      verifyFirebaseToken: verifyTestFirebaseToken,
       livekitAdapter: livekitSpy,
       inviteResolveMaxPerMinute: 100,
       diagnosticLog: (msg) => logMessages.push(msg),
@@ -250,7 +250,7 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
       };
       expect(createdInvite.token.length).toBeGreaterThanOrEqual(32); // >= 128-bit entropy
       expect(createdInvite.inviteUrl).toBe(`https://yourapp.com/join/${createdInvite.token}`);
-      expect(createdInvite.deepLinkUrl).toBe(`cadence://join/${createdInvite.token}`);
+      expect(createdInvite.deepLinkUrl).toBe(`sweety://join/${createdInvite.token}`);
 
       // Database must store SHA-256 hash, NOT raw token
       const dbInviteRow = await pool.query<{ token_hash: string }>(
@@ -406,6 +406,7 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
       env,
       pool,
       checkReadiness: () => checkDbHealth(pool),
+      verifyFirebaseToken: verifyTestFirebaseToken,
       livekitAdapter: livekitSpy,
       inviteResolveMaxPerMinute: 3,
     });
@@ -761,6 +762,7 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
       env,
       pool,
       checkReadiness: () => checkDbHealth(pool),
+      verifyFirebaseToken: verifyTestFirebaseToken,
       livekitAdapter: livekitSpy,
     });
 

@@ -196,3 +196,13 @@ export function clampPageLimit(limit: number | undefined, defaultLimit: number, 
 export function escapeLikePattern(raw: string): string {
   return raw.trim().replace(/[\\%_]/g, '\\$&');
 }
+
+export async function lockUserPair(
+  client: PoolClient,
+  userA: string,
+  userB: string,
+): Promise<[string, string]> {
+  const [low, high] = userA < userB ? [userA, userB] : [userB, userA];
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, [low, high]);
+  return [low, high];
+}

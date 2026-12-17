@@ -18,33 +18,35 @@ function makeTestEnv() {
     DATABASE_URL: `postgresql://postgres:postgres_test_password@127.0.0.1:${TEST_PORT}/cadence_voice_exp`,
     JWT_ACCESS_SECRET: 'test-access-secret-1234567890',
     JWT_REFRESH_SECRET: 'test-refresh-secret-1234567890',
-    OTP_PROVIDER: 'dev',
+    FIREBASE_PROJECT_ID: 'cadence-firebase-test',
     LIVEKIT_URL: 'wss://cadence-test.livekit.cloud',
     LIVEKIT_API_KEY: 'lk_api_key_test',
     LIVEKIT_API_SECRET: 'lk_api_secret_minimum_32_characters_long',
   });
 }
 
+async function verifyTestFirebaseToken(idToken: string) {
+  const slug = idToken.replace(/^test-fb:/, '').replace(/[^a-zA-Z0-9._-]/g, '_');
+  return {
+    firebaseUid: `fb_${slug}`,
+    email: `${slug.toLowerCase()}@cadence.test`,
+    emailVerified: true,
+    provider: 'password' as const,
+  };
+}
+
 async function createCompletedUser(
   app: ReturnType<typeof buildApp>,
-  phoneNumber: string,
+  identityKey: string,
   username: string,
   displayName: string,
 ): Promise<{ accessToken: string; userId: string }> {
-  const reqRes = await app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/otp/request',
-    payload: { phoneNumber },
-  });
-  const { challengeId, devCodeHint } = reqRes.json() as {
-    challengeId: string;
-    devCodeHint: string;
-  };
   const verRes = await app.inject({
     method: 'POST',
-    url: '/api/v1/auth/otp/verify',
-    payload: { phoneNumber, challengeId, code: devCodeHint },
+    url: '/api/v1/auth/firebase',
+    payload: { idToken: `test-fb:${identityKey}` },
   });
+  expect(verRes.statusCode).toBe(200);
   const verified = verRes.json() as { accessToken: string; user: { id: string } };
   await app.inject({
     method: 'PATCH',
@@ -139,6 +141,7 @@ describe('Complete Live Voice Room Experience Integration Tests', () => {
       env,
       pool,
       livekitAdapter: mockAdapter,
+      verifyFirebaseToken: verifyTestFirebaseToken,
       checkReadiness: async () => checkDbHealth(pool),
     });
 
@@ -370,6 +373,7 @@ describe('Complete Live Voice Room Experience Integration Tests', () => {
       env,
       pool,
       livekitAdapter: createLiveKitAdapter(env),
+      verifyFirebaseToken: verifyTestFirebaseToken,
       checkReadiness: async () => checkDbHealth(pool),
     });
 

@@ -14,6 +14,7 @@ import { getRoomDetail } from '../../database/queries/room-helpers.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
 import { sendGiftSchema } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
+import type { MessagingRealtimeHub } from '../realtime/messaging.ws.js';
 
 const roomIdParamSchema = z.object({
   roomId: z.string().uuid('Invalid room ID.'),
@@ -33,10 +34,11 @@ const roomGiftsQuerySchema = z.object({
 export interface EconomyRoutesDeps {
   pool: Pool;
   env: AppEnv;
+  realtimeHub?: MessagingRealtimeHub;
 }
 
 export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesDeps): void {
-  const { pool, env } = deps;
+  const { pool, env, realtimeHub } = deps;
   const requireUserAuth = createRequireUserAuth(pool, env);
 
   app.get('/api/v1/gifts', { preHandler: requireUserAuth }, async () => {
@@ -100,7 +102,16 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
         idempotencyKey: body.idempotencyKey,
       });
 
-      return reply.code(201).send(result);
+      if (result.chatMessage && realtimeHub) {
+        void realtimeHub.broadcastRoomMessage(roomId, result.chatMessage).catch(() => {});
+      }
+
+      return reply.code(201).send({
+        giftTransactionId: result.giftTransactionId,
+        newBalance: result.newBalance,
+        giftName: result.giftName,
+        totalCost: result.totalCost,
+      });
     },
   );
 }

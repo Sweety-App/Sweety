@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { useSession } from '@/context/session';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
@@ -32,12 +32,31 @@ type SearchListEntry =
 
 export default function SearchResultsScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { q = '' } = useLocalSearchParams<{ q?: string }>();
   const { addRecentSearch } = useSession();
 
   const [searchText, setSearchText] = useState(q);
   const [activeTab, setActiveTab] = useState<SearchResultsTab>('rooms');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [addingUserId, setAddingUserId] = useState<string | null>(null);
+
+  const quickAddMutation = useMutation({
+    mutationFn: async (person: UserSummary) => {
+      setAddingUserId(person.id);
+      return api.sendFriendRequest(person.id);
+    },
+    onSuccess: (_res, person) => {
+      setAddingUserId(null);
+      void queryClient.invalidateQueries({ queryKey: ['search', 'users'] });
+      void queryClient.invalidateQueries({ queryKey: ['friends'] });
+      void queryClient.invalidateQueries({ queryKey: ['friends', 'requests'] });
+      void queryClient.invalidateQueries({ queryKey: ['users', person.id] });
+    },
+    onError: () => {
+      setAddingUserId(null);
+    },
+  });
 
   useEffect(() => {
     setSearchText(q);
@@ -151,12 +170,14 @@ export default function SearchResultsScreen() {
       ) : (
         <SearchPersonCard
           person={item.data}
+          quickAdding={addingUserId === item.data.id}
+          onQuickAdd={(person) => quickAddMutation.mutate(person)}
           onPress={() =>
             router.push({ pathname: '/users/[id]', params: { id: item.data.id } })
           }
         />
       ),
-    [router],
+    [addingUserId, quickAddMutation, router],
   );
 
   return (

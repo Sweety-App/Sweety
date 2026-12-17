@@ -1,6 +1,14 @@
 import React from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Flag, Gift, Sparkles } from 'lucide-react-native';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  AlertCircle,
+  Check,
+  Gift,
+  MoreHorizontal,
+  RotateCcw,
+  Sparkles,
+  X,
+} from 'lucide-react-native';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { getPresetAvatar } from '@/constants/avatars';
 import {
@@ -26,14 +34,19 @@ export const RoomChatBubble = React.memo(function RoomChatBubble({
   isSelf,
   onPressAvatar,
   onPressReport,
+  onPressRetry,
+  onPressDismiss,
 }: {
   item: RoomChatMessage;
   isSelf: boolean;
   onPressAvatar: (userId: string) => void;
   onPressReport: (message: RoomChatMessage) => void;
+  onPressRetry?: (message: RoomChatMessage) => void;
+  onPressDismiss?: (message: RoomChatMessage) => void;
 }) {
   const timestamp = formatMessageTime(item.createdAt);
   const avatar = getPresetAvatar(item.sender.avatarId);
+  const deliveryStatus = item.clientStatus ?? 'sent';
 
   if (item.kind === 'system') {
     return (
@@ -90,7 +103,13 @@ export const RoomChatBubble = React.memo(function RoomChatBubble({
         </Pressable>
       ) : null}
 
-      <View style={[styles.bubble, isSelf ? styles.bubbleSelf : styles.bubbleOther]}>
+      <View
+        style={[
+          styles.bubble,
+          isSelf ? styles.bubbleSelf : styles.bubbleOther,
+          deliveryStatus === 'failed' && styles.bubbleFailed,
+        ]}
+      >
         <View style={styles.bubbleTop}>
           <Pressable
             onPress={() => onPressAvatar(item.sender.id)}
@@ -120,16 +139,65 @@ export const RoomChatBubble = React.memo(function RoomChatBubble({
                 onPress={() => onPressReport(item)}
                 hitSlop={8}
                 accessibilityRole="button"
-                accessibilityLabel={`Report message from ${item.sender.displayName}`}
+                accessibilityLabel={`Report message or open options for ${item.sender.displayName}`}
                 style={({ pressed }) => [styles.reportBtn, pressed && styles.pressed]}
               >
-                <Flag size={12} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
+                <MoreHorizontal
+                  size={13}
+                  strokeWidth={iconTokens.strokeWidth}
+                  color={colors.text.secondary}
+                />
               </Pressable>
             ) : null}
           </View>
         </View>
 
         <Text style={styles.msgBody}>{item.body}</Text>
+
+        {isSelf && deliveryStatus === 'sending' ? (
+          <View style={styles.statusRow}>
+            <ActivityIndicator size={10} color={colors.accent.primaryText} />
+            <Text style={styles.sendingText}>Sending...</Text>
+          </View>
+        ) : isSelf && deliveryStatus === 'sent' ? (
+          <View style={styles.statusRow}>
+            <Check size={11} color={colors.status.live} />
+            <Text style={styles.sentText}>Sent</Text>
+          </View>
+        ) : isSelf && deliveryStatus === 'failed' ? (
+          <View style={styles.failedWrap}>
+            <View style={styles.failedMsgRow}>
+              <AlertCircle size={12} color={colors.status.danger} />
+              <Text numberOfLines={2} style={styles.failedText}>
+                {item.localError ?? 'Failed to deliver'}
+              </Text>
+            </View>
+            <View style={styles.failedActions}>
+              {onPressRetry ? (
+                <Pressable
+                  onPress={() => onPressRetry(item)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry sending message"
+                  style={({ pressed }) => [styles.retryPill, pressed && styles.pressed]}
+                >
+                  <RotateCcw size={11} color={colors.text.primary} />
+                  <Text style={styles.retryPillText}>Retry</Text>
+                </Pressable>
+              ) : null}
+              {onPressDismiss ? (
+                <Pressable
+                  onPress={() => onPressDismiss(item)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Dismiss failed message"
+                  style={({ pressed }) => [styles.dismissPill, pressed && styles.pressed]}
+                >
+                  <X size={11} color={colors.text.secondary} />
+                  <Text style={styles.dismissPillText}>Remove</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -280,6 +348,76 @@ const styles = StyleSheet.create({
   msgBody: {
     ...typography.body,
     color: colors.text.primary,
+  },
+  bubbleFailed: {
+    borderColor: colors.status.dangerBorder,
+    backgroundColor: colors.status.dangerSubtle,
+  },
+  statusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 4,
+    marginTop: 2,
+  },
+  sendingText: {
+    ...typography.micro,
+    color: colors.accent.primaryText,
+  },
+  sentText: {
+    ...typography.micro,
+    color: colors.status.live,
+  },
+  failedWrap: {
+    marginTop: 4,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: colors.status.dangerBorder,
+    gap: 6,
+  },
+  failedMsgRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  failedText: {
+    ...typography.caption,
+    fontSize: 12,
+    color: colors.status.danger,
+    flex: 1,
+  },
+  failedActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  retryPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.full,
+    backgroundColor: colors.accent.primary,
+  },
+  retryPillText: {
+    ...typography.micro,
+    color: colors.text.primary,
+  },
+  dismissPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.full,
+    backgroundColor: colors.bg.elevated,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+  },
+  dismissPillText: {
+    ...typography.micro,
+    color: colors.text.secondary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

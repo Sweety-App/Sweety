@@ -61,32 +61,32 @@ function makeTestEnv(storageDir: string, overrides: Record<string, string | unde
     DATABASE_URL: `postgresql://postgres:postgres_test_password@127.0.0.1:${TEST_PORT}/cadence_users_test`,
     JWT_ACCESS_SECRET: 'test-access-secret-1234567890',
     JWT_REFRESH_SECRET: 'test-refresh-secret-1234567890',
-    OTP_PROVIDER: 'dev',
+    FIREBASE_PROJECT_ID: 'cadence-firebase-test',
     STORAGE_PROVIDER: 'local',
     LOCAL_STORAGE_DIR: storageDir,
     ...overrides,
   });
 }
 
+async function verifyTestFirebaseToken(idToken: string) {
+  const raw = idToken.replace(/^test-fb:/, '').toLowerCase();
+  const slug = raw.replace(/[^a-z0-9._-]/g, '_');
+  return {
+    firebaseUid: `fb_${slug}`,
+    email: raw.includes('@') ? raw : `${slug}@cadence.test`,
+    emailVerified: true,
+    provider: 'password' as const,
+  };
+}
+
 async function createSignedInUser(
   app: ReturnType<typeof buildApp>,
-  phoneNumber: string,
+  identityKey: string,
 ): Promise<{ accessToken: string; userId: string }> {
-  const reqRes = await app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/otp/request',
-    payload: { phoneNumber },
-  });
-  expect(reqRes.statusCode).toBe(200);
-  const { challengeId, devCodeHint } = reqRes.json() as {
-    challengeId: string;
-    devCodeHint: string;
-  };
-
   const verRes = await app.inject({
     method: 'POST',
-    url: '/api/v1/auth/otp/verify',
-    payload: { phoneNumber, challengeId, code: devCodeHint },
+    url: '/api/v1/auth/firebase',
+    payload: { idToken: `test-fb:${identityKey}` },
   });
   expect(verRes.statusCode).toBe(200);
   const payload = verRes.json() as { accessToken: string; user: { id: string } };
@@ -101,7 +101,6 @@ describe('avatar validation and S3 object storage adapter', () => {
         DATABASE_URL: 'postgresql://cadence:cadence@localhost:5432/cadence',
         JWT_ACCESS_SECRET: 'prod-access-secret-1234567890',
         JWT_REFRESH_SECRET: 'prod-refresh-secret-1234567890',
-        OTP_PROVIDER: 'firebase',
         FIREBASE_PROJECT_ID: 'cadence-prod',
         STORAGE_PROVIDER: 'local',
       }),
@@ -113,7 +112,6 @@ describe('avatar validation and S3 object storage adapter', () => {
         DATABASE_URL: 'postgresql://cadence:cadence@localhost:5432/cadence',
         JWT_ACCESS_SECRET: 'prod-access-secret-1234567890',
         JWT_REFRESH_SECRET: 'prod-refresh-secret-1234567890',
-        OTP_PROVIDER: 'firebase',
         FIREBASE_PROJECT_ID: 'cadence-prod',
         STORAGE_PROVIDER: 's3',
       }),
@@ -244,6 +242,7 @@ describe('user profile, predefined avatar selection & privacy HTTP endpoints', (
       env: makeTestEnv(storageDir),
       pool,
       checkReadiness: () => checkDbHealth(pool),
+      verifyFirebaseToken: verifyTestFirebaseToken,
     });
 
     try {
@@ -267,8 +266,8 @@ describe('user profile, predefined avatar selection & privacy HTTP endpoints', (
         ).statusCode,
       ).toBe(401);
 
-      const userA = await createSignedInUser(app, '+919800010001');
-      const userB = await createSignedInUser(app, '+919800010002');
+      const userA = await createSignedInUser(app, 'rohan.user@cadence.app');
+      const userB = await createSignedInUser(app, 'other.user@cadence.app');
 
       // 2. Onboarding guard requires username on initial profile creation
       const missingUsernameRes = await app.inject({
@@ -320,7 +319,8 @@ describe('user profile, predefined avatar selection & privacy HTTP endpoints', (
         bio: 'Late night tech discussions',
         avatarId: 'avatar_01',
         profileCompleted: true,
-        phoneMasked: '+91****0001',
+        email: 'rohan.user@cadence.app',
+        authProvider: 'password',
       });
       expect(createA.json()).not.toHaveProperty('avatarUrl');
 
@@ -518,11 +518,12 @@ describe('user profile, predefined avatar selection & privacy HTTP endpoints', (
       env: makeTestEnv(storageDir),
       pool,
       checkReadiness: () => checkDbHealth(pool),
+      verifyFirebaseToken: verifyTestFirebaseToken,
     });
 
     try {
-      const userA = await createSignedInUser(app, '+919800020001');
-      const userB = await createSignedInUser(app, '+919800020002');
+      const userA = await createSignedInUser(app, 'privacy.host@cadence.app');
+      const userB = await createSignedInUser(app, 'privacy.viewer@cadence.app');
 
       await app.inject({
         method: 'PATCH',
@@ -593,7 +594,7 @@ describe('user profile, predefined avatar selection & privacy HTTP endpoints', (
       expect(badUuidRes.statusCode).toBe(400);
 
       // Non-friend B views A's public profile:
-      // 1. Private fields (phoneMasked, phone_e164, coinBalance, role, dmPolicy) are absent
+      // 1. Private fields (email, firebaseUid, phone_e164, coinBalance, role, dmPolicy) are absent
       // 2. Non-friend does NOT see active room presence or permission to DM/invite
       const strangerViewRes = await app.inject({
         method: 'GET',
@@ -615,7 +616,8 @@ describe('user profile, predefined avatar selection & privacy HTTP endpoints', (
         canInviteToRoom: false,
       });
       expect(strangerView).not.toHaveProperty('avatarUrl');
-      expect(strangerView).not.toHaveProperty('phoneMasked');
+      expect(strangerView).not.toHaveProperty('email');
+      expect(strangerView).not.toHaveProperty('firebaseUid');
       expect(strangerView).not.toHaveProperty('phone_e164');
       expect(strangerView).not.toHaveProperty('coinBalance');
       expect(strangerView).not.toHaveProperty('dmPolicy');

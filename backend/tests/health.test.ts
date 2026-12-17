@@ -14,7 +14,7 @@ describe('environment validation', () => {
   it('parses valid environment configuration with safe defaults', () => {
     expect(VALID_TEST_ENV.PORT).toBe(4000);
     expect(VALID_TEST_ENV.HOST).toBe('0.0.0.0');
-    expect(VALID_TEST_ENV.OTP_PROVIDER).toBe('dev');
+    expect(VALID_TEST_ENV.JWT_ACCESS_TTL_SECONDS).toBe(900);
   });
 
   it('fails fast with clear errors when required secrets or DB URL are missing', () => {
@@ -90,7 +90,7 @@ describe('health endpoints', () => {
     expect(okRes.statusCode).toBe(200);
     expect(okRes.json()).toMatchObject({
       success: true,
-      service: 'achat-backend',
+      service: 'sweety-backend',
       status: 'healthy',
       database: { status: 'connected' },
     });
@@ -119,7 +119,7 @@ describe('health endpoints', () => {
     expect(badRes.statusCode).toBe(503);
     expect(badRes.json()).toMatchObject({
       success: false,
-      service: 'achat-backend',
+      service: 'sweety-backend',
       status: 'unhealthy',
       database: { status: 'disconnected' },
     });

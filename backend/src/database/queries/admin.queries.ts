@@ -9,6 +9,7 @@ import {
   type AdminSessionUser,
   type AdminTransactionRow,
   type AdminUserRow,
+  type DbAuthProvider,
   type GiftCatalogItem,
   type PlatformRole,
   type ReportReason,
@@ -23,7 +24,6 @@ import {
 import { AppError, mapPgError } from '../../utils/errors.js';
 import { type SqlExecutor, query, withTransaction } from '../connection/pool.js';
 import { sha256Hex } from './auth.queries.js';
-import { maskPhoneE164 } from './users.queries.js';
 
 export async function submitUserReport(
   pool: Pool,
@@ -65,17 +65,32 @@ export async function submitUserReport(
           room_id: string;
           sender_user_id: string;
           body: string;
-        }>(`SELECT id, room_id, sender_user_id, body FROM room_messages WHERE id = $1`, [
-          input.targetId,
-        ]);
+        }>(
+          `SELECT rm.id, rm.room_id, rm.sender_user_id, rm.body
+           FROM room_messages rm
+           JOIN rooms r ON r.id = rm.room_id
+           WHERE rm.id = $1
+             AND (
+               r.is_public = TRUE
+               OR r.host_user_id = $2
+               OR EXISTS (
+                 SELECT 1 FROM room_participants rp
+                 WHERE rp.room_id = r.id AND rp.user_id = $2
+               )
+             )`,
+          [input.targetId, input.reporterUserId],
+        );
         if (!res.rows[0]) throw new AppError(404, 'TARGET_NOT_FOUND', 'Message not found.');
         targetRoomId = res.rows[0].room_id;
         targetUserId = res.rows[0].sender_user_id;
         targetPreview = res.rows[0].body.slice(0, 100);
       } else {
         const res = await client.query<{ id: string; sender_user_id: string; body: string }>(
-          `SELECT id, sender_user_id, body FROM direct_messages WHERE id = $1`,
-          [input.targetId],
+          `SELECT dm.id, dm.sender_user_id, dm.body
+           FROM direct_messages dm
+           JOIN conversation_members cm ON cm.conversation_id = dm.conversation_id
+           WHERE dm.id = $1 AND cm.user_id = $2`,
+          [input.targetId, input.reporterUserId],
         );
         if (!res.rows[0]) throw new AppError(404, 'TARGET_NOT_FOUND', 'Direct message not found.');
         targetUserId = res.rows[0].sender_user_id;
@@ -347,7 +362,8 @@ export async function listAdminUsers(
       username: string | null;
       display_name: string;
       avatar_id: string | null;
-      phone_e164: string;
+      email: string | null;
+      auth_provider: DbAuthProvider;
       status: UserAccountStatus;
       coin_balance: number;
       reports_against_count: number;
@@ -359,7 +375,8 @@ export async function listAdminUsers(
          u.username,
          up.display_name,
          up.avatar_id,
-         u.phone_e164,
+         u.email,
+         u.auth_provider,
          u.status,
          wa.coin_balance,
          (SELECT COUNT(*)::INT FROM reports r WHERE r.target_user_id = u.id) AS reports_against_count,
@@ -367,7 +384,7 @@ export async function listAdminUsers(
        FROM users u
        JOIN user_profiles up ON up.user_id = u.id
        JOIN wallet_accounts wa ON wa.user_id = u.id
-       WHERE ($1::TEXT IS NULL OR u.username ILIKE $1 OR up.display_name ILIKE $1 OR u.id::TEXT = $2)
+       WHERE ($1::TEXT IS NULL OR u.username ILIKE $1 OR up.display_name ILIKE $1 OR u.email ILIKE $1 OR u.id::TEXT = $2)
          AND ($3::TEXT IS NULL OR u.status = $3)
        ORDER BY u.created_at DESC
        LIMIT $4 OFFSET $5`,
@@ -382,7 +399,8 @@ export async function listAdminUsers(
       username: u.username ?? '',
       displayName: u.display_name,
       avatarId: resolveAvatarId(u.avatar_id),
-      phoneMasked: maskPhoneE164(u.phone_e164),
+      email: u.email,
+      authProvider: u.auth_provider,
       role: 'user' as PlatformRole,
       status: u.status,
       coinBalance: u.coin_balance,

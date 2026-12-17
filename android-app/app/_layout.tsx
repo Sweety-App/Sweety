@@ -6,6 +6,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { colors } from '@/constants/theme';
+import { MessagingProvider } from '@/context/messaging';
 import { SessionProvider } from '@/context/session';
 import { logAppStartup } from '@/services/diagnostics';
 import { ensureLiveKitGlobals } from '@/services/voice/livekitGlobals';
@@ -31,14 +32,16 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
         <SessionProvider>
-          <StatusBar style="light" />
-          <Stack
-            screenOptions={{
-              headerShown: false,
-              contentStyle: { backgroundColor: colors.bg.canvas },
-              animation: 'default',
-            }}
-          />
+          <MessagingProvider>
+            <StatusBar style="light" />
+            <Stack
+              screenOptions={{
+                headerShown: false,
+                contentStyle: { backgroundColor: colors.bg.canvas },
+                animation: 'default',
+              }}
+            />
+          </MessagingProvider>
         </SessionProvider>
       </QueryClientProvider>
     </SafeAreaProvider>

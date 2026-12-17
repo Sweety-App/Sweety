@@ -55,12 +55,15 @@ export default function ReportScreen() {
   const [details, setDetails] = useState('');
   const [alsoBlockUser, setAlsoBlockUser] = useState(false);
 
+  const canShowBlockToggle =
+    targetType === 'user' || targetType === 'room_message' || targetType === 'dm_message';
+
   const parsed = submitReportSchema.safeParse({
     targetType,
     targetId: targetId.trim(),
     reason: reason ?? undefined,
     details: details.trim() || undefined,
-    alsoBlockUser: targetType === 'user' ? alsoBlockUser : undefined,
+    alsoBlockUser: canShowBlockToggle ? alsoBlockUser : undefined,
   });
 
   const submitMutation = useMutation({
@@ -70,7 +73,7 @@ export default function ReportScreen() {
         targetId: targetId.trim(),
         reason: reason!,
         details: details.trim() || undefined,
-        alsoBlockUser: targetType === 'user' ? alsoBlockUser : undefined,
+        alsoBlockUser: canShowBlockToggle ? alsoBlockUser : undefined,
       }),
   });
 
@@ -173,7 +176,7 @@ export default function ReportScreen() {
           maxLength={500}
         />
 
-        {targetType === 'user' ? (
+        {canShowBlockToggle ? (
           <View style={styles.blockToggle}>
             <View style={styles.blockCopy}>
               <Text style={styles.fieldLabel}>Also block this user</Text>

@@ -19,11 +19,10 @@ import {
   updateAdminPlatformSettings,
 } from '../src/database/queries/admin.queries.js';
 import {
-  createOtpChallenge,
   deactivatePushDeviceToken,
   rotateRefreshSession,
+  syncFirebaseUserAndCreateSession,
   upsertPushDeviceToken,
-  verifyOtpChallengeAndCreateSession,
 } from '../src/database/queries/auth.queries.js';
 import {
   claimDemoRefill,
@@ -120,27 +119,28 @@ describe('feature-specific native pg query layer integration', () => {
     expect(health.ok).toBe(true);
     expect(health.latencyMs).toBeGreaterThanOrEqual(0);
 
-    // 2. Auth: OTP challenge, wrong code attempt, verify, onboarding, session rotation & reuse detection
-    const chA = await createOtpChallenge(pool, {
-      phoneE164: '+919111111111',
-      code: '123456',
-      expiresAt: new Date(Date.now() + 300_000),
-    });
-
+    // 2. Auth: Firebase user sync, unverified email rejection, session rotation & reuse detection
     await expect(
-      verifyOtpChallengeAndCreateSession(pool, {
-        phoneNumber: '+919111111111',
-        challengeId: chA.challengeId,
-        code: '000000',
+      syncFirebaseUserAndCreateSession(pool, {
+        identity: {
+          firebaseUid: 'fb_dal_unverified_a',
+          email: 'aarav_dal@cadence.app',
+          emailVerified: false,
+          provider: 'password',
+        },
         refreshToken: 'refresh-unused',
         sessionExpiresAt: new Date(Date.now() + 86_400_000),
       }),
-    ).rejects.toMatchObject({ statusCode: 401, code: 'INVALID_OTP_CODE' });
+    ).rejects.toMatchObject({ statusCode: 403, code: 'EMAIL_NOT_VERIFIED' });
 
-    const authA = await verifyOtpChallengeAndCreateSession(pool, {
-      phoneNumber: '+919111111111',
-      challengeId: chA.challengeId,
-      code: '123456',
+    const authA = await syncFirebaseUserAndCreateSession(pool, {
+      identity: {
+        firebaseUid: 'fb_dal_user_a',
+        email: 'aarav_dal@cadence.app',
+        emailVerified: true,
+        provider: 'password',
+        displayName: 'Aarav',
+      },
       refreshToken: 'refresh-a-1',
       sessionExpiresAt: new Date(Date.now() + 86_400_000),
     });
@@ -171,29 +171,27 @@ describe('feature-specific native pg query layer integration', () => {
     });
     await deactivatePushDeviceToken(pool, authA.user.id, 'fcm-token-user-a');
 
-    // Create User B and User C
-    const chB = await createOtpChallenge(pool, {
-      phoneE164: '+919222222222',
-      code: '654321',
-      expiresAt: new Date(Date.now() + 300_000),
-    });
-    const authB = await verifyOtpChallengeAndCreateSession(pool, {
-      phoneNumber: '+919222222222',
-      challengeId: chB.challengeId,
-      code: '654321',
+    // Create User B (Google) and User C (Facebook)
+    const authB = await syncFirebaseUserAndCreateSession(pool, {
+      identity: {
+        firebaseUid: 'fb_dal_user_b',
+        email: 'maya_dal@cadence.app',
+        emailVerified: true,
+        provider: 'google',
+        displayName: 'Maya',
+      },
       refreshToken: 'refresh-b-1',
       sessionExpiresAt: new Date(Date.now() + 86_400_000),
     });
 
-    const chC = await createOtpChallenge(pool, {
-      phoneE164: '+919333333333',
-      code: '112233',
-      expiresAt: new Date(Date.now() + 300_000),
-    });
-    const authC = await verifyOtpChallengeAndCreateSession(pool, {
-      phoneNumber: '+919333333333',
-      challengeId: chC.challengeId,
-      code: '112233',
+    const authC = await syncFirebaseUserAndCreateSession(pool, {
+      identity: {
+        firebaseUid: 'fb_dal_user_c',
+        email: 'rohan_dal@cadence.app',
+        emailVerified: false,
+        provider: 'facebook',
+        displayName: 'Rohan',
+      },
       refreshToken: 'refresh-c-1',
       sessionExpiresAt: new Date(Date.now() + 86_400_000),
     });
@@ -208,7 +206,8 @@ describe('feature-specific native pg query layer integration', () => {
     expect(updatedA.profileCompleted).toBe(true);
     expect(updatedA.avatarId).toBe('avatar_01');
     expect(updatedA).not.toHaveProperty('avatarUrl');
-    expect(updatedA.phoneMasked).toBe('+91****1111');
+    expect(updatedA.email).toBe('aarav_dal@cadence.app');
+    expect(updatedA.firebaseUid).toBe('fb_dal_user_a');
 
     await updateMyProfile(pool, authB.user.id, {
       username: 'maya_audio',

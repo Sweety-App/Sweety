@@ -1,14 +1,13 @@
+import type * as LiveKitNative from '@livekit/react-native';
 import { PermissionsAndroid, Platform } from 'react-native';
-import {
-  AndroidAudioTypePresets,
-  AudioSession,
-  audioDeviceModuleEvents,
-} from '@livekit/react-native';
+import { ensureLiveKitGlobals, hasNativeWebRtcModule } from './livekitGlobals';
 import type {
   VoiceAudioOutputRoute,
   VoiceAudioSessionAdapter,
   VoicePermissionState,
 } from './voice.types';
+
+type LiveKitNativeModule = typeof LiveKitNative;
 
 const KNOWN_OUTPUTS = new Set<VoiceAudioOutputRoute>([
   'bluetooth',
@@ -16,6 +15,19 @@ const KNOWN_OUTPUTS = new Set<VoiceAudioOutputRoute>([
   'speaker',
   'earpiece',
 ]);
+
+function getLiveKitNative(): LiveKitNativeModule | null {
+  if (!hasNativeWebRtcModule()) {
+    return null;
+  }
+  try {
+    ensureLiveKitGlobals();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('@livekit/react-native') as LiveKitNativeModule;
+  } catch {
+    return null;
+  }
+}
 
 function normalizeOutputs(raw: string[]): VoiceAudioOutputRoute[] {
   const filtered = raw.filter((item): item is VoiceAudioOutputRoute =>
@@ -45,7 +57,7 @@ async function requestMicrophonePermissionsAndroid(): Promise<VoicePermissionSta
   if (!alreadyGranted) {
     const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
       title: 'Microphone access required',
-      message: 'Cadence uses your microphone only when speaking on stage in voice rooms.',
+      message: 'Sweety uses your microphone only when speaking on stage in voice rooms.',
       buttonPositive: 'Allow microphone',
       buttonNegative: 'Stay listener',
     });
@@ -70,15 +82,22 @@ async function requestMicrophonePermissionsAndroid(): Promise<VoicePermissionSta
 }
 
 /**
- * Configures LiveKit native audio management for voice communication:
- * communication mode, hardware/software AEC, audio focus duck/pause on phone calls,
- * and automatic Bluetooth -> wired headset -> speaker -> earpiece routing priority.
+ * Configures LiveKit native audio management lazily so non-voice screens still boot if native
+ * WebRTC modules are absent (e.g. Expo Go), while dev/prod builds run full Android audio routing.
  */
 export function createLiveKitAudioSessionAdapter(): VoiceAudioSessionAdapter {
   let started = false;
 
   return {
     async configureAndStart(): Promise<VoiceAudioOutputRoute[]> {
+      const livekit = getLiveKitNative();
+      if (!livekit) {
+        throw new Error(
+          'WebRTC native module not found. Live voice audio requires an Android development build (npx expo run:android), not Expo Go.',
+        );
+      }
+
+      const { AndroidAudioTypePresets, AudioSession } = livekit;
       await AudioSession.configureAudio({
         android: {
           preferredOutputList: ['bluetooth', 'headset', 'speaker', 'earpiece'],
@@ -99,16 +118,22 @@ export function createLiveKitAudioSessionAdapter(): VoiceAudioSessionAdapter {
     async stop(): Promise<void> {
       if (!started) return;
       started = false;
-      await AudioSession.stopAudioSession().catch(() => {});
+      const livekit = getLiveKitNative();
+      if (!livekit) return;
+      await livekit.AudioSession.stopAudioSession().catch(() => {});
     },
 
     async getAudioOutputs(): Promise<VoiceAudioOutputRoute[]> {
-      const outputs = await AudioSession.getAudioOutputs().catch(() => ['speaker']);
+      const livekit = getLiveKitNative();
+      if (!livekit) return ['speaker'];
+      const outputs = await livekit.AudioSession.getAudioOutputs().catch(() => ['speaker']);
       return normalizeOutputs(outputs);
     },
 
     async selectAudioOutput(route: VoiceAudioOutputRoute): Promise<void> {
-      await AudioSession.selectAudioOutput(route);
+      const livekit = getLiveKitNative();
+      if (!livekit) return;
+      await livekit.AudioSession.selectAudioOutput(route);
     },
 
     ensureMicrophonePermission(): Promise<VoicePermissionState> {
@@ -120,6 +145,11 @@ export function createLiveKitAudioSessionAdapter(): VoiceAudioSessionAdapter {
     },
 
     subscribeDeviceUpdates(listener: (outputs: VoiceAudioOutputRoute[]) => void): () => void {
+      const livekit = getLiveKitNative();
+      if (!livekit) {
+        return () => {};
+      }
+      const { AudioSession, audioDeviceModuleEvents } = livekit;
       const handler = () => {
         void AudioSession.getAudioOutputs()
           .then((outputs) => listener(normalizeOutputs(outputs)))

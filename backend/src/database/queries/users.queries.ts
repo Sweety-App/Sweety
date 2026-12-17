@@ -2,6 +2,7 @@ import type { Pool } from 'pg';
 import {
   type BlockedUserItem,
   DEFAULT_AVATAR_ID,
+  type DbAuthProvider,
   DISCOVER_DEFAULT_LIMIT,
   DISCOVER_MAX_LIMIT,
   type PrivacySettings,
@@ -18,18 +19,18 @@ import {
   decodeCursor,
   encodeCursor,
   escapeLikePattern,
+  lockUserPair,
   query,
   withTransaction,
 } from '../connection/pool.js';
 
-export function maskPhoneE164(phoneE164: string): string {
-  if (phoneE164.length <= 6) return '***';
-  return `${phoneE164.slice(0, 3)}****${phoneE164.slice(-4)}`;
-}
-
 interface UserMeRow {
   id: string;
-  phone_e164: string;
+  firebase_uid: string | null;
+  email: string | null;
+  email_verified: boolean;
+  auth_provider: DbAuthProvider;
+  last_login_at: Date | null;
   username: string | null;
   status: 'active' | 'suspended' | 'banned';
   profile_completed: boolean;
@@ -37,13 +38,19 @@ interface UserMeRow {
   display_name: string;
   bio: string;
   avatar_id: string;
+  profile_photo_url: string | null;
   coin_balance: number;
 }
 
 export function toUserMeDto(row: UserMeRow): UserMe {
   return {
     id: row.id,
-    phoneMasked: maskPhoneE164(row.phone_e164),
+    firebaseUid: row.firebase_uid,
+    email: row.email,
+    emailVerified: row.email_verified,
+    authProvider: row.auth_provider,
+    profilePhotoUrl: row.profile_photo_url,
+    lastLoginAt: row.last_login_at ? row.last_login_at.toISOString() : null,
     username: row.username ?? '',
     displayName: row.display_name,
     bio: row.bio,
@@ -61,7 +68,11 @@ export async function getUserMe(db: SqlExecutor, userId: string): Promise<UserMe
     db,
     `SELECT
        u.id,
-       u.phone_e164,
+       u.firebase_uid,
+       u.email,
+       u.email_verified,
+       u.auth_provider,
+       u.last_login_at,
        u.username,
        u.status,
        u.profile_completed,
@@ -69,6 +80,7 @@ export async function getUserMe(db: SqlExecutor, userId: string): Promise<UserMe
        up.display_name,
        up.bio,
        up.avatar_id,
+       up.profile_photo_url,
        wa.coin_balance
      FROM users u
      JOIN user_profiles up ON up.user_id = u.id
@@ -205,8 +217,8 @@ interface PublicProfileRow {
   viewer_blocked_target: boolean;
   target_blocked_viewer: boolean;
   is_friend: boolean;
-  has_outgoing_request: boolean;
-  has_incoming_request: boolean;
+  outgoing_request_id: string | null;
+  incoming_request_id: string | null;
   active_room_id: string | null;
 }
 
@@ -245,18 +257,20 @@ export async function getPublicUserProfile(
          WHERE f.user_low_id = LEAST($1::UUID, u.id)
            AND f.user_high_id = GREATEST($1::UUID, u.id)
        ) AS is_friend,
-       EXISTS (
-         SELECT 1 FROM friend_requests fr
+       (
+         SELECT fr.id FROM friend_requests fr
          WHERE fr.sender_user_id = $1
            AND fr.receiver_user_id = u.id
            AND fr.status = 'pending'
-       ) AS has_outgoing_request,
-       EXISTS (
-         SELECT 1 FROM friend_requests fr
+         LIMIT 1
+       ) AS outgoing_request_id,
+       (
+         SELECT fr.id FROM friend_requests fr
          WHERE fr.sender_user_id = u.id
            AND fr.receiver_user_id = $1
            AND fr.status = 'pending'
-       ) AS has_incoming_request,
+         LIMIT 1
+       ) AS incoming_request_id,
        (
          SELECT rp.room_id
          FROM room_participants rp
@@ -294,11 +308,15 @@ export async function getPublicUserProfile(
       ? 'blocked'
       : row.is_friend
         ? 'friends'
-        : row.has_outgoing_request
+        : row.outgoing_request_id
           ? 'outgoing_pending'
-          : row.has_incoming_request
+          : row.incoming_request_id
             ? 'incoming_pending'
             : 'none';
+
+  const friendRequestId = !isBlocked
+    ? (row.outgoing_request_id ?? row.incoming_request_id ?? null)
+    : null;
 
   const revealPresence = !isBlocked && (isSelf || (row.is_friend && row.show_active_status));
   const canMessage = !isSelf && !isBlocked && (row.dm_policy === 'everyone' || row.is_friend);
@@ -314,6 +332,7 @@ export async function getPublicUserProfile(
     createdAt: row.created_at.toISOString(),
     friendCount: isBlocked ? 0 : row.friend_count,
     relationship,
+    ...(friendRequestId ? { friendRequestId } : {}),
     ...(isBlocked ? { blockedByViewer: row.viewer_blocked_target } : {}),
     isOnline: revealPresence && Boolean(row.active_room_id),
     activeRoomId: revealPresence ? row.active_room_id : null,
@@ -393,6 +412,9 @@ export async function searchUsers(
     display_name: string;
     avatar_id: string;
     created_at: Date;
+    is_friend: boolean;
+    outgoing_request_id: string | null;
+    incoming_request_id: string | null;
   }>(
     db,
     `SELECT
@@ -400,7 +422,22 @@ export async function searchUsers(
        u.username,
        up.display_name,
        up.avatar_id,
-       u.created_at
+       u.created_at,
+       EXISTS (
+         SELECT 1 FROM friendships f
+         WHERE f.user_low_id = LEAST($1::UUID, u.id)
+           AND f.user_high_id = GREATEST($1::UUID, u.id)
+       ) AS is_friend,
+       (
+         SELECT fr.id FROM friend_requests fr
+         WHERE fr.sender_user_id = $1 AND fr.receiver_user_id = u.id AND fr.status = 'pending'
+         LIMIT 1
+       ) AS outgoing_request_id,
+       (
+         SELECT fr.id FROM friend_requests fr
+         WHERE fr.sender_user_id = u.id AND fr.receiver_user_id = $1 AND fr.status = 'pending'
+         LIMIT 1
+       ) AS incoming_request_id
      FROM users u
      JOIN user_profiles up ON up.user_id = u.id
      WHERE u.status = 'active'
@@ -424,12 +461,24 @@ export async function searchUsers(
   const last = slice.at(-1);
 
   return {
-    users: slice.map((r) => ({
-      id: r.id,
-      username: r.username,
-      displayName: r.display_name,
-      avatarId: resolveAvatarId(r.avatar_id),
-    })),
+    users: slice.map((r) => {
+      const relationship: UserSummary['relationship'] = r.is_friend
+        ? 'friends'
+        : r.outgoing_request_id
+          ? 'outgoing_pending'
+          : r.incoming_request_id
+            ? 'incoming_pending'
+            : 'none';
+      const friendRequestId = r.outgoing_request_id ?? r.incoming_request_id ?? null;
+      return {
+        id: r.id,
+        username: r.username,
+        displayName: r.display_name,
+        avatarId: resolveAvatarId(r.avatar_id),
+        relationship,
+        ...(friendRequestId ? { friendRequestId } : {}),
+      };
+    }),
     nextCursor:
       hasMore && last ? encodeCursor({ ts: last.created_at.toISOString(), id: last.id }) : null,
   };
@@ -481,6 +530,7 @@ export async function blockUser(
 
   try {
     await withTransaction(pool, async (client) => {
+      await lockUserPair(client, blockerUserId, targetUserId);
       const targetCheck = await client.query<{ id: string }>(`SELECT id FROM users WHERE id = $1`, [
         targetUserId,
       ]);
@@ -504,7 +554,7 @@ export async function blockUser(
 
       await client.query(
         `UPDATE friend_requests
-         SET status = 'cancelled', responded_at = now()
+         SET status = 'cancelled', responded_at = now(), updated_at = now()
          WHERE status = 'pending'
            AND (
              (sender_user_id = $1 AND receiver_user_id = $2)

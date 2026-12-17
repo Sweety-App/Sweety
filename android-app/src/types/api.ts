@@ -78,15 +78,31 @@ export type ReportReason = (typeof REPORT_REASONS)[number];
 export const PRIVACY_AUDIENCE = ['everyone', 'friends'] as const;
 export type PrivacyAudience = (typeof PRIVACY_AUDIENCE)[number];
 
-export const phoneNumberSchema = z
-  .string()
-  .trim()
-  .regex(/^\+[1-9]\d{7,14}$/, 'Enter a valid international phone number (e.g. +919876543210).');
+export const AUTH_PROVIDERS = ['password', 'google', 'facebook'] as const;
+export type AuthProvider = (typeof AUTH_PROVIDERS)[number];
 
-export const otpCodeSchema = z
+export const DB_AUTH_PROVIDERS = ['password', 'google', 'facebook', 'legacy_phone'] as const;
+export type DbAuthProvider = (typeof DB_AUTH_PROVIDERS)[number];
+
+export const emailSchema = z
   .string()
   .trim()
-  .regex(/^\d{6}$/, 'Enter the 6-digit verification code.');
+  .toLowerCase()
+  .email('Enter a valid email address.')
+  .max(254, 'Email address cannot exceed 254 characters.');
+
+export const passwordSchema = z
+  .string()
+  .min(8, 'Password must be at least 8 characters.')
+  .max(128, 'Password cannot exceed 128 characters.')
+  .regex(/[A-Z]/, 'Password must include at least one uppercase letter.')
+  .regex(/[a-z]/, 'Password must include at least one lowercase letter.')
+  .regex(/[0-9]/, 'Password must include at least one number.');
+
+export const firebaseAuthSchema = z.object({
+  idToken: z.string().trim().min(20, 'Firebase ID token is required.'),
+  deviceLabel: z.string().trim().max(80).optional(),
+});
 
 export const usernameSchema = z
   .string()
@@ -232,12 +248,16 @@ export function getRoomAvailability(
   };
 }
 
+export const ROOM_CHAT_MAX_LENGTH = 500;
+export const DM_MESSAGE_MAX_LENGTH = 1000;
+
 export const sendMessageSchema = z.object({
   body: z
     .string()
     .trim()
     .min(1, 'Message cannot be empty.')
-    .max(500, 'Message cannot exceed 500 characters.'),
+    .max(ROOM_CHAT_MAX_LENGTH, `Message cannot exceed ${ROOM_CHAT_MAX_LENGTH} characters.`),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
 export const sendDmSchema = z.object({
@@ -245,7 +265,8 @@ export const sendDmSchema = z.object({
     .string()
     .trim()
     .min(1, 'Message cannot be empty.')
-    .max(1000, 'Message cannot exceed 1000 characters.'),
+    .max(DM_MESSAGE_MAX_LENGTH, `Message cannot exceed ${DM_MESSAGE_MAX_LENGTH} characters.`),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
 export const sendGiftSchema = z.object({
@@ -275,10 +296,17 @@ export interface UserSummary {
   displayName: string;
   avatarId: AvatarId;
   bio?: string;
+  relationship?: 'self' | 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending' | 'blocked';
+  friendRequestId?: string | null;
 }
 
 export interface UserMe extends UserSummary {
-  phoneMasked: string;
+  firebaseUid: string | null;
+  email: string | null;
+  emailVerified: boolean;
+  authProvider: DbAuthProvider;
+  profilePhotoUrl: string | null;
+  lastLoginAt: string | null;
   role: PlatformRole;
   status: 'active' | 'suspended' | 'banned';
   coinBalance: number;
@@ -290,6 +318,7 @@ export interface PublicProfile extends UserSummary {
   createdAt: string;
   friendCount: number;
   relationship: 'self' | 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending' | 'blocked';
+  friendRequestId?: string | null;
   blockedByViewer?: boolean;
   isOnline: boolean;
   activeRoomId: string | null;
@@ -410,6 +439,8 @@ export interface RoomGiftFeedItem {
   createdAt: string;
 }
 
+export type MessageDeliveryStatus = 'sending' | 'sent' | 'failed';
+
 export interface RoomChatMessage {
   id: string;
   roomId: string;
@@ -417,6 +448,9 @@ export interface RoomChatMessage {
   sender: UserSummary;
   body: string;
   createdAt: string;
+  clientStatus?: MessageDeliveryStatus;
+  localError?: string;
+  idempotencyKey?: string;
 }
 
 export interface DmThreadSummary {
@@ -434,11 +468,41 @@ export interface DmMessage {
   senderId: string;
   body: string;
   createdAt: string;
+  clientStatus?: MessageDeliveryStatus;
+  localError?: string;
+  idempotencyKey?: string;
 }
+
+export type RelationshipLifecycleState = 'NONE' | 'PENDING' | 'FRIENDS' | 'BLOCKED';
 
 export interface FriendItem extends UserSummary {
   friendsSince: string;
   isOnline: boolean;
+}
+
+export interface FriendDetails extends FriendItem {
+  friendCount: number;
+  activeRoomId: string | null;
+  canMessage: boolean;
+  canInviteToRoom: boolean;
+}
+
+export interface RelationshipStatusResponse {
+  userId: string;
+  state: RelationshipLifecycleState;
+  relationship: 'self' | 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending' | 'blocked';
+  direction: 'incoming' | 'outgoing' | null;
+  friendRequestId: string | null;
+  friendsSince: string | null;
+  isBlocked: boolean;
+  blockedByViewer: boolean;
+  canSendRequest: boolean;
+  canAcceptRequest: boolean;
+  canRejectRequest: boolean;
+  canCancelRequest: boolean;
+  canRemoveFriend: boolean;
+  canMessage: boolean;
+  canInviteToRoom: boolean;
 }
 
 export interface FriendRequestItem {
@@ -446,6 +510,14 @@ export interface FriendRequestItem {
   direction: 'incoming' | 'outgoing';
   user: UserSummary;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SendFriendRequestResponse {
+  requestId: string;
+  status: 'pending' | 'accepted';
+  state: RelationshipLifecycleState;
+  crossedRequestAccepted: boolean;
 }
 
 export interface GiftCatalogItem {
@@ -503,14 +575,6 @@ export interface RoomInvitationItem {
 
 export interface BlockedUserItem extends UserSummary {
   blockedAt: string;
-}
-
-export interface OtpRequestResponse {
-  challengeId: string;
-  expiresInSeconds: number;
-  resendAvailableInSeconds: number;
-  provider: 'dev' | 'sms' | 'firebase';
-  devCodeHint?: string;
 }
 
 export interface AuthTokens {

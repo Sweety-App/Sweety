@@ -1,46 +1,119 @@
 import type { FastifyInstance } from 'fastify';
+import { type App, cert, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import type { Pool } from 'pg';
 import { z } from 'zod';
+import type { AppEnv } from '../../config/env.js';
+import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
+import { AppError } from '../../utils/errors.js';
+import { generateRefreshToken, signAccessToken } from '../../utils/tokens.js';
 import {
+  type AuthProvider,
+  type VerifiedFirebaseIdentity,
   firebaseAuthSchema,
+  listActiveSessions,
   logoutSchema,
   refreshSessionSchema,
-  requestOtpSchema,
-  verifyOtpSchema,
-} from '../../types/contracts.js';
-import type { AppEnv } from '../../config/env.js';
-import { AppError } from '../../utils/errors.js';
-import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
-import {
-  createOtpChallenge,
-  enforceOtpRequestLimits,
-  listActiveSessions,
   revokeAllUserSessions,
   revokeRefreshSession,
   revokeSessionById,
   rotateRefreshSession,
-  verifyFirebasePhoneAndCreateSession,
-  verifyOtpChallengeAndCreateSession,
-} from '../../database/queries/auth.queries.js';
-import {
-  type OtpDeliveryAdapter,
-  verifyFirebasePhoneIdToken,
-} from '../../providers/otp.provider.js';
-import { generateOtpCode, generateRefreshToken, signAccessToken } from '../../utils/tokens.js';
+  syncFirebaseUserAndCreateSession,
+} from './auth.model.js';
+
+export type FirebaseTokenVerifier = (idToken: string) => Promise<VerifiedFirebaseIdentity>;
 
 export interface AuthRoutesDeps {
   pool: Pool;
   env: AppEnv;
-  otpAdapter: OtpDeliveryAdapter;
-  verifyFirebaseToken?: (idToken: string) => Promise<{ phoneNumber: string; firebaseUid: string }>;
+  verifyFirebaseToken?: FirebaseTokenVerifier;
 }
 
 const sessionIdParamSchema = z.object({
   sessionId: z.string().uuid('Invalid session ID.'),
 });
 
+function mapFirebaseSignInProvider(rawProvider: unknown): AuthProvider {
+  if (rawProvider === 'password') return 'password';
+  if (rawProvider === 'google.com') return 'google';
+  if (rawProvider === 'facebook.com') return 'facebook';
+  throw new AppError(
+    401,
+    'UNSUPPORTED_AUTH_PROVIDER',
+    'Only Email/Password, Google Sign-In, and Facebook Sign-In are supported.',
+  );
+}
+
+function getOrInitializeFirebaseAdminApp(env: AppEnv): App {
+  if (!env.FIREBASE_PROJECT_ID) {
+    throw new AppError(
+      503,
+      'FIREBASE_NOT_CONFIGURED',
+      'Firebase authentication is not configured on the server.',
+    );
+  }
+
+  const appName = `sweety-firebase-admin:${env.FIREBASE_PROJECT_ID}`;
+  const existing = getApps().find((app) => app.name === appName);
+  if (existing) return existing;
+
+  const hasServiceAccount = Boolean(env.FIREBASE_CLIENT_EMAIL && env.FIREBASE_PRIVATE_KEY);
+  return initializeApp(
+    hasServiceAccount
+      ? {
+          projectId: env.FIREBASE_PROJECT_ID,
+          credential: cert({
+            projectId: env.FIREBASE_PROJECT_ID,
+            clientEmail: env.FIREBASE_CLIENT_EMAIL!,
+            privateKey: env.FIREBASE_PRIVATE_KEY!.replace(/\\n/g, '\n'),
+          }),
+        }
+      : {
+          projectId: env.FIREBASE_PROJECT_ID,
+        },
+    appName,
+  );
+}
+
+export async function verifyFirebaseIdTokenWithAdmin(
+  idToken: string,
+  env: AppEnv,
+): Promise<VerifiedFirebaseIdentity> {
+  const adminApp = getOrInitializeFirebaseAdminApp(env);
+  try {
+    const decoded = await getAuth(adminApp).verifyIdToken(idToken, true);
+    const provider = mapFirebaseSignInProvider(decoded.firebase?.sign_in_provider);
+
+    if (!decoded.uid) {
+      throw new AppError(401, 'INVALID_FIREBASE_TOKEN', 'Firebase token missing subject UID.');
+    }
+
+    return {
+      firebaseUid: decoded.uid,
+      email: typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : null,
+      emailVerified: Boolean(decoded.email_verified),
+      provider,
+      displayName: typeof decoded.name === 'string' ? decoded.name : null,
+      photoUrl: typeof decoded.picture === 'string' ? decoded.picture : null,
+    };
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    const errCode =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code ?? '')
+        : '';
+    if (errCode === 'auth/id-token-expired') {
+      throw new AppError(401, 'TOKEN_EXPIRED', 'Firebase session token has expired.');
+    }
+    if (errCode === 'auth/id-token-revoked') {
+      throw new AppError(401, 'SESSION_REVOKED', 'Firebase session has been revoked.');
+    }
+    throw new AppError(401, 'INVALID_FIREBASE_TOKEN', 'Invalid or expired Firebase ID token.');
+  }
+}
+
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): void {
-  const { pool, env, otpAdapter } = deps;
+  const { pool, env } = deps;
   const requireUserAuth = createRequireUserAuth(pool, env);
 
   const refreshExpiresAt = () => new Date(Date.now() + env.JWT_REFRESH_TTL_DAYS * 86_400_000);
@@ -49,103 +122,22 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
     env.NODE_ENV === 'test'
       ? undefined
       : {
-        rateLimit: {
-          max: 15,
-          timeWindow: '1 minute',
-        },
-      };
+          rateLimit: {
+            max: 20,
+            timeWindow: '1 minute',
+          },
+        };
 
-  app.post('/api/v1/auth/otp/request', { config: authRateLimit }, async (request) => {
-    const body = requestOtpSchema.parse(request.body);
-
-    await enforceOtpRequestLimits(pool, {
-      phoneE164: body.phoneNumber,
-      cooldownSeconds: env.OTP_RESEND_COOLDOWN_SECONDS,
-      windowMinutes: env.OTP_WINDOW_MINUTES,
-      maxPerWindow: env.OTP_MAX_REQUESTS_PER_WINDOW,
-    });
-
-    const code = generateOtpCode();
-    const dispatch = await otpAdapter.sendOtp({
-      phoneNumber: body.phoneNumber,
-      code,
-      expiresInSeconds: env.OTP_TTL_SECONDS,
-      recaptchaToken: body.recaptchaToken,
-      logger: request.log,
-    });
-
-    const expiresAt = new Date(Date.now() + env.OTP_TTL_SECONDS * 1000);
-    const { challengeId } = await createOtpChallenge(pool, {
-      phoneE164: body.phoneNumber,
-      code,
-      expiresAt,
-      externalSessionInfo: dispatch.externalSessionInfo,
-    });
-
-    return {
-      challengeId,
-      expiresInSeconds: env.OTP_TTL_SECONDS,
-      resendAvailableInSeconds: env.OTP_RESEND_COOLDOWN_SECONDS,
-      provider: dispatch.provider,
-      ...(env.NODE_ENV !== 'production' && dispatch.devCodeHint
-        ? { devCodeHint: dispatch.devCodeHint }
-        : {}),
-    };
-  });
-
-  app.post('/api/v1/auth/otp/verify', { config: authRateLimit }, async (request) => {
-    const body = verifyOtpSchema.parse(request.body);
-    const refreshToken = generateRefreshToken();
-
-    const sessionResult = await verifyOtpChallengeAndCreateSession(pool, {
-      phoneNumber: body.phoneNumber,
-      challengeId: body.challengeId,
-      code: body.code,
-      refreshToken,
-      sessionExpiresAt: refreshExpiresAt(),
-      deviceLabel: body.deviceLabel,
-      verifyExternalSession: otpAdapter.verifyRemoteOtp
-        ? (sessionInfo, code) => otpAdapter.verifyRemoteOtp!({ sessionInfo, code })
-        : undefined,
-    });
-
-    const accessToken = await signAccessToken(
-      { userId: sessionResult.user.id, sessionId: sessionResult.sessionId },
-      env,
-    );
-
-    return {
-      accessToken,
-      refreshToken,
-      isNewUser: sessionResult.isNewUser,
-      user: sessionResult.user,
-    };
-  });
+  const verifier: FirebaseTokenVerifier =
+    deps.verifyFirebaseToken ?? ((token) => verifyFirebaseIdTokenWithAdmin(token, env));
 
   app.post('/api/v1/auth/firebase', { config: authRateLimit }, async (request) => {
     const body = firebaseAuthSchema.parse(request.body);
-
-    const verifier =
-      deps.verifyFirebaseToken ??
-      otpAdapter.verifyFirebaseIdToken ??
-      (env.FIREBASE_PROJECT_ID
-        ? (token: string) =>
-          verifyFirebasePhoneIdToken(token, { projectId: env.FIREBASE_PROJECT_ID! })
-        : null);
-
-    if (!verifier) {
-      throw new AppError(
-        503,
-        'FIREBASE_NOT_CONFIGURED',
-        'Firebase authentication is not configured on the server.',
-      );
-    }
-
-    const verified = await verifier(body.idToken);
+    const identity = await verifier(body.idToken);
     const refreshToken = generateRefreshToken();
 
-    const sessionResult = await verifyFirebasePhoneAndCreateSession(pool, {
-      phoneNumber: verified.phoneNumber,
+    const sessionResult = await syncFirebaseUserAndCreateSession(pool, {
+      identity,
       refreshToken,
       sessionExpiresAt: refreshExpiresAt(),
       deviceLabel: body.deviceLabel,

@@ -4,12 +4,13 @@ import * as SecureStore from 'expo-secure-store';
 import { useQueryClient } from '@tanstack/react-query';
 import { type AuthTokens, type RoomRole, type UserMe } from '@/types/api';
 import { api, configureApiAuth } from '@/services/api';
+import { signOutFirebase, subscribeFirebaseAuthState } from '@/services/firebaseAuth';
 import { leaveSharedVoiceSession } from '@/services/voice/VoiceSessionManager';
 
 const STORAGE_KEYS = {
-  accessToken: 'cadence_access_token',
-  refreshToken: 'cadence_refresh_token',
-  recentSearches: 'cadence_recent_searches',
+  accessToken: 'sweety_access_token',
+  refreshToken: 'sweety_refresh_token',
+  recentSearches: 'sweety_recent_searches',
 } as const;
 
 export interface ActiveRoomSession {
@@ -77,7 +78,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setHasStoredCredentials(false);
     setUser(null);
     setActiveRoom(null);
-    await leaveSharedVoiceSession({ skipBackendReport: true }).catch(() => {});
+    await Promise.all([
+      leaveSharedVoiceSession({ skipBackendReport: true }).catch(() => {}),
+      signOutFirebase().catch(() => {}),
+    ]);
     await Promise.all([
       writeStorage(STORAGE_KEYS.accessToken, null),
       writeStorage(STORAGE_KEYS.refreshToken, null),
@@ -135,6 +139,13 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    return subscribeFirebaseAuthState(() => {
+      // Keep Firebase auth listener active for token persistence & revocation lifecycle
+    });
+  }, [isHydrated]);
 
   const setAuthenticatedSession = useCallback(async (tokens: AuthTokens) => {
     accessTokenRef.current = tokens.accessToken;

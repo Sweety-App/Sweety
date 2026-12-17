@@ -2,17 +2,24 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import EmbeddedPostgres from 'embedded-postgres';
-import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { parseEnv } from '../src/config/env.js';
 import { runMigrations } from '../src/database/connection/migrator.js';
 import { checkDbHealth } from '../src/database/connection/pool.js';
-import {
-  createSmsWebhookOtpAdapter,
-  verifyFirebasePhoneIdToken,
-} from '../src/providers/otp.provider.js';
+import type { VerifiedFirebaseIdentity } from '../src/modules/auth/auth.model.js';
+import { verifyFirebaseIdTokenWithAdmin } from '../src/modules/auth/auth.routes.js';
+
+const { mockAdminVerifyIdToken } = vi.hoisted(() => ({
+  mockAdminVerifyIdToken: vi.fn(),
+}));
+
+vi.mock('firebase-admin/auth', () => ({
+  getAuth: () => ({
+    verifyIdToken: mockAdminVerifyIdToken,
+  }),
+}));
 
 const TEST_PORT = 55434;
 
@@ -22,26 +29,30 @@ function makeTestEnv(overrides: Record<string, string | undefined> = {}) {
     DATABASE_URL: `postgresql://postgres:postgres_test_password@127.0.0.1:${TEST_PORT}/cadence_auth_test`,
     JWT_ACCESS_SECRET: 'test-access-secret-1234567890',
     JWT_REFRESH_SECRET: 'test-refresh-secret-1234567890',
-    OTP_PROVIDER: 'dev',
-    OTP_TTL_SECONDS: '300',
-    OTP_RESEND_COOLDOWN_SECONDS: '10',
-    OTP_MAX_REQUESTS_PER_WINDOW: '3',
-    OTP_WINDOW_MINUTES: '15',
+    FIREBASE_PROJECT_ID: 'cadence-firebase-test',
     ...overrides,
   });
 }
 
-describe('OTP providers & authentication environment rules', () => {
-  it('blocks DevOtpAdapter in production and enforces provider secrets', () => {
+describe('Firebase authentication environment & Admin SDK token verification', () => {
+  beforeEach(() => {
+    mockAdminVerifyIdToken.mockReset();
+  });
+
+  it('requires FIREBASE_PROJECT_ID and paired service-account fields in production', () => {
     expect(() =>
       parseEnv({
         NODE_ENV: 'production',
         DATABASE_URL: 'postgresql://cadence:cadence@localhost:5432/cadence',
         JWT_ACCESS_SECRET: 'prod-access-secret-1234567890',
         JWT_REFRESH_SECRET: 'prod-refresh-secret-1234567890',
-        OTP_PROVIDER: 'dev',
+        STORAGE_PROVIDER: 's3',
+        S3_ENDPOINT: 'https://s3.us-east-1.amazonaws.com',
+        S3_BUCKET: 'cadence-media-prod',
+        S3_ACCESS_KEY_ID: 'prod-key-id',
+        S3_SECRET_ACCESS_KEY: 'prod-secret-access-key',
       }),
-    ).toThrow(/Development OTP adapter cannot be enabled in production/);
+    ).toThrow(/FIREBASE_PROJECT_ID is required in production/);
 
     expect(() =>
       parseEnv({
@@ -49,26 +60,21 @@ describe('OTP providers & authentication environment rules', () => {
         DATABASE_URL: 'postgresql://cadence:cadence@localhost:5432/cadence',
         JWT_ACCESS_SECRET: 'prod-access-secret-1234567890',
         JWT_REFRESH_SECRET: 'prod-refresh-secret-1234567890',
-        OTP_PROVIDER: 'sms',
+        FIREBASE_PROJECT_ID: 'cadence-demo-project',
+        FIREBASE_CLIENT_EMAIL: 'firebase-admin@cadence-demo-project.iam.gserviceaccount.com',
+        STORAGE_PROVIDER: 's3',
+        S3_ENDPOINT: 'https://s3.us-east-1.amazonaws.com',
+        S3_BUCKET: 'cadence-media-prod',
+        S3_ACCESS_KEY_ID: 'prod-key-id',
+        S3_SECRET_ACCESS_KEY: 'prod-secret-access-key',
       }),
-    ).toThrow(/SMS_PROVIDER_URL and SMS_PROVIDER_API_KEY are required/);
+    ).toThrow(/Provide both FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY together/);
 
-    expect(() =>
-      parseEnv({
-        NODE_ENV: 'production',
-        DATABASE_URL: 'postgresql://cadence:cadence@localhost:5432/cadence',
-        JWT_ACCESS_SECRET: 'prod-access-secret-1234567890',
-        JWT_REFRESH_SECRET: 'prod-refresh-secret-1234567890',
-        OTP_PROVIDER: 'firebase',
-      }),
-    ).toThrow(/FIREBASE_PROJECT_ID is required/);
-
-    const validProdFirebase = parseEnv({
+    const validProd = parseEnv({
       NODE_ENV: 'production',
       DATABASE_URL: 'postgresql://cadence:cadence@localhost:5432/cadence',
       JWT_ACCESS_SECRET: 'prod-access-secret-1234567890',
       JWT_REFRESH_SECRET: 'prod-refresh-secret-1234567890',
-      OTP_PROVIDER: 'firebase',
       FIREBASE_PROJECT_ID: 'cadence-demo-project',
       STORAGE_PROVIDER: 's3',
       S3_ENDPOINT: 'https://s3.us-east-1.amazonaws.com',
@@ -76,123 +82,80 @@ describe('OTP providers & authentication environment rules', () => {
       S3_ACCESS_KEY_ID: 'prod-key-id',
       S3_SECRET_ACCESS_KEY: 'prod-secret-access-key',
     });
-    expect(validProdFirebase.OTP_PROVIDER).toBe('firebase');
+    expect(validProd.FIREBASE_PROJECT_ID).toBe('cadence-demo-project');
   });
 
-  it('dispatches SMS webhooks using server secrets and maps provider errors cleanly', async () => {
-    const env = makeTestEnv({
-      OTP_PROVIDER: 'sms',
-      SMS_PROVIDER_URL: 'https://sms.example.test/send',
-      SMS_PROVIDER_API_KEY: 'super-secret-sms-key',
-      SMS_SENDER_ID: 'CadenceApp',
+  it('verifies Firebase ID tokens via Firebase Admin SDK and restricts sign-in providers', async () => {
+    const envMissingProject = makeTestEnv({ FIREBASE_PROJECT_ID: undefined });
+    await expect(verifyFirebaseIdTokenWithAdmin('token-12345678901234567890', envMissingProject)).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'FIREBASE_NOT_CONFIGURED',
     });
-    const adapter = createSmsWebhookOtpAdapter(env);
-    const fakeLogger = {
-      info: vi.fn(),
-      warn: vi.fn(),
-      error: vi.fn(),
-      debug: vi.fn(),
-      fatal: vi.fn(),
-      trace: vi.fn(),
-      silent: vi.fn(),
-      child: vi.fn(),
-      level: 'silent',
-    } as never;
 
-    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, status: 202 });
-    vi.stubGlobal('fetch', fetchMock);
+    const env = makeTestEnv();
 
-    try {
-      const dispatch = await adapter.sendOtp({
-        phoneNumber: '+919876543210',
-        code: '482913',
-        expiresInSeconds: 300,
-        logger: fakeLogger,
-      });
-      expect(dispatch).toEqual({ provider: 'sms' });
-      expect(fetchMock).toHaveBeenCalledWith(
-        'https://sms.example.test/send',
-        expect.objectContaining({
-          method: 'POST',
-          headers: expect.objectContaining({
-            Authorization: 'Bearer super-secret-sms-key',
-          }),
-        }),
-      );
+    mockAdminVerifyIdToken.mockResolvedValueOnce({
+      uid: 'fb_uid_google_1',
+      email: 'Maya.Google@Example.COM ',
+      email_verified: true,
+      name: 'Maya Google',
+      picture: 'https://lh3.googleusercontent.com/a/photo',
+      firebase: { sign_in_provider: 'google.com' },
+    });
+    const googleIdentity = await verifyFirebaseIdTokenWithAdmin('valid-google-id-token-12345', env);
+    expect(mockAdminVerifyIdToken).toHaveBeenCalledWith('valid-google-id-token-12345', true);
+    expect(googleIdentity).toEqual({
+      firebaseUid: 'fb_uid_google_1',
+      email: 'maya.google@example.com',
+      emailVerified: true,
+      provider: 'google',
+      displayName: 'Maya Google',
+      photoUrl: 'https://lh3.googleusercontent.com/a/photo',
+    });
 
-      fetchMock.mockResolvedValueOnce({ ok: false, status: 500 });
-      await expect(
-        adapter.sendOtp({
-          phoneNumber: '+919876543210',
-          code: '482913',
-          expiresInSeconds: 300,
-          logger: fakeLogger,
-        }),
-      ).rejects.toMatchObject({ statusCode: 502, code: 'SMS_DELIVERY_FAILED' });
+    mockAdminVerifyIdToken.mockResolvedValueOnce({
+      uid: 'fb_uid_fb_1',
+      email: 'arjun.fb@example.com',
+      email_verified: false,
+      name: 'Arjun FB',
+      firebase: { sign_in_provider: 'facebook.com' },
+    });
+    const facebookIdentity = await verifyFirebaseIdTokenWithAdmin('valid-fb-id-token-123456', env);
+    expect(facebookIdentity.provider).toBe('facebook');
 
-      fetchMock.mockRejectedValueOnce(new Error('network down'));
-      await expect(
-        adapter.sendOtp({
-          phoneNumber: '+919876543210',
-          code: '482913',
-          expiresInSeconds: 300,
-          logger: fakeLogger,
-        }),
-      ).rejects.toMatchObject({ statusCode: 503, code: 'SMS_DELIVERY_FAILED' });
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('verifies Firebase RS256 phone ID tokens via JWKS and rejects non-phone tokens', async () => {
-    const { publicKey, privateKey } = await generateKeyPair('RS256');
-    const jwk = await exportJWK(publicKey);
-    jwk.kid = 'firebase-test-key-1';
-    jwk.alg = 'RS256';
-    jwk.use = 'sig';
-
-    const localJwks = createLocalJWKSet({ keys: [jwk] });
-    const projectId = 'cadence-firebase-test';
-
-    const validToken = await new SignJWT({
+    mockAdminVerifyIdToken.mockResolvedValueOnce({
+      uid: 'fb_uid_phone_disallowed',
       phone_number: '+14155550199',
       firebase: { sign_in_provider: 'phone' },
-    })
-      .setProtectedHeader({ alg: 'RS256', kid: 'firebase-test-key-1' })
-      .setIssuer(`https://securetoken.google.com/${projectId}`)
-      .setAudience(projectId)
-      .setSubject('firebase-uid-123')
-      .setIssuedAt()
-      .setExpirationTime('5m')
-      .sign(privateKey);
-
-    const verified = await verifyFirebasePhoneIdToken(validToken, {
-      projectId,
-      jwks: localJwks,
     });
-    expect(verified).toEqual({
-      phoneNumber: '+14155550199',
-      firebaseUid: 'firebase-uid-123',
-    });
-
-    const missingPhoneToken = await new SignJWT({
-      firebase: { sign_in_provider: 'google.com' },
-    })
-      .setProtectedHeader({ alg: 'RS256', kid: 'firebase-test-key-1' })
-      .setIssuer(`https://securetoken.google.com/${projectId}`)
-      .setAudience(projectId)
-      .setSubject('firebase-uid-google')
-      .setIssuedAt()
-      .setExpirationTime('5m')
-      .sign(privateKey);
-
     await expect(
-      verifyFirebasePhoneIdToken(missingPhoneToken, { projectId, jwks: localJwks }),
-    ).rejects.toMatchObject({ statusCode: 401, code: 'INVALID_FIREBASE_TOKEN' });
+      verifyFirebaseIdTokenWithAdmin('phone-provider-token-12345', env),
+    ).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'UNSUPPORTED_AUTH_PROVIDER',
+    });
+
+    mockAdminVerifyIdToken.mockRejectedValueOnce({ code: 'auth/id-token-expired' });
+    await expect(verifyFirebaseIdTokenWithAdmin('expired-id-token-123456', env)).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'TOKEN_EXPIRED',
+    });
+
+    mockAdminVerifyIdToken.mockRejectedValueOnce({ code: 'auth/id-token-revoked' });
+    await expect(verifyFirebaseIdTokenWithAdmin('revoked-id-token-123456', env)).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'SESSION_REVOKED',
+    });
+
+    mockAdminVerifyIdToken.mockRejectedValueOnce(new Error('Malformed JWT signature'));
+    await expect(verifyFirebaseIdTokenWithAdmin('bad-signature-token-123456', env)).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'INVALID_FIREBASE_TOKEN',
+    });
   });
 });
 
-describe('auth HTTP endpoints integration', () => {
+describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
   let embeddedPg: EmbeddedPostgres | null = null;
   let pgDataDir: string | null = null;
   let adminPool: Pool;
@@ -241,7 +204,11 @@ describe('auth HTTP endpoints integration', () => {
     if (pgDataDir) await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => {});
   }, 30_000);
 
-  it('handles full OTP lifecycle, rate limits, brute-force lock, refresh rotation & reuse revocation', async () => {
+  beforeEach(() => {
+    mockAdminVerifyIdToken.mockReset();
+  });
+
+  it('removes legacy OTP endpoints and enforces passwordless PostgreSQL backup columns', async () => {
     const env = makeTestEnv();
     const app = buildApp({
       env,
@@ -250,302 +217,171 @@ describe('auth HTTP endpoints integration', () => {
     });
 
     try {
-      // 1. Rejects invalid E.164 phone numbers
-      const invalidPhoneRes = await app.inject({
+      const legacyOtpReq = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/otp/request',
-        payload: { phoneNumber: '9876543210' },
+        payload: { phoneNumber: '+919800000001' },
       });
-      expect(invalidPhoneRes.statusCode).toBe(400);
-      expect(invalidPhoneRes.json()).toMatchObject({ code: 'VALIDATION_ERROR' });
+      expect(legacyOtpReq.statusCode).toBe(404);
 
-      // 2. Requests OTP successfully with dev hint in test mode
-      const phoneNumber = '+919800000001';
-      const reqRes = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/otp/request',
-        payload: { phoneNumber },
-      });
-      expect(reqRes.statusCode).toBe(200);
-      const reqBody = reqRes.json() as {
-        challengeId: string;
-        expiresInSeconds: number;
-        resendAvailableInSeconds: number;
-        provider: string;
-        devCodeHint: string;
-      };
-      expect(reqBody.challengeId).toBeTruthy();
-      expect(reqBody.expiresInSeconds).toBe(300);
-      expect(reqBody.resendAvailableInSeconds).toBe(10);
-      expect(reqBody.provider).toBe('dev');
-      expect(reqBody.devCodeHint).toMatch(/^\d{6}$/);
-
-      // 3. Immediate resend triggers 429 RESEND_COOLDOWN with Retry-After header
-      const cooldownRes = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/otp/request',
-        payload: { phoneNumber },
-      });
-      expect(cooldownRes.statusCode).toBe(429);
-      expect(Number(cooldownRes.headers['retry-after'])).toBeGreaterThanOrEqual(1);
-      expect(cooldownRes.json()).toMatchObject({ code: 'RESEND_COOLDOWN' });
-
-      // 4. Bypass cooldown timestamp in DB to test window limit (max 3 per 15 mins)
-      await pool.query(
-        `UPDATE auth_otp_challenges SET created_at = NOW() - INTERVAL '2 minutes' WHERE phone_e164 = $1`,
-        [phoneNumber],
-      );
-      const secondReq = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/otp/request',
-        payload: { phoneNumber },
-      });
-      expect(secondReq.statusCode).toBe(200);
-      const secondChallenge = secondReq.json() as { challengeId: string; devCodeHint: string };
-
-      await pool.query(
-        `UPDATE auth_otp_challenges SET created_at = NOW() - INTERVAL '2 minutes' WHERE phone_e164 = $1`,
-        [phoneNumber],
-      );
-      const thirdReq = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/otp/request',
-        payload: { phoneNumber },
-      });
-      expect(thirdReq.statusCode).toBe(200);
-      const thirdChallenge = thirdReq.json() as { challengeId: string; devCodeHint: string };
-
-      await pool.query(
-        `UPDATE auth_otp_challenges SET created_at = NOW() - INTERVAL '2 minutes' WHERE phone_e164 = $1`,
-        [phoneNumber],
-      );
-      const rateLimitRes = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/otp/request',
-        payload: { phoneNumber },
-      });
-      expect(rateLimitRes.statusCode).toBe(429);
-      expect(rateLimitRes.json()).toMatchObject({ code: 'RATE_LIMITED' });
-
-      // 5. Brute-force protection locks challenge after 5 bad guesses
-      for (let i = 0; i < 5; i++) {
-        const wrongCode = secondChallenge.devCodeHint === '000000' ? '111111' : '000000';
-        const badVerify = await app.inject({
-          method: 'POST',
-          url: '/api/v1/auth/otp/verify',
-          payload: {
-            phoneNumber,
-            challengeId: secondChallenge.challengeId,
-            code: wrongCode,
-          },
-        });
-        expect(badVerify.statusCode).toBe(401);
-        expect(badVerify.json()).toMatchObject({ code: 'INVALID_OTP_CODE' });
-      }
-
-      const lockedVerify = await app.inject({
+      const legacyOtpVerify = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/otp/verify',
-        payload: {
-          phoneNumber,
-          challengeId: secondChallenge.challengeId,
-          code: secondChallenge.devCodeHint,
-        },
+        payload: { phoneNumber: '+919800000001', challengeId: 'x', code: '123456' },
       });
-      expect(lockedVerify.statusCode).toBe(429);
-      expect(lockedVerify.json()).toMatchObject({ code: 'OTP_ATTEMPTS_EXCEEDED' });
+      expect(legacyOtpVerify.statusCode).toBe(404);
 
-      // 6. Expired OTP challenge is rejected
-      await pool.query(
-        `UPDATE auth_otp_challenges SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1`,
-        [reqBody.challengeId],
+      // Verify PostgreSQL schema never stores user passwords or Firebase refresh tokens
+      const columnsRes = await pool.query<{ column_name: string }>(
+        `SELECT column_name
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'users'`,
       );
-      const expiredRes = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/otp/verify',
-        payload: {
-          phoneNumber,
-          challengeId: reqBody.challengeId,
-          code: reqBody.devCodeHint,
-        },
-      });
-      expect(expiredRes.statusCode).toBe(400);
-      expect(expiredRes.json()).toMatchObject({ code: 'OTP_EXPIRED' });
-
-      // 7. Valid verification creates user, welcome demo coins, and session tokens
-      const verifyRes = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/otp/verify',
-        payload: {
-          phoneNumber,
-          challengeId: thirdChallenge.challengeId,
-          code: thirdChallenge.devCodeHint,
-          deviceLabel: 'Pixel 8 Emulator',
-        },
-      });
-      expect(verifyRes.statusCode).toBe(200);
-      const verified = verifyRes.json() as {
-        accessToken: string;
-        refreshToken: string;
-        isNewUser: boolean;
-        user: {
-          id: string;
-          profileCompleted: boolean;
-          coinBalance: number;
-          phoneMasked: string;
-        };
-      };
-      expect(verified.isNewUser).toBe(true);
-      expect(verified.user.profileCompleted).toBe(false);
-      expect(verified.user.coinBalance).toBe(1000);
-      expect(verified.accessToken).toBeTruthy();
-      expect(verified.refreshToken).toBeTruthy();
-
-      // Reusing consumed OTP fails
-      const reusedOtpRes = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/otp/verify',
-        payload: {
-          phoneNumber,
-          challengeId: thirdChallenge.challengeId,
-          code: thirdChallenge.devCodeHint,
-        },
-      });
-      expect(reusedOtpRes.statusCode).toBe(400);
-      expect(reusedOtpRes.json()).toMatchObject({ code: 'OTP_ALREADY_USED' });
-
-      // 8. Current user endpoints require auth and update onboarding profile
-      const unauthMe = await app.inject({ method: 'GET', url: '/api/v1/users/me' });
-      expect(unauthMe.statusCode).toBe(401);
-
-      const meRes = await app.inject({
-        method: 'GET',
-        url: '/api/v1/users/me',
-        headers: { authorization: `Bearer ${verified.accessToken}` },
-      });
-      expect(meRes.statusCode).toBe(200);
-      expect(meRes.json()).toMatchObject({
-        id: verified.user.id,
-        coinBalance: 1000,
-      });
-
-      const patchMe = await app.inject({
-        method: 'PATCH',
-        url: '/api/v1/users/me',
-        headers: { authorization: `Bearer ${verified.accessToken}` },
-        payload: {
-          displayName: 'Aarav Mehta',
-          username: 'aaravm',
-          bio: 'Late night acoustic rooms',
-        },
-      });
-      expect(patchMe.statusCode).toBe(200);
-      expect(patchMe.json()).toMatchObject({
-        displayName: 'Aarav Mehta',
-        username: 'aaravm',
-        profileCompleted: true,
-      });
-
-      // 9. Refresh token rotation and reuse detection
-      const refreshRes = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/refresh',
-        payload: { refreshToken: verified.refreshToken },
-      });
-      expect(refreshRes.statusCode).toBe(200);
-      const rotated = refreshRes.json() as { accessToken: string; refreshToken: string };
-      expect(rotated.accessToken).toBeTruthy();
-      expect(rotated.refreshToken).not.toBe(verified.refreshToken);
-
-      // Replaying old refresh token revokes the user's active sessions
-      const replayRes = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/refresh',
-        payload: { refreshToken: verified.refreshToken },
-      });
-      expect(replayRes.statusCode).toBe(401);
-      expect(replayRes.json()).toMatchObject({ code: 'SESSION_REVOKED' });
-
-      const revokedMeRes = await app.inject({
-        method: 'GET',
-        url: '/api/v1/users/me',
-        headers: { authorization: `Bearer ${rotated.accessToken}` },
-      });
-      expect(revokedMeRes.statusCode).toBe(401);
-      expect(revokedMeRes.json()).toMatchObject({ code: 'SESSION_REVOKED' });
+      const userColumns = columnsRes.rows.map((row) => row.column_name);
+      expect(userColumns).toContain('firebase_uid');
+      expect(userColumns).toContain('email');
+      expect(userColumns).toContain('email_verified');
+      expect(userColumns).toContain('auth_provider');
+      expect(userColumns).not.toContain('password');
+      expect(userColumns).not.toContain('password_hash');
+      expect(userColumns).not.toContain('firebase_refresh_token');
     } finally {
       await app.close();
     }
   });
 
-  it('supports Firebase ID token exchange, session listing/revocation, and logout', async () => {
-    const { publicKey, privateKey } = await generateKeyPair('RS256');
-    const jwk = await exportJWK(publicKey);
-    jwk.kid = 'firebase-test-key-2';
-    jwk.alg = 'RS256';
-    jwk.use = 'sig';
-    const localJwks = createLocalJWKSet({ keys: [jwk] });
-    const projectId = 'cadence-firebase-integration';
-
-    const env = makeTestEnv({
-      OTP_PROVIDER: 'firebase',
-      FIREBASE_PROJECT_ID: projectId,
-    });
-
+  it('handles email verification gate, PG sync, refresh rotation, reuse revocation, sessions, and logout', async () => {
+    const env = makeTestEnv();
     const app = buildApp({
       env,
       pool,
       checkReadiness: () => checkDbHealth(pool),
-      verifyFirebaseToken: (idToken) =>
-        verifyFirebasePhoneIdToken(idToken, { projectId, jwks: localJwks }),
     });
 
     try {
-      const signPhoneToken = (phoneNumber: string, sub: string) =>
-        new SignJWT({
-          phone_number: phoneNumber,
-          firebase: { sign_in_provider: 'phone' },
-        })
-          .setProtectedHeader({ alg: 'RS256', kid: 'firebase-test-key-2' })
-          .setIssuer(`https://securetoken.google.com/${projectId}`)
-          .setAudience(projectId)
-          .setSubject(sub)
-          .setIssuedAt()
-          .setExpirationTime('5m')
-          .sign(privateKey);
+      // 1. Unauthenticated /users/me is rejected
+      const unauthMe = await app.inject({ method: 'GET', url: '/api/v1/users/me' });
+      expect(unauthMe.statusCode).toBe(401);
 
-      const idToken = await signPhoneToken('+14155550123', 'fb-user-1');
-
-      // Session 1
-      const fbLogin1 = await app.inject({
+      // 2. Rejects malformed or empty Firebase payload
+      const invalidBody = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/firebase',
-        payload: { idToken, deviceLabel: 'Pixel 7' },
+        payload: { idToken: 'short' },
       });
-      expect(fbLogin1.statusCode).toBe(200);
-      const s1 = fbLogin1.json() as {
+      expect(invalidBody.statusCode).toBe(400);
+
+      // 3. Rejects Email/Password user whose email is NOT verified
+      mockAdminVerifyIdToken.mockResolvedValueOnce({
+        uid: 'fb_email_unverified_1',
+        email: 'unverified@cadence.app',
+        email_verified: false,
+        name: 'Pending User',
+        firebase: { sign_in_provider: 'password' },
+      });
+      const unverifiedRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'firebase-token-unverified-0001' },
+      });
+      expect(unverifiedRes.statusCode).toBe(403);
+      expect(unverifiedRes.json()).toMatchObject({ code: 'EMAIL_NOT_VERIFIED' });
+
+      // Ensure no PostgreSQL user row was created for unverified login
+      const checkUnverifiedRow = await pool.query(
+        `SELECT id FROM users WHERE firebase_uid = 'fb_email_unverified_1'`,
+      );
+      expect(checkUnverifiedRow.rows).toHaveLength(0);
+
+      // 4. Verified Email/Password sign-in creates PostgreSQL user, profile, wallet & session
+      mockAdminVerifyIdToken.mockResolvedValueOnce({
+        uid: 'fb_email_verified_1',
+        email: 'Aarav.Mehta@Cadence.app',
+        email_verified: true,
+        name: 'Aarav Mehta',
+        firebase: { sign_in_provider: 'password' },
+      });
+      const login1Res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'firebase-token-verified-0001', deviceLabel: 'Pixel 8 Emulator' },
+      });
+      expect(login1Res.statusCode).toBe(200);
+      const s1 = login1Res.json() as {
         accessToken: string;
         refreshToken: string;
         isNewUser: boolean;
-        user: { id: string; phoneMasked: string };
+        user: {
+          id: string;
+          firebaseUid: string;
+          email: string;
+          emailVerified: boolean;
+          authProvider: string;
+          profileCompleted: boolean;
+          coinBalance: number;
+          displayName: string;
+        };
       };
       expect(s1.isNewUser).toBe(true);
+      expect(s1.user.firebaseUid).toBe('fb_email_verified_1');
+      expect(s1.user.email).toBe('aarav.mehta@cadence.app');
+      expect(s1.user.emailVerified).toBe(true);
+      expect(s1.user.authProvider).toBe('password');
+      expect(s1.user.profileCompleted).toBe(false);
+      expect(s1.user.coinBalance).toBe(1000);
+      expect(s1.user.displayName).toBe('Aarav Mehta');
 
-      // Session 2 for same phone user
-      const fbLogin2 = await app.inject({
+      // Complete onboarding profile in PostgreSQL
+      const patchMe = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/me',
+        headers: { authorization: `Bearer ${s1.accessToken}` },
+        payload: {
+          displayName: 'Aarav M.',
+          username: 'aarav_fb',
+          bio: 'Acoustic rooms host',
+          avatarId: 'avatar_02',
+        },
+      });
+      expect(patchMe.statusCode).toBe(200);
+      expect(patchMe.json()).toMatchObject({
+        username: 'aarav_fb',
+        displayName: 'Aarav M.',
+        profileCompleted: true,
+        avatarId: 'avatar_02',
+      });
+
+      // 5. Re-login with same Firebase UID upserts into existing PG user without duplicating or overwriting custom PG name
+      mockAdminVerifyIdToken.mockResolvedValueOnce({
+        uid: 'fb_email_verified_1',
+        email: 'aarav.mehta@cadence.app',
+        email_verified: true,
+        name: 'Different Token Name',
+        firebase: { sign_in_provider: 'password' },
+      });
+      const login2Res = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/firebase',
-        payload: { idToken, deviceLabel: 'Android Tablet' },
+        payload: { idToken: 'firebase-token-verified-0002', deviceLabel: 'Android Tablet' },
       });
-      expect(fbLogin2.statusCode).toBe(200);
-      const s2 = fbLogin2.json() as {
+      expect(login2Res.statusCode).toBe(200);
+      const s2 = login2Res.json() as {
         accessToken: string;
         refreshToken: string;
         isNewUser: boolean;
+        user: { id: string; displayName: string; lastLoginAt: string | null };
       };
       expect(s2.isNewUser).toBe(false);
+      expect(s2.user.id).toBe(s1.user.id);
+      expect(s2.user.displayName).toBe('Aarav M.');
+      expect(s2.user.lastLoginAt).toBeTruthy();
 
-      // List active sessions from Session 1
+      const dupCount = await pool.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM users WHERE firebase_uid = 'fb_email_verified_1'`,
+      );
+      expect(Number(dupCount.rows[0]!.count)).toBe(1);
+
+      // 6. Session listing, targeted revocation, refresh rotation & reuse detection
       const listRes = await app.inject({
         method: 'GET',
         url: '/api/v1/auth/sessions',
@@ -556,11 +392,9 @@ describe('auth HTTP endpoints integration', () => {
         sessions: Array<{ id: string; deviceLabel: string | null; isCurrent: boolean }>;
       };
       expect(sessions).toHaveLength(2);
-      expect(sessions.some((item) => item.isCurrent && item.deviceLabel === 'Pixel 7')).toBe(true);
       const tabletSession = sessions.find((item) => !item.isCurrent);
       expect(tabletSession?.deviceLabel).toBe('Android Tablet');
 
-      // Revoke tablet session specifically
       const delRes = await app.inject({
         method: 'DELETE',
         url: `/api/v1/auth/sessions/${tabletSession!.id}`,
@@ -575,50 +409,206 @@ describe('auth HTTP endpoints integration', () => {
       });
       expect(revokedTabletMe.statusCode).toBe(401);
 
-      // Logout Session 1
+      const refreshRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { refreshToken: s1.refreshToken },
+      });
+      expect(refreshRes.statusCode).toBe(200);
+      const rotated = refreshRes.json() as { accessToken: string; refreshToken: string };
+      expect(rotated.refreshToken).not.toBe(s1.refreshToken);
+
+      // Replaying old refresh token revokes the user's active sessions
+      const replayRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { refreshToken: s1.refreshToken },
+      });
+      expect(replayRes.statusCode).toBe(401);
+      expect(replayRes.json()).toMatchObject({ code: 'SESSION_REVOKED' });
+
+      const postReplayMe = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users/me',
+        headers: { authorization: `Bearer ${rotated.accessToken}` },
+      });
+      expect(postReplayMe.statusCode).toBe(401);
+
+      // 7. Re-login, logout, and revoke-all
+      mockAdminVerifyIdToken.mockResolvedValue({
+        uid: 'fb_email_verified_1',
+        email: 'aarav.mehta@cadence.app',
+        email_verified: true,
+        firebase: { sign_in_provider: 'password' },
+      });
+      const login3 = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/firebase',
+          payload: { idToken: 'firebase-token-verified-0003', deviceLabel: 'Phone A' },
+        })
+      ).json() as { accessToken: string; refreshToken: string };
+      const login4 = (
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/firebase',
+          payload: { idToken: 'firebase-token-verified-0004', deviceLabel: 'Phone B' },
+        })
+      ).json() as { accessToken: string; refreshToken: string };
+
       const logoutRes = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/logout',
-        headers: { authorization: `Bearer ${s1.accessToken}` },
-        payload: { refreshToken: s1.refreshToken },
+        headers: { authorization: `Bearer ${login3.accessToken}` },
+        payload: { refreshToken: login3.refreshToken },
       });
       expect(logoutRes.statusCode).toBe(204);
 
       const postLogoutMe = await app.inject({
         method: 'GET',
         url: '/api/v1/users/me',
-        headers: { authorization: `Bearer ${s1.accessToken}` },
+        headers: { authorization: `Bearer ${login3.accessToken}` },
       });
       expect(postLogoutMe.statusCode).toBe(401);
-
-      // Sign in again on two sessions and revoke all
-      const fbLogin3 = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/firebase',
-        payload: { idToken, deviceLabel: 'Phone A' },
-      });
-      const fbLogin4 = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/firebase',
-        payload: { idToken, deviceLabel: 'Phone B' },
-      });
-      const s3 = fbLogin3.json() as { accessToken: string };
-      const s4 = fbLogin4.json() as { accessToken: string };
 
       const revokeAllRes = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/sessions/revoke-all',
-        headers: { authorization: `Bearer ${s3.accessToken}` },
+        headers: { authorization: `Bearer ${login4.accessToken}` },
       });
       expect(revokeAllRes.statusCode).toBe(200);
-      expect(revokeAllRes.json()).toEqual({ revokedCount: 2 });
+      expect(revokeAllRes.json()).toEqual({ revokedCount: 1 });
+    } finally {
+      await app.close();
+    }
+  });
 
-      const postRevokeAllMe = await app.inject({
-        method: 'GET',
-        url: '/api/v1/users/me',
-        headers: { authorization: `Bearer ${s4.accessToken}` },
+  it('supports Google & Facebook direct login, blocks provider conflicts, and secures PG backup recovery', async () => {
+    const identities = new Map<string, VerifiedFirebaseIdentity>([
+      [
+        'google-token-maya-123456',
+        {
+          firebaseUid: 'fb_google_maya',
+          email: 'maya@cadence.app',
+          emailVerified: true,
+          provider: 'google',
+          displayName: 'Maya Singh',
+          photoUrl: 'https://lh3.googleusercontent.com/maya.jpg',
+        },
+      ],
+      [
+        'facebook-token-no-email-123',
+        {
+          firebaseUid: 'fb_facebook_ravi',
+          email: null,
+          emailVerified: false,
+          provider: 'facebook',
+          displayName: 'Ravi Verma',
+          photoUrl: 'https://graph.facebook.com/ravi/picture',
+        },
+      ],
+      [
+        'conflict-password-maya-123',
+        {
+          firebaseUid: 'fb_password_imposter',
+          email: 'maya@cadence.app',
+          emailVerified: true,
+          provider: 'password',
+          displayName: 'Conflict User',
+        },
+      ],
+      [
+        'recovery-new-uid-for-backup',
+        {
+          firebaseUid: 'fb_new_uid_after_reset',
+          email: 'restored-backup@cadence.app',
+          emailVerified: true,
+          provider: 'password',
+          displayName: 'Restored Backup',
+        },
+      ],
+    ]);
+
+    const app = buildApp({
+      env: makeTestEnv(),
+      pool,
+      checkReadiness: () => checkDbHealth(pool),
+      verifyFirebaseToken: async (idToken) => {
+        const match = identities.get(idToken);
+        if (!match) {
+          throw new Error('Unknown test token');
+        }
+        return match;
+      },
+    });
+
+    try {
+      // 1. Google sign-in succeeds directly without extra OTP verification & syncs profile photo URL
+      const googleRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'google-token-maya-123456' },
       });
-      expect(postRevokeAllMe.statusCode).toBe(401);
+      expect(googleRes.statusCode).toBe(200);
+      expect(googleRes.json()).toMatchObject({
+        isNewUser: true,
+        user: {
+          firebaseUid: 'fb_google_maya',
+          email: 'maya@cadence.app',
+          authProvider: 'google',
+          profilePhotoUrl: 'https://lh3.googleusercontent.com/maya.jpg',
+        },
+      });
+
+      // 2. Facebook sign-in succeeds directly even with emailVerified: false / missing email
+      const fbRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'facebook-token-no-email-123' },
+      });
+      expect(fbRes.statusCode).toBe(200);
+      expect(fbRes.json()).toMatchObject({
+        isNewUser: true,
+        user: {
+          firebaseUid: 'fb_facebook_ravi',
+          email: null,
+          authProvider: 'facebook',
+          displayName: 'Ravi Verma',
+          profilePhotoUrl: 'https://graph.facebook.com/ravi/picture',
+        },
+      });
+
+      // 3. Provider/email conflict rejects different Firebase UID trying to use existing email
+      const conflictRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'conflict-password-maya-123' },
+      });
+      expect(conflictRes.statusCode).toBe(409);
+      expect(conflictRes.json()).toMatchObject({ code: 'ACCOUNT_PROVIDER_CONFLICT' });
+
+      // 4. Backup safety: a restored PostgreSQL row with firebase_uid = NULL NEVER auto-grants access by email
+      await pool.query(
+        `INSERT INTO users (firebase_uid, email, email_verified, auth_provider, profile_completed)
+         VALUES (NULL, 'restored-backup@cadence.app', TRUE, 'password', TRUE)`,
+      );
+      const recoveryBlockedRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'recovery-new-uid-for-backup' },
+      });
+      expect(recoveryBlockedRes.statusCode).toBe(409);
+      expect(recoveryBlockedRes.json()).toMatchObject({ code: 'ACCOUNT_RECOVERY_REQUIRED' });
+
+      // 5. Suspended users cannot authenticate via Firebase
+      await pool.query(`UPDATE users SET status = 'suspended' WHERE firebase_uid = 'fb_google_maya'`);
+      const suspendedRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/firebase',
+        payload: { idToken: 'google-token-maya-123456' },
+      });
+      expect(suspendedRes.statusCode).toBe(403);
+      expect(suspendedRes.json()).toMatchObject({ code: 'ACCOUNT_RESTRICTED' });
     } finally {
       await app.close();
     }

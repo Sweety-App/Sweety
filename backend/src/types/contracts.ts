@@ -1,4 +1,18 @@
 import { z } from 'zod';
+export {
+  AUTH_PROVIDERS,
+  DB_AUTH_PROVIDERS,
+  type AuthProvider,
+  type AuthSessionItem,
+  type AuthTokens,
+  type DbAuthProvider,
+  type VerifiedFirebaseIdentity,
+  emailSchema,
+  firebaseAuthSchema,
+  logoutSchema,
+  refreshSessionSchema,
+} from '../modules/auth/auth.model.js';
+import type { DbAuthProvider } from '../modules/auth/auth.model.js';
 
 export const ROOM_CATEGORIES = [
   'general',
@@ -84,16 +98,6 @@ export type ReportReason = (typeof REPORT_REASONS)[number];
 export const PRIVACY_AUDIENCE = ['everyone', 'friends'] as const;
 export type PrivacyAudience = (typeof PRIVACY_AUDIENCE)[number];
 
-export const phoneNumberSchema = z
-  .string()
-  .trim()
-  .regex(/^\+[1-9]\d{7,14}$/, 'Enter a valid international phone number (e.g. +919876543210).');
-
-export const otpCodeSchema = z
-  .string()
-  .trim()
-  .regex(/^\d{6}$/, 'Enter the 6-digit verification code.');
-
 export const usernameSchema = z
   .string()
   .trim()
@@ -108,31 +112,6 @@ export const displayNameSchema = z
   .max(40, 'Display name cannot exceed 40 characters.');
 
 export const bioSchema = z.string().trim().max(240, 'Bio cannot exceed 240 characters.');
-
-export const requestOtpSchema = z.object({
-  phoneNumber: phoneNumberSchema,
-  recaptchaToken: z.string().min(1).optional(),
-});
-
-export const verifyOtpSchema = z.object({
-  phoneNumber: phoneNumberSchema,
-  challengeId: z.string().min(1),
-  code: otpCodeSchema,
-  deviceLabel: z.string().trim().max(80).optional(),
-});
-
-export const firebaseAuthSchema = z.object({
-  idToken: z.string().min(20, 'Firebase ID token is required.'),
-  deviceLabel: z.string().trim().max(80).optional(),
-});
-
-export const refreshSessionSchema = z.object({
-  refreshToken: z.string().min(16, 'Refresh token is required.'),
-});
-
-export const logoutSchema = z.object({
-  refreshToken: z.string().min(16).optional(),
-});
 
 export const avatarIdSchema = z.enum(AVATAR_IDS, {
   message: 'Select a valid predefined avatar (avatar_01 to avatar_05).',
@@ -360,21 +339,46 @@ export const searchQuerySchema = z.object({
     .default(DISCOVER_DEFAULT_LIMIT),
 });
 
-export const sendMessageSchema = z.object({
-  body: z
-    .string()
-    .trim()
-    .min(1, 'Message cannot be empty.')
-    .max(500, 'Message cannot exceed 500 characters.'),
-});
+export const ROOM_CHAT_MAX_LENGTH = 500;
+export const DM_MESSAGE_MAX_LENGTH = 1000;
 
-export const sendDmSchema = z.object({
-  body: z
-    .string()
-    .trim()
-    .min(1, 'Message cannot be empty.')
-    .max(1000, 'Message cannot exceed 1000 characters.'),
-});
+export const sendMessageSchema = z
+  .object({
+    body: z
+      .string()
+      .trim()
+      .min(1, 'Message cannot be empty.')
+      .max(ROOM_CHAT_MAX_LENGTH, `Message cannot exceed ${ROOM_CHAT_MAX_LENGTH} characters.`),
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
+  })
+  .strict();
+
+export const sendDmSchema = z
+  .object({
+    body: z
+      .string()
+      .trim()
+      .min(1, 'Message cannot be empty.')
+      .max(DM_MESSAGE_MAX_LENGTH, `Message cannot exceed ${DM_MESSAGE_MAX_LENGTH} characters.`),
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
+  })
+  .strict();
+
+export const openDmThreadSchema = z
+  .object({
+    recipientId: z.string().uuid('Invalid recipient user ID.'),
+  })
+  .strict();
+
+export const messageHistoryQuerySchema = z
+  .object({
+    cursor: z.string().trim().min(1).max(512).optional(),
+    after: z.string().trim().min(1).max(512).optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional().default(50),
+  })
+  .refine((val) => !(val.cursor && val.after), {
+    message: 'Specify either cursor or after, not both.',
+  });
 
 export const sendGiftSchema = z
   .object({
@@ -405,10 +409,17 @@ export interface UserSummary {
   displayName: string;
   avatarId: AvatarId;
   bio?: string;
+  relationship?: 'self' | 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending' | 'blocked';
+  friendRequestId?: string | null;
 }
 
 export interface UserMe extends UserSummary {
-  phoneMasked: string;
+  firebaseUid: string | null;
+  email: string | null;
+  emailVerified: boolean;
+  authProvider: DbAuthProvider;
+  profilePhotoUrl: string | null;
+  lastLoginAt: string | null;
   role: PlatformRole;
   status: 'active' | 'suspended' | 'banned';
   coinBalance: number;
@@ -420,6 +431,7 @@ export interface PublicProfile extends UserSummary {
   createdAt: string;
   friendCount: number;
   relationship: 'self' | 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending' | 'blocked';
+  friendRequestId?: string | null;
   blockedByViewer?: boolean;
   isOnline: boolean;
   activeRoomId: string | null;
@@ -566,9 +578,36 @@ export interface DmMessage {
   createdAt: string;
 }
 
+export type RelationshipLifecycleState = 'NONE' | 'PENDING' | 'FRIENDS' | 'BLOCKED';
+
 export interface FriendItem extends UserSummary {
   friendsSince: string;
   isOnline: boolean;
+}
+
+export interface FriendDetails extends FriendItem {
+  friendCount: number;
+  activeRoomId: string | null;
+  canMessage: boolean;
+  canInviteToRoom: boolean;
+}
+
+export interface RelationshipStatusResponse {
+  userId: string;
+  state: RelationshipLifecycleState;
+  relationship: 'self' | 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending' | 'blocked';
+  direction: 'incoming' | 'outgoing' | null;
+  friendRequestId: string | null;
+  friendsSince: string | null;
+  isBlocked: boolean;
+  blockedByViewer: boolean;
+  canSendRequest: boolean;
+  canAcceptRequest: boolean;
+  canRejectRequest: boolean;
+  canCancelRequest: boolean;
+  canRemoveFriend: boolean;
+  canMessage: boolean;
+  canInviteToRoom: boolean;
 }
 
 export interface FriendRequestItem {
@@ -576,6 +615,14 @@ export interface FriendRequestItem {
   direction: 'incoming' | 'outgoing';
   user: UserSummary;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SendFriendRequestResponse {
+  requestId: string;
+  status: 'pending' | 'accepted';
+  state: RelationshipLifecycleState;
+  crossedRequestAccepted: boolean;
 }
 
 export interface GiftCatalogItem {
@@ -633,30 +680,6 @@ export interface RoomInvitationItem {
 
 export interface BlockedUserItem extends UserSummary {
   blockedAt: string;
-}
-
-export interface OtpRequestResponse {
-  challengeId: string;
-  expiresInSeconds: number;
-  resendAvailableInSeconds: number;
-  provider: 'dev' | 'sms' | 'firebase';
-  devCodeHint?: string;
-}
-
-export interface AuthTokens {
-  accessToken: string;
-  refreshToken: string;
-  isNewUser: boolean;
-  user: UserMe;
-}
-
-export interface AuthSessionItem {
-  id: string;
-  deviceLabel: string | null;
-  createdAt: string;
-  lastUsedAt: string | null;
-  expiresAt: string;
-  isCurrent: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -749,7 +772,8 @@ export interface AdminUserRow {
   username: string;
   displayName: string;
   avatarId: AvatarId;
-  phoneMasked: string;
+  email: string | null;
+  authProvider: DbAuthProvider;
   role: PlatformRole;
   status: UserAccountStatus;
   coinBalance: number;

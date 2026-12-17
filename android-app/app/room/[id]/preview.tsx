@@ -111,8 +111,8 @@ export default function RoomPreviewScreen() {
   const handleShareRoom = async () => {
     if (!room) return;
     const message = room.isPublic
-      ? `Join "${room.title}" hosted by ${room.host.displayName} live on Achat.`
-      : `Hosted by ${room.host.displayName}: "${room.title}" is a private Achat voice room.`;
+      ? `Join "${room.title}" hosted by ${room.host.displayName} live on Sweety.`
+      : `Hosted by ${room.host.displayName}: "${room.title}" is a private Sweety voice room.`;
     await Share.share({ title: room.title, message }).catch(() => {});
   };
 

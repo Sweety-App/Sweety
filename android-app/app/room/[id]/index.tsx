@@ -7,6 +7,7 @@ import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { ParticipantList } from '@/components/voice/ParticipantList';
 import { VoiceControlBar } from '@/components/voice/VoiceControlBar';
 import { VoiceRoomHeader } from '@/components/voice/VoiceRoomHeader';
+import { useMessaging } from '@/context/messaging';
 import { useSession } from '@/context/session';
 import { useVoiceRoom } from '@/hooks/useVoiceRoom';
 import {
@@ -40,6 +41,7 @@ export default function LiveVoiceRoomScreen() {
   const queryClient = useQueryClient();
   const { id = '' } = useLocalSearchParams<{ id: string }>();
   const { user, activeRoom, setActiveRoom, updateActiveRoomMute } = useSession();
+  const { connectionState, subscribeRoom, unsubscribeRoom, updateRoomSyncCursor } = useMessaging();
 
   const [selectedParticipant, setSelectedParticipant] = useState<RoomParticipant | null>(null);
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
@@ -94,16 +96,32 @@ export default function LiveVoiceRoomScreen() {
     }
   }, [roomQuery.data?.room, setActiveRoom]);
 
+  const isRoomMemberActive = Boolean(id && (roomQuery.data?.room?.myRole || activeRoom?.id === id));
+
   const messagesQuery = useQuery({
     queryKey: ['room', id, 'messages'],
     queryFn: () => api.listRoomMessages(id),
-    enabled: Boolean(id),
-    refetchInterval: 5000,
+    enabled: isRoomMemberActive,
+    refetchInterval: connectionState === 'connected' ? false : 8000,
   });
+
+  useEffect(() => {
+    if (!id || !isRoomMemberActive) return;
+    subscribeRoom(id, messagesQuery.data?.syncCursor ?? null);
+    return () => {
+      unsubscribeRoom(id);
+    };
+  }, [id, isRoomMemberActive, subscribeRoom, unsubscribeRoom]);
+
+  useEffect(() => {
+    if (id && messagesQuery.data?.syncCursor) {
+      updateRoomSyncCursor(id, messagesQuery.data.syncCursor);
+    }
+  }, [id, messagesQuery.data?.syncCursor, updateRoomSyncCursor]);
 
   const friendsQuery = useQuery({
     queryKey: ['friends'],
-    queryFn: api.listFriends,
+    queryFn: () => api.listFriends(),
     enabled: inviteModalOpen,
   });
 

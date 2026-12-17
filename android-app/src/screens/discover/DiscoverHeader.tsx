@@ -24,7 +24,7 @@ export interface DiscoverHeaderProps {
 }
 
 /**
- * Custom branded Discover header featuring Achat's Midnight Velvet studio identity,
+ * Custom branded Discover header featuring Sweety's Midnight Velvet studio identity,
  * interactive Wallet coin balance pill, and expressive full-width Search shortcut.
  */
 export function DiscoverHeader({
@@ -43,12 +43,12 @@ export function DiscoverHeader({
           <View style={styles.brandGlyph}>
             <Svg width={36} height={36} viewBox="0 0 36 36">
               <Defs>
-                <LinearGradient id="achatGlyph" x1="0%" y1="0%" x2="100%" y2="100%">
+                <LinearGradient id="sweetyGlyph" x1="0%" y1="0%" x2="100%" y2="100%">
                   <Stop offset="0%" stopColor={colors.accent.primary} />
                   <Stop offset="100%" stopColor={colors.accent.secondary} />
                 </LinearGradient>
               </Defs>
-              <Rect x="0" y="0" width="36" height="36" rx="12" fill="url(#achatGlyph)" />
+              <Rect x="0" y="0" width="36" height="36" rx="12" fill="url(#sweetyGlyph)" />
               <Rect x="9" y="14" width="3.5" height="8" rx="1.75" fill="#FFFFFF" />
               <Rect x="16" y="8" width="4" height="20" rx="2" fill="#FFFFFF" />
               <Rect x="23.5" y="12" width="3.5" height="12" rx="1.75" fill={colors.accent.highlight} />
@@ -56,7 +56,7 @@ export function DiscoverHeader({
           </View>
           <View>
             <View style={styles.titleRow}>
-              <Text style={styles.brandName}>Achat</Text>
+              <Text style={styles.brandName}>Sweety</Text>
               <View style={styles.onAirBadge}>
                 <View style={styles.onAirDot} />
                 <Text style={[styles.onAirText, tabularNums]}>

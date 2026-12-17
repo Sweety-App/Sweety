@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Sweety",
+    "name": "Sweety 2.0",
     "slug": "sweety-voice",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -8,9 +8,9 @@
     "scheme": "sweety",
     "userInterfaceStyle": "dark",
     "android": {
-      "package": "com.cadencevoice.app",
+      "package": "com.sweetyvoice.app",
       "adaptiveIcon": {
-        "backgroundColor": "#0B0715",
+        "backgroundColor": "#161028",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -51,18 +51,19 @@
       [
         "@config-plugins/react-native-webrtc",
         {
-          "microphonePermission": "Allow Cadence to access your microphone for voice rooms."
+          "microphonePermission": "Allow Sweety to access your microphone for voice rooms."
         }
       ],
       "./plugins/withCmakeObjectPathMax",
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#0B0715",
-          "image": "./assets/images/splash-icon.png",
-          "imageWidth": 76
+          "backgroundColor": "#161028",
+          "image": "./assets/images/sweety.png",
+          "imageWidth": 1024
         }
-      ]
+      ],
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true

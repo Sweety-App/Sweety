@@ -21,15 +21,9 @@ export const envSchema = z
     JWT_REFRESH_SECRET: z.string().min(16, 'JWT_REFRESH_SECRET must be at least 16 characters.'),
     JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
     JWT_REFRESH_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
-    OTP_PROVIDER: z.enum(['dev', 'sms', 'firebase']).default('dev'),
-    OTP_TTL_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
-    OTP_RESEND_COOLDOWN_SECONDS: z.coerce.number().int().min(10).max(300).default(30),
-    OTP_MAX_REQUESTS_PER_WINDOW: z.coerce.number().int().min(1).max(20).default(5),
-    OTP_WINDOW_MINUTES: z.coerce.number().int().min(1).max(120).default(15),
-    SMS_PROVIDER_URL: z.string().trim().url().optional(),
-    SMS_PROVIDER_API_KEY: z.string().trim().min(8).optional(),
-    SMS_SENDER_ID: z.string().trim().min(2).max(16).default('Cadence'),
     FIREBASE_PROJECT_ID: z.string().trim().min(1).optional(),
+    FIREBASE_CLIENT_EMAIL: z.string().trim().email().optional(),
+    FIREBASE_PRIVATE_KEY: z.string().min(1).optional(),
     FIREBASE_WEB_API_KEY: z.string().trim().min(1).optional(),
     STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'),
     LOCAL_STORAGE_DIR: z.string().trim().min(1).default('storage'),
@@ -64,25 +58,21 @@ export const envSchema = z
     ROOM_SWEEP_INTERVAL_MS: z.coerce.number().int().min(0).max(3600000).default(60000),
   })
   .superRefine((val, ctx) => {
-    if (val.NODE_ENV === 'production' && val.OTP_PROVIDER === 'dev') {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['OTP_PROVIDER'],
-        message: 'Development OTP adapter cannot be enabled in production.',
-      });
-    }
-    if (val.OTP_PROVIDER === 'sms' && (!val.SMS_PROVIDER_URL || !val.SMS_PROVIDER_API_KEY)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['OTP_PROVIDER'],
-        message: 'SMS_PROVIDER_URL and SMS_PROVIDER_API_KEY are required when OTP_PROVIDER=sms.',
-      });
-    }
-    if (val.OTP_PROVIDER === 'firebase' && !val.FIREBASE_PROJECT_ID) {
+    if (val.NODE_ENV === 'production' && !val.FIREBASE_PROJECT_ID) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['FIREBASE_PROJECT_ID'],
-        message: 'FIREBASE_PROJECT_ID is required when OTP_PROVIDER=firebase.',
+        message: 'FIREBASE_PROJECT_ID is required in production for Firebase ID token verification.',
+      });
+    }
+    if (
+      (val.FIREBASE_CLIENT_EMAIL && !val.FIREBASE_PRIVATE_KEY) ||
+      (!val.FIREBASE_CLIENT_EMAIL && val.FIREBASE_PRIVATE_KEY)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['FIREBASE_CLIENT_EMAIL'],
+        message: 'Provide both FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY together.',
       });
     }
     if (val.NODE_ENV === 'production' && val.STORAGE_PROVIDER === 'local') {

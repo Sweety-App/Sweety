@@ -85,7 +85,7 @@ export default function DevDiagnosticsScreen() {
 
   return (
     <ScreenShell>
-      <ScreenHeader title="Network Diagnostics (Dev)" fallbackRoute="/(auth)/welcome" />
+      <ScreenHeader title="Network Diagnostics (Dev)" fallbackRoute="/(auth)" />
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>ENVIRONMENT CONFIGURATION</Text>

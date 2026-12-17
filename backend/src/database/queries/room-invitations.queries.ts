@@ -32,7 +32,7 @@ function buildShareUrls(publicAppLinkBaseUrl: string, rawToken: string): {
   const cleanBase = publicAppLinkBaseUrl.replace(/\/+$/, '');
   return {
     inviteUrl: `${cleanBase}/join/${rawToken}`,
-    deepLinkUrl: `cadence://join/${rawToken}`,
+    deepLinkUrl: `sweety://join/${rawToken}`,
   };
 }
 

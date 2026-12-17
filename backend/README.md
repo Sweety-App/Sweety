@@ -1,12 +1,12 @@
-# Cadence Backend (`backend/`)
+# Sweety Backend (`backend/`)
 
-Standalone Node.js + Fastify + TypeScript API server, WebSocket roadmap boundary, and PostgreSQL (`pg`) persistence layer for the Cadence social voice platform. Runs independently of `android-app/` and `website/`.
+Standalone Node.js + Fastify + TypeScript API server, WebSocket gateway, LiveKit token/webhook coordinator, and PostgreSQL (`pg`) persistence layer for the Sweety social voice platform. Runs independently of `android-app/` and `website/`.
 
 ## Stack
 
 - **Runtime:** Node.js `22+`, TypeScript `6.0` (`NodeNext`)
 - **HTTP Framework:** Fastify `5` (`@fastify/cors`, `@fastify/multipart`, `@fastify/rate-limit`)
-- **Validation & Auth:** Zod, `jose` JWTs, native `crypto`, Firebase Phone ID token JWKS verification
+- **Validation & Auth:** Zod, `jose` JWTs, native `crypto`, `firebase-admin` ID token verification
 - **Database:** PostgreSQL (`pg` native driver, raw parameterized SQL, advisory-locked migrations, zero ORM)
 - **Object Storage:** Local disk provider (`STORAGE_PROVIDER=local`) or AWS SigV4 S3/MinIO/R2 (`STORAGE_PROVIDER=s3`)
 
@@ -38,7 +38,7 @@ In production (`NODE_ENV=production`), `OTP_PROVIDER=dev` and `STORAGE_PROVIDER=
 pnpm db:dev
 ```
 
-This boots PostgreSQL on `localhost:5432`, provisions `cadence`, and applies migrations automatically.
+This boots PostgreSQL on `localhost:5432`, provisions the local database (`cadence` by default for `.pgdata` compatibility), and applies migrations automatically.
 
 **Option B — Docker Compose:**
 

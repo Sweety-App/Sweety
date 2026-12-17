@@ -761,78 +761,210 @@ export async function listRoomMessages(
   db: SqlExecutor,
   roomId: string,
   viewerUserId: string,
-  options: { cursor?: string | null; limit?: number } = {},
-): Promise<{ messages: RoomChatMessage[]; nextCursor: string | null }> {
+  options: { cursor?: string | null; after?: string | null; limit?: number } = {},
+): Promise<{ messages: RoomChatMessage[]; nextCursor: string | null; syncCursor: string | null }> {
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
-  const cursor = decodeCursor(options.cursor);
+  const afterCursor = decodeCursor(options.after);
+  const beforeCursor = afterCursor ? null : decodeCursor(options.cursor);
 
-  const res = await query<{
-    id: string;
-    room_id: string;
-    kind: 'text' | 'gift' | 'system';
-    body: string;
-    created_at: Date;
-    sender_id: string;
-    sender_username: string | null;
-    sender_display_name: string;
-    sender_avatar_id: string | null;
-  }>(
-    db,
-    `SELECT
+  const selectColumns = `
        m.id,
        m.room_id,
        m.kind,
        m.body,
        m.created_at,
+       to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts,
        u.id AS sender_id,
        u.username AS sender_username,
        up.display_name AS sender_display_name,
-       up.avatar_id AS sender_avatar_id
+       up.avatar_id AS sender_avatar_id`;
+
+  const baseFromWhere = `
      FROM room_messages m
      JOIN users u ON u.id = m.sender_user_id
      JOIN user_profiles up ON up.user_id = u.id
      WHERE m.room_id = $1
        AND NOT EXISTS (
          SELECT 1 FROM user_blocks b
-         WHERE b.blocker_user_id = $2 AND b.blocked_user_id = m.sender_user_id
-       )
+         WHERE (b.blocker_user_id = $2 AND b.blocked_user_id = m.sender_user_id)
+            OR (b.blocker_user_id = m.sender_user_id AND b.blocked_user_id = $2)
+       )`;
+
+  type RoomMessageRow = {
+    id: string;
+    room_id: string;
+    kind: 'text' | 'gift' | 'system';
+    body: string;
+    created_at: Date;
+    cursor_ts: string;
+    sender_id: string;
+    sender_username: string | null;
+    sender_display_name: string;
+    sender_avatar_id: string | null;
+  };
+
+  const toDto = (r: RoomMessageRow): RoomChatMessage => ({
+    id: r.id,
+    roomId: r.room_id,
+    kind: r.kind,
+    sender: {
+      id: r.sender_id,
+      username: r.sender_username ?? '',
+      displayName: r.sender_display_name,
+      avatarId: resolveAvatarId(r.sender_avatar_id),
+    },
+    body: r.body,
+    createdAt: r.created_at.toISOString(),
+  });
+
+  if (afterCursor) {
+    const res = await query<RoomMessageRow>(
+      db,
+      `SELECT ${selectColumns}
+       ${baseFromWhere}
+         AND (m.created_at, m.id) > ($3::TIMESTAMPTZ, $4::UUID)
+       ORDER BY m.created_at ASC, m.id ASC
+       LIMIT $5`,
+      [roomId, viewerUserId, afterCursor.ts, afterCursor.id, limit],
+    );
+    const newest = res.rows.at(-1);
+    return {
+      messages: res.rows.map(toDto),
+      nextCursor: null,
+      syncCursor: newest
+        ? encodeCursor({ ts: newest.cursor_ts, id: newest.id })
+        : options.after ?? null,
+    };
+  }
+
+  const res = await query<RoomMessageRow>(
+    db,
+    `SELECT ${selectColumns}
+     ${baseFromWhere}
        AND ($3::TIMESTAMPTZ IS NULL OR (m.created_at, m.id) < ($3::TIMESTAMPTZ, $4::UUID))
      ORDER BY m.created_at DESC, m.id DESC
      LIMIT $5`,
-    [roomId, viewerUserId, cursor?.ts ?? null, cursor?.id ?? null, limit + 1],
+    [roomId, viewerUserId, beforeCursor?.ts ?? null, beforeCursor?.id ?? null, limit + 1],
   );
 
   const hasMore = res.rows.length > limit;
   const slice = hasMore ? res.rows.slice(0, limit) : res.rows;
-  const last = slice.at(-1);
+  const oldest = slice.at(-1);
+  const newest = slice[0];
 
   return {
-    messages: slice
-      .map((r) => ({
-        id: r.id,
-        roomId: r.room_id,
-        kind: r.kind,
-        sender: {
-          id: r.sender_id,
-          username: r.sender_username ?? '',
-          displayName: r.sender_display_name,
-          avatarId: resolveAvatarId(r.sender_avatar_id),
-        },
-        body: r.body,
-        createdAt: r.created_at.toISOString(),
-      }))
-      .reverse(),
+    messages: slice.map(toDto).reverse(),
     nextCursor:
-      hasMore && last ? encodeCursor({ ts: last.created_at.toISOString(), id: last.id }) : null,
+      hasMore && oldest ? encodeCursor({ ts: oldest.cursor_ts, id: oldest.id }) : null,
+    syncCursor: newest ? encodeCursor({ ts: newest.cursor_ts, id: newest.id }) : null,
   };
 }
 
-export async function insertRoomMessage(
+export async function insertRoomMessageResult(
   pool: Pool,
-  input: { roomId: string; senderUserId: string; body: string; kind?: 'text' | 'gift' | 'system' },
-): Promise<RoomChatMessage> {
+  input: {
+    roomId: string;
+    senderUserId: string;
+    body: string;
+    kind?: 'text' | 'gift' | 'system';
+    idempotencyKey?: string | null;
+  },
+): Promise<{ message: RoomChatMessage; created: boolean; cursor: string }> {
+  const kind = input.kind ?? 'text';
+  const idempotencyKey = input.idempotencyKey?.trim() || null;
+
   return withTransaction(pool, async (client) => {
-    if ((input.kind ?? 'text') === 'text') {
+    const authRes = await client.query<{
+      room_live: boolean;
+      is_member: boolean;
+      is_banned: boolean;
+    }>(
+      `SELECT
+         EXISTS (SELECT 1 FROM rooms WHERE id = $1 AND status = 'live') AS room_live,
+         EXISTS (
+           SELECT 1 FROM room_participants
+           WHERE room_id = $1
+             AND user_id = $2
+             AND left_at IS NULL
+             AND status IN ('pending', 'joined')
+         ) AS is_member,
+         EXISTS (
+           SELECT 1 FROM room_bans
+           WHERE room_id = $1
+             AND user_id = $2
+             AND revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at > now())
+         ) AS is_banned`,
+      [input.roomId, input.senderUserId],
+    );
+    const authFlags = authRes.rows[0];
+    if (!authFlags?.room_live) {
+      throw new AppError(404, 'ROOM_NOT_FOUND', 'Live room not found.');
+    }
+    if (authFlags.is_banned) {
+      throw new AppError(403, 'ROOM_BANNED', 'You have been removed from this room.');
+    }
+    if (!authFlags.is_member) {
+      throw new AppError(403, 'NOT_ROOM_MEMBER', 'Join the room before sending chat messages.');
+    }
+
+    const selectExisting = async (): Promise<{ message: RoomChatMessage; cursor: string } | null> => {
+      if (!idempotencyKey) return null;
+      const existing = await client.query<{
+        id: string;
+        body: string;
+        kind: 'text' | 'gift' | 'system';
+        created_at: Date;
+        cursor_ts: string;
+        username: string | null;
+        display_name: string;
+        avatar_id: string | null;
+      }>(
+        `SELECT
+           m.id,
+           m.body,
+           m.kind,
+           m.created_at,
+           to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts,
+           u.username,
+           up.display_name,
+           up.avatar_id
+         FROM room_messages m
+         JOIN users u ON u.id = m.sender_user_id
+         JOIN user_profiles up ON up.user_id = u.id
+         WHERE m.room_id = $1 AND m.sender_user_id = $2 AND m.idempotency_key = $3`,
+        [input.roomId, input.senderUserId, idempotencyKey],
+      );
+      const row = existing.rows[0];
+      if (!row) return null;
+      return {
+        cursor: encodeCursor({ ts: row.cursor_ts, id: row.id }),
+        message: {
+          id: row.id,
+          roomId: input.roomId,
+          kind: row.kind,
+          sender: {
+            id: input.senderUserId,
+            username: row.username ?? '',
+            displayName: row.display_name,
+            avatarId: resolveAvatarId(row.avatar_id),
+          },
+          body: row.body,
+          createdAt: row.created_at.toISOString(),
+        },
+      };
+    };
+
+    const existingBeforeInsert = await selectExisting();
+    if (existingBeforeInsert) {
+      return {
+        message: existingBeforeInsert.message,
+        cursor: existingBeforeInsert.cursor,
+        created: false,
+      };
+    }
+
+    if (kind === 'text') {
       const rateRes = await client.query<{ recent_count: number; max_per_10s: number }>(
         `SELECT
            (
@@ -859,42 +991,83 @@ export async function insertRoomMessage(
       }
     }
 
-    await client.query(
-      `UPDATE rooms SET last_activity_at = now(), updated_at = now() WHERE id = $1`,
-      [input.roomId],
-    );
-
     const res = await client.query<{
       id: string;
       created_at: Date;
+      cursor_ts: string;
       username: string | null;
       display_name: string;
       avatar_id: string | null;
     }>(
       `WITH inserted AS (
-         INSERT INTO room_messages (room_id, sender_user_id, kind, body)
-         VALUES ($1, $2, $3, $4)
+         INSERT INTO room_messages (room_id, sender_user_id, kind, body, idempotency_key)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (room_id, sender_user_id, idempotency_key)
+         WHERE idempotency_key IS NOT NULL
+         DO NOTHING
          RETURNING id, created_at, sender_user_id
        )
-       SELECT i.id, i.created_at, u.username, up.display_name, up.avatar_id
+       SELECT
+         i.id,
+         i.created_at,
+         to_char(i.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts,
+         u.username,
+         up.display_name,
+         up.avatar_id
        FROM inserted i
        JOIN users u ON u.id = i.sender_user_id
        JOIN user_profiles up ON up.user_id = u.id`,
-      [input.roomId, input.senderUserId, input.kind ?? 'text', input.body],
+      [input.roomId, input.senderUserId, kind, input.body, idempotencyKey],
     );
-    const row = res.rows[0]!;
+
+    const row = res.rows[0];
+    if (!row) {
+      const raceExisting = await selectExisting();
+      if (raceExisting) {
+        return {
+          message: raceExisting.message,
+          cursor: raceExisting.cursor,
+          created: false,
+        };
+      }
+      throw new AppError(500, 'CHAT_INSERT_FAILED', 'Could not save room chat message.');
+    }
+
+    await client.query(
+      `UPDATE rooms SET last_activity_at = now(), updated_at = now() WHERE id = $1`,
+      [input.roomId],
+    );
+
     return {
-      id: row.id,
-      roomId: input.roomId,
-      kind: input.kind ?? 'text',
-      sender: {
-        id: input.senderUserId,
-        username: row.username ?? '',
-        displayName: row.display_name,
-        avatarId: resolveAvatarId(row.avatar_id),
+      created: true,
+      cursor: encodeCursor({ ts: row.cursor_ts, id: row.id }),
+      message: {
+        id: row.id,
+        roomId: input.roomId,
+        kind,
+        sender: {
+          id: input.senderUserId,
+          username: row.username ?? '',
+          displayName: row.display_name,
+          avatarId: resolveAvatarId(row.avatar_id),
+        },
+        body: input.body,
+        createdAt: row.created_at.toISOString(),
       },
-      body: input.body,
-      createdAt: row.created_at.toISOString(),
     };
   });
+}
+
+export async function insertRoomMessage(
+  pool: Pool,
+  input: {
+    roomId: string;
+    senderUserId: string;
+    body: string;
+    kind?: 'text' | 'gift' | 'system';
+    idempotencyKey?: string | null;
+  },
+): Promise<RoomChatMessage> {
+  const res = await insertRoomMessageResult(pool, input);
+  return res.message;
 }

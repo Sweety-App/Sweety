@@ -104,7 +104,7 @@ export default function OwnProfileScreen() {
             <View style={styles.identity}>
               <Text style={styles.displayName}>{profile.displayName}</Text>
               <Text style={styles.username}>@{profile.username}</Text>
-              <Text style={styles.phoneMasked}>{profile.phoneMasked}</Text>
+              <Text style={styles.emailText}>{profile.email ?? ''}</Text>
             </View>
             <AppButton
               label="Edit Profile"
@@ -188,10 +188,9 @@ const styles = StyleSheet.create({
     fontSize: typography.body.fontSize,
     color: colors.text.secondary,
   },
-  phoneMasked: {
+  emailText: {
     fontSize: typography.caption.fontSize,
     color: colors.text.muted,
-    fontVariant: ['tabular-nums'],
   },
   bioSection: {
     backgroundColor: colors.bg.surface,

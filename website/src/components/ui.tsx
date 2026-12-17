@@ -86,7 +86,7 @@ export function AdminShell({
             <span className="brand-mark">
               <Shield size={16} strokeWidth={1.75} />
             </span>
-            <span>Cadence Admin</span>
+            <span>Sweety Admin</span>
           </div>
 
           <nav className="sidebar-nav" aria-label="Admin navigation">

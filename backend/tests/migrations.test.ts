@@ -78,6 +78,9 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0007_room_status_timestamps_flex.sql',
       '0008_voice_room_full_lifecycle.sql',
       '0009_livekit_opaque_identities.sql',
+      '0010_messaging_idempotency_and_limits.sql',
+      '0011_firebase_auth_migration.sql',
+      '0012_friendship_hardening.sql',
     ]);
     expect(firstRun.alreadyApplied).toEqual([]);
 
@@ -93,6 +96,9 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0007_room_status_timestamps_flex.sql',
       '0008_voice_room_full_lifecycle.sql',
       '0009_livekit_opaque_identities.sql',
+      '0010_messaging_idempotency_and_limits.sql',
+      '0011_firebase_auth_migration.sql',
+      '0012_friendship_hardening.sql',
     ]);
 
     const tablesRes = await testPool.query<{ table_name: string }>(
@@ -103,10 +109,10 @@ describe('PostgreSQL migrations and schema integrity', () => {
     );
 
     const tableNames = tablesRes.rows.map((r) => r.table_name);
+    expect(tableNames).not.toContain('auth_otp_challenges');
     expect(tableNames).toEqual(
       expect.arrayContaining([
         'users',
-        'auth_otp_challenges',
         'user_profiles',
         'auth_sessions',
         'device_push_tokens',
@@ -222,25 +228,39 @@ describe('PostgreSQL migrations and schema integrity', () => {
 
   it('enforces constraints, uniqueness, and transaction-safe wallet and room invariants', async () => {
     const userARes = await testPool.query<{ id: string }>(
-      `INSERT INTO users (phone_e164, username, profile_completed)
-       VALUES ($1, $2, TRUE) RETURNING id`,
-      ['+919000000001', 'Aarav_Host'],
+      `INSERT INTO users (firebase_uid, email, email_verified, auth_provider, username, profile_completed)
+       VALUES ($1, $2, TRUE, 'password', $3, TRUE) RETURNING id`,
+      ['fb_mig_user_a', 'aarav_mig@cadence.app', 'Aarav_Host'],
     );
     const userA = userARes.rows[0]!.id;
 
     const userBRes = await testPool.query<{ id: string }>(
-      `INSERT INTO users (phone_e164, username, profile_completed)
-       VALUES ($1, $2, TRUE) RETURNING id`,
-      ['+919000000002', 'Maya_Listener'],
+      `INSERT INTO users (firebase_uid, email, email_verified, auth_provider, username, profile_completed)
+       VALUES ($1, $2, TRUE, 'google', $3, TRUE) RETURNING id`,
+      ['fb_mig_user_b', 'maya_mig@cadence.app', 'Maya_Listener'],
     );
     const userB = userBRes.rows[0]!.id;
 
-    // Case-insensitive username uniqueness
+    // Unique Firebase UID and case-insensitive unique email & username
     await expect(
-      testPool.query(`INSERT INTO users (phone_e164, username) VALUES ($1, $2)`, [
-        '+919000000003',
-        'aarav_host',
-      ]),
+      testPool.query(
+        `INSERT INTO users (firebase_uid, email, auth_provider) VALUES ($1, $2, 'password')`,
+        ['fb_mig_user_a', 'other@cadence.app'],
+      ),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    await expect(
+      testPool.query(
+        `INSERT INTO users (firebase_uid, email, auth_provider) VALUES ($1, $2, 'google')`,
+        ['fb_mig_user_c', 'AARAV_MIG@CADENCE.APP'],
+      ),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    await expect(
+      testPool.query(
+        `INSERT INTO users (firebase_uid, email, auth_provider, username) VALUES ($1, $2, 'password', $3)`,
+        ['fb_mig_user_c', 'c_mig@cadence.app', 'aarav_host'],
+      ),
     ).rejects.toMatchObject({ code: '23505' });
 
     // Profiles and wallets (verify avatar_id default, CHECK constraint, and removed avatar_object_key)
@@ -501,6 +521,36 @@ describe('PostgreSQL migrations and schema integrity', () => {
           avatar_id: item.expected,
         })),
       );
+
+      // Continue upgrading existing legacy users through 0011_firebase_auth_migration.sql
+      for (const file of [
+        '0005_room_discovery_metadata.sql',
+        '0006_room_lifecycle.sql',
+        '0007_room_status_timestamps_flex.sql',
+        '0008_voice_room_full_lifecycle.sql',
+        '0009_livekit_opaque_identities.sql',
+        '0010_messaging_idempotency_and_limits.sql',
+        '0011_firebase_auth_migration.sql',
+      ]) {
+        await fs.copyFile(path.join(realMigrationsDir, file), path.join(upgradeDir, file));
+      }
+      const firebaseUpgradeRun = await runMigrations(upgradePool, upgradeDir);
+      expect(firebaseUpgradeRun.applied).toContain('0011_firebase_auth_migration.sql');
+
+      const legacyUsersAfterUpgrade = await upgradePool.query<{
+        username: string;
+        auth_provider: string;
+        firebase_uid: string | null;
+      }>(
+        `SELECT username, auth_provider, firebase_uid
+         FROM users
+         ORDER BY phone_e164 ASC`,
+      );
+      expect(legacyUsersAfterUpgrade.rows).toHaveLength(legacyCases.length);
+      for (const row of legacyUsersAfterUpgrade.rows) {
+        expect(row.auth_provider).toBe('legacy_phone');
+        expect(row.firebase_uid).toBeNull();
+      }
     } finally {
       await upgradePool.end();
       await adminPool.query(`DROP DATABASE IF EXISTS ${upgradeDbName}`).catch(() => { });

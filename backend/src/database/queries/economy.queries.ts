@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
 import {
   type GiftCatalogItem,
+  type RoomChatMessage,
   type RoomGiftFeedItem,
   type WalletSummary,
   type WalletTransaction,
@@ -222,163 +223,185 @@ export async function sendRoomGift(
     quantity: number;
     idempotencyKey: string;
   },
-): Promise<{ giftTransactionId: string; newBalance: number; giftName: string; totalCost: number }> {
+): Promise<{
+  giftTransactionId: string;
+  newBalance: number;
+  giftName: string;
+  totalCost: number;
+  chatMessage?: RoomChatMessage;
+}> {
   if (input.senderUserId === input.recipientUserId) {
     throw new AppError(400, 'SELF_GIFT', 'You cannot send a gift to yourself.');
   }
 
   try {
     return await withTransaction(pool, async (client) => {
-      // Lock sender wallet row first so concurrent retries with the same idempotencyKey serialize safely
-      const walletRes = await client.query<{ coin_balance: number }>(
-        `SELECT coin_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
-        [input.senderUserId],
-      );
-      const currentBalance = walletRes.rows[0]?.coin_balance;
-      if (currentBalance === undefined) {
-        throw new AppError(404, 'WALLET_NOT_FOUND', 'Wallet account not found.');
-      }
+        // Lock sender wallet row first so concurrent retries with the same idempotencyKey serialize safely
+        const walletRes = await client.query<{ coin_balance: number }>(
+          `SELECT coin_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
+          [input.senderUserId],
+        );
+        const currentBalance = walletRes.rows[0]?.coin_balance;
+        if (currentBalance === undefined) {
+          throw new AppError(404, 'WALLET_NOT_FOUND', 'Wallet account not found.');
+        }
 
-      // Idempotency replay check while holding wallet row lock
-      const existingGiftRes = await client.query<{
-        id: string;
-        total_coin_cost: number;
-        gift_name: string;
-      }>(
-        `SELECT gt.id, gt.total_coin_cost, g.name AS gift_name
-         FROM gift_transactions gt
-         JOIN gifts g ON g.id = gt.gift_id
-         WHERE gt.sender_user_id = $1 AND gt.idempotency_key = $2`,
-        [input.senderUserId, input.idempotencyKey],
-      );
+        // Idempotency replay check while holding wallet row lock
+        const existingGiftRes = await client.query<{
+          id: string;
+          total_coin_cost: number;
+          gift_name: string;
+        }>(
+          `SELECT gt.id, gt.total_coin_cost, g.name AS gift_name
+           FROM gift_transactions gt
+           JOIN gifts g ON g.id = gt.gift_id
+           WHERE gt.sender_user_id = $1 AND gt.idempotency_key = $2`,
+          [input.senderUserId, input.idempotencyKey],
+        );
 
-      if (existingGiftRes.rows[0]) {
+        if (existingGiftRes.rows[0]) {
+          return {
+            giftTransactionId: existingGiftRes.rows[0].id,
+            newBalance: currentBalance,
+            giftName: existingGiftRes.rows[0].gift_name,
+            totalCost: existingGiftRes.rows[0].total_coin_cost,
+          };
+        }
+
+        const checkRes = await client.query<{
+          room_live: boolean;
+          sender_in_room: boolean;
+          recipient_in_room: boolean;
+          is_blocked: boolean;
+          sender_username: string | null;
+          sender_display_name: string;
+          sender_avatar_id: string | null;
+          recipient_display_name: string;
+        }>(
+          `SELECT
+             EXISTS (SELECT 1 FROM rooms WHERE id = $1 AND status = 'live') AS room_live,
+             EXISTS (SELECT 1 FROM room_participants WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL) AS sender_in_room,
+             EXISTS (SELECT 1 FROM room_participants WHERE room_id = $1 AND user_id = $3 AND left_at IS NULL) AS recipient_in_room,
+             EXISTS (
+               SELECT 1 FROM user_blocks
+               WHERE (blocker_user_id = $2 AND blocked_user_id = $3)
+                  OR (blocker_user_id = $3 AND blocked_user_id = $2)
+             ) AS is_blocked,
+             (SELECT username FROM users WHERE id = $2) AS sender_username,
+             (SELECT display_name FROM user_profiles WHERE user_id = $2) AS sender_display_name,
+             (SELECT avatar_id FROM user_profiles WHERE user_id = $2) AS sender_avatar_id,
+             (SELECT display_name FROM user_profiles WHERE user_id = $3) AS recipient_display_name`,
+          [input.roomId, input.senderUserId, input.recipientUserId],
+        );
+
+        const flags = checkRes.rows[0];
+        if (!flags?.room_live) throw new AppError(404, 'ROOM_NOT_LIVE', 'Live room not found.');
+        if (!flags.sender_in_room) {
+          throw new AppError(403, 'NOT_IN_ROOM', 'Join the room before sending a gift.');
+        }
+        if (!flags.recipient_in_room) {
+          throw new AppError(409, 'RECIPIENT_LEFT', 'Recipient is no longer in this room.');
+        }
+        if (flags.is_blocked) {
+          throw new AppError(403, 'USER_BLOCKED', 'Gifting is blocked between these users.');
+        }
+
+        const giftRes = await client.query<{ id: string; name: string; coin_cost: number }>(
+          `SELECT id, name, coin_cost FROM gifts WHERE id = $1 AND active = TRUE`,
+          [input.giftId],
+        );
+        const gift = giftRes.rows[0];
+        if (!gift) throw new AppError(404, 'GIFT_NOT_FOUND', 'Virtual gift is unavailable.');
+
+        const totalCost = gift.coin_cost * input.quantity;
+        if (currentBalance < totalCost) {
+          throw new AppError(409, 'INSUFFICIENT_COINS', 'Insufficient demo coin balance.');
+        }
+
+        const nextBalance = currentBalance - totalCost;
+
+        await client.query(
+          `UPDATE wallet_accounts SET coin_balance = $1, updated_at = now() WHERE user_id = $2`,
+          [nextBalance, input.senderUserId],
+        );
+
+        const walletTxRes = await client.query<{ id: string }>(
+          `INSERT INTO wallet_transactions
+             (user_id, entry_type, delta, balance_after, description, reference_id, idempotency_key)
+           VALUES ($1, 'gift_sent', $2, $3, $4, $5, $6)
+           RETURNING id`,
+          [
+            input.senderUserId,
+            -totalCost,
+            nextBalance,
+            `Sent ${input.quantity}x ${gift.name} to ${flags.recipient_display_name}`,
+            input.roomId,
+            input.idempotencyKey,
+          ],
+        );
+
+        const giftTxRes = await client.query<{ id: string }>(
+          `INSERT INTO gift_transactions
+             (room_id, sender_user_id, recipient_user_id, gift_id, quantity, unit_coin_cost, total_coin_cost, wallet_transaction_id, idempotency_key)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           RETURNING id`,
+          [
+            input.roomId,
+            input.senderUserId,
+            input.recipientUserId,
+            gift.id,
+            input.quantity,
+            gift.coin_cost,
+            totalCost,
+            walletTxRes.rows[0]!.id,
+            input.idempotencyKey,
+          ],
+        );
+
+        await client.query(
+          `UPDATE rooms SET last_activity_at = now(), updated_at = now() WHERE id = $1`,
+          [input.roomId],
+        );
+
+        const chatBody = `sent ${input.quantity}x ${gift.name} to ${flags.recipient_display_name}`;
+        const msgRes = await client.query<{ id: string; created_at: Date }>(
+          `INSERT INTO room_messages (room_id, sender_user_id, kind, body)
+           VALUES ($1, $2, 'gift', $3)
+           RETURNING id, created_at`,
+          [input.roomId, input.senderUserId, chatBody],
+        );
+
+        await client.query(
+          `INSERT INTO notifications (user_id, type, title, body, target_route)
+           VALUES ($1, 'gift_received', 'Virtual gift received', $2, $3)`,
+          [
+            input.recipientUserId,
+            `${flags.sender_display_name} sent you ${input.quantity}x ${gift.name}.`,
+            `/room/${input.roomId}`,
+          ],
+        );
+
+        const chatRow = msgRes.rows[0]!;
         return {
-          giftTransactionId: existingGiftRes.rows[0].id,
-          newBalance: currentBalance,
-          giftName: existingGiftRes.rows[0].gift_name,
-          totalCost: existingGiftRes.rows[0].total_coin_cost,
-        };
-      }
-
-      const checkRes = await client.query<{
-        room_live: boolean;
-        sender_in_room: boolean;
-        recipient_in_room: boolean;
-        is_blocked: boolean;
-        sender_display_name: string;
-        recipient_display_name: string;
-      }>(
-        `SELECT
-           EXISTS (SELECT 1 FROM rooms WHERE id = $1 AND status = 'live') AS room_live,
-           EXISTS (SELECT 1 FROM room_participants WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL) AS sender_in_room,
-           EXISTS (SELECT 1 FROM room_participants WHERE room_id = $1 AND user_id = $3 AND left_at IS NULL) AS recipient_in_room,
-           EXISTS (
-             SELECT 1 FROM user_blocks
-             WHERE (blocker_user_id = $2 AND blocked_user_id = $3)
-                OR (blocker_user_id = $3 AND blocked_user_id = $2)
-           ) AS is_blocked,
-           (SELECT display_name FROM user_profiles WHERE user_id = $2) AS sender_display_name,
-           (SELECT display_name FROM user_profiles WHERE user_id = $3) AS recipient_display_name`,
-        [input.roomId, input.senderUserId, input.recipientUserId],
-      );
-
-      const flags = checkRes.rows[0];
-      if (!flags?.room_live) throw new AppError(404, 'ROOM_NOT_LIVE', 'Live room not found.');
-      if (!flags.sender_in_room) {
-        throw new AppError(403, 'NOT_IN_ROOM', 'Join the room before sending a gift.');
-      }
-      if (!flags.recipient_in_room) {
-        throw new AppError(409, 'RECIPIENT_LEFT', 'Recipient is no longer in this room.');
-      }
-      if (flags.is_blocked) {
-        throw new AppError(403, 'USER_BLOCKED', 'Gifting is blocked between these users.');
-      }
-
-      const giftRes = await client.query<{ id: string; name: string; coin_cost: number }>(
-        `SELECT id, name, coin_cost FROM gifts WHERE id = $1 AND active = TRUE`,
-        [input.giftId],
-      );
-      const gift = giftRes.rows[0];
-      if (!gift) throw new AppError(404, 'GIFT_NOT_FOUND', 'Virtual gift is unavailable.');
-
-      const totalCost = gift.coin_cost * input.quantity;
-      if (currentBalance < totalCost) {
-        throw new AppError(409, 'INSUFFICIENT_COINS', 'Insufficient demo coin balance.');
-      }
-
-      const nextBalance = currentBalance - totalCost;
-
-      await client.query(
-        `UPDATE wallet_accounts SET coin_balance = $1, updated_at = now() WHERE user_id = $2`,
-        [nextBalance, input.senderUserId],
-      );
-
-      const walletTxRes = await client.query<{ id: string }>(
-        `INSERT INTO wallet_transactions
-           (user_id, entry_type, delta, balance_after, description, reference_id, idempotency_key)
-         VALUES ($1, 'gift_sent', $2, $3, $4, $5, $6)
-         RETURNING id`,
-        [
-          input.senderUserId,
-          -totalCost,
-          nextBalance,
-          `Sent ${input.quantity}x ${gift.name} to ${flags.recipient_display_name}`,
-          input.roomId,
-          input.idempotencyKey,
-        ],
-      );
-
-      const giftTxRes = await client.query<{ id: string }>(
-        `INSERT INTO gift_transactions
-           (room_id, sender_user_id, recipient_user_id, gift_id, quantity, unit_coin_cost, total_coin_cost, wallet_transaction_id, idempotency_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING id`,
-        [
-          input.roomId,
-          input.senderUserId,
-          input.recipientUserId,
-          gift.id,
-          input.quantity,
-          gift.coin_cost,
+          giftTransactionId: giftTxRes.rows[0]!.id,
+          newBalance: nextBalance,
+          giftName: gift.name,
           totalCost,
-          walletTxRes.rows[0]!.id,
-          input.idempotencyKey,
-        ],
-      );
-
-      await client.query(
-        `UPDATE rooms SET last_activity_at = now(), updated_at = now() WHERE id = $1`,
-        [input.roomId],
-      );
-
-      await client.query(
-        `INSERT INTO room_messages (room_id, sender_user_id, kind, body)
-         VALUES ($1, $2, 'gift', $3)`,
-        [
-          input.roomId,
-          input.senderUserId,
-          `sent ${input.quantity}x ${gift.name} to ${flags.recipient_display_name}`,
-        ],
-      );
-
-      await client.query(
-        `INSERT INTO notifications (user_id, type, title, body, target_route)
-         VALUES ($1, 'gift_received', 'Virtual gift received', $2, $3)`,
-        [
-          input.recipientUserId,
-          `${flags.sender_display_name} sent you ${input.quantity}x ${gift.name}.`,
-          `/room/${input.roomId}`,
-        ],
-      );
-
-      return {
-        giftTransactionId: giftTxRes.rows[0]!.id,
-        newBalance: nextBalance,
-        giftName: gift.name,
-        totalCost,
-      };
-    });
+          chatMessage: {
+            id: chatRow.id,
+            roomId: input.roomId,
+            kind: 'gift',
+            sender: {
+              id: input.senderUserId,
+              username: flags.sender_username ?? '',
+              displayName: flags.sender_display_name,
+              avatarId: resolveAvatarId(flags.sender_avatar_id),
+            },
+            body: chatBody,
+            createdAt: chatRow.created_at.toISOString(),
+          },
+        };
+      });
   } catch (error) {
     mapPgError(error);
   }

@@ -2,7 +2,19 @@ import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ban, Flag, MessageSquare, Radio, UserMinus, UserPlus, Users } from 'lucide-react-native';
+import {
+  Ban,
+  Check,
+  Clock,
+  Flag,
+  MessageSquare,
+  Radio,
+  UserCheck,
+  UserMinus,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react-native';
 import { colors, fontWeights, iconTokens, radii, spacing, typography } from '@/constants/theme';
 import { api, getErrorMessage } from '@/services/api';
 import { useSession } from '@/context/session';
@@ -26,6 +38,7 @@ export default function UserProfileScreen() {
 
   const [confirmKind, setConfirmKind] = useState<'block' | 'unblock' | 'unfriend' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
   const profileQuery = useQuery({
     queryKey: ['users', id],
@@ -37,21 +50,78 @@ export default function UserProfileScreen() {
     void queryClient.invalidateQueries({ queryKey: ['users', id] });
     void queryClient.invalidateQueries({ queryKey: ['friends'] });
     void queryClient.invalidateQueries({ queryKey: ['friends', 'requests'] });
+    void queryClient.invalidateQueries({ queryKey: ['search', 'users'] });
     void queryClient.invalidateQueries({ queryKey: ['blocks'] });
+    void queryClient.invalidateQueries({ queryKey: ['notifications'] });
   };
 
   const addFriendMutation = useMutation({
     mutationFn: () => api.sendFriendRequest(id),
-    onSuccess: invalidate,
-    onError: (e) => setActionError(getErrorMessage(e)),
+    onSuccess: (res) => {
+      setActionError(null);
+      setActionSuccess(
+        res.crossedRequestAccepted
+          ? 'Friend request accepted — you are now friends!'
+          : 'Friend request sent.',
+      );
+      invalidate();
+    },
+    onError: (e) => {
+      setActionSuccess(null);
+      setActionError(getErrorMessage(e));
+    },
+  });
+
+  const acceptMutation = useMutation({
+    mutationFn: (requestId: string) => api.acceptFriendRequest(requestId),
+    onSuccess: () => {
+      setActionError(null);
+      setActionSuccess('Friend request accepted.');
+      invalidate();
+    },
+    onError: (e) => {
+      setActionSuccess(null);
+      setActionError(getErrorMessage(e));
+    },
+  });
+
+  const rejectMutation = useMutation({
+    mutationFn: (requestId: string) => api.rejectFriendRequest(requestId),
+    onSuccess: () => {
+      setActionError(null);
+      setActionSuccess('Friend request rejected.');
+      invalidate();
+    },
+    onError: (e) => {
+      setActionSuccess(null);
+      setActionError(getErrorMessage(e));
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: (requestId: string) => api.cancelFriendRequest(requestId),
+    onSuccess: () => {
+      setActionError(null);
+      setActionSuccess('Friend request cancelled.');
+      invalidate();
+    },
+    onError: (e) => {
+      setActionSuccess(null);
+      setActionError(getErrorMessage(e));
+    },
   });
 
   const dmMutation = useMutation({
     mutationFn: () => api.openDmThread(id),
     onSuccess: ({ thread }) => {
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ['dm', 'threads'] });
       router.push({ pathname: '/dm/[threadId]', params: { threadId: thread.id } });
     },
-    onError: (e) => setActionError(getErrorMessage(e)),
+    onError: (e) => {
+      setActionSuccess(null);
+      setActionError(getErrorMessage(e));
+    },
   });
 
   const inviteMutation = useMutation({
@@ -66,16 +136,32 @@ export default function UserProfileScreen() {
       else if (confirmKind === 'unfriend') await api.removeFriend(id);
     },
     onSuccess: () => {
+      const doneKind = confirmKind;
       setConfirmKind(null);
+      setActionError(null);
+      setActionSuccess(
+        doneKind === 'block'
+          ? 'User blocked.'
+          : doneKind === 'unblock'
+            ? 'User unblocked.'
+            : 'Removed from friends.',
+      );
       invalidate();
     },
     onError: (e) => {
       setConfirmKind(null);
+      setActionSuccess(null);
       setActionError(getErrorMessage(e));
     },
   });
 
   const profile = profileQuery.data;
+  const anyFriendshipMutationPending =
+    addFriendMutation.isPending ||
+    acceptMutation.isPending ||
+    rejectMutation.isPending ||
+    cancelMutation.isPending ||
+    confirmMutation.isPending;
 
   return (
     <ScreenShell>
@@ -127,6 +213,7 @@ export default function UserProfileScreen() {
       ) : (
         <ScrollView contentContainerStyle={styles.scroll}>
           {actionError ? <StatusBanner tone="danger" message={actionError} /> : null}
+          {actionSuccess ? <StatusBanner tone="live" message={actionSuccess} /> : null}
           {inviteMutation.isSuccess ? (
             <StatusBanner tone="live" message="Room invitation sent." />
           ) : null}
@@ -153,6 +240,23 @@ export default function UserProfileScreen() {
               {profile.friendCount} {profile.friendCount === 1 ? 'Friend' : 'Friends'}
               {profile.isOnline ? ' · Online now' : ''}
             </Text>
+
+            {profile.relationship === 'friends' ? (
+              <View style={styles.statusChipLive}>
+                <UserCheck size={13} color={colors.status.live} />
+                <Text style={styles.statusChipLiveText}>Friends</Text>
+              </View>
+            ) : profile.relationship === 'outgoing_pending' ? (
+              <View style={styles.statusChipPending}>
+                <Clock size={13} color={colors.accent.primaryText} />
+                <Text style={styles.statusChipPendingText}>Request Sent</Text>
+              </View>
+            ) : profile.relationship === 'incoming_pending' ? (
+              <View style={styles.statusChipPending}>
+                <UserPlus size={13} color={colors.accent.primaryText} />
+                <Text style={styles.statusChipPendingText}>Sent you a friend request</Text>
+              </View>
+            ) : null}
           </View>
 
           {profile.relationship === 'self' ? (
@@ -173,12 +277,50 @@ export default function UserProfileScreen() {
             ) : null
           ) : (
             <View style={styles.actionStack}>
+              {profile.relationship === 'incoming_pending' && profile.friendRequestId ? (
+                <View style={styles.primaryPair}>
+                  <AppButton
+                    label="Accept"
+                    variant="primary"
+                    size="md"
+                    disabled={anyFriendshipMutationPending}
+                    loading={acceptMutation.isPending}
+                    icon={
+                      <Check
+                        size={18}
+                        strokeWidth={iconTokens.strokeWidth}
+                        color={colors.text.inverse}
+                      />
+                    }
+                    onPress={() => acceptMutation.mutate(profile.friendRequestId!)}
+                    style={styles.flexBtn}
+                  />
+                  <AppButton
+                    label="Reject"
+                    variant="secondary"
+                    size="md"
+                    disabled={anyFriendshipMutationPending}
+                    loading={rejectMutation.isPending}
+                    icon={
+                      <X
+                        size={18}
+                        strokeWidth={iconTokens.strokeWidth}
+                        color={colors.text.primary}
+                      />
+                    }
+                    onPress={() => rejectMutation.mutate(profile.friendRequestId!)}
+                    style={styles.flexBtn}
+                  />
+                </View>
+              ) : null}
+
               <View style={styles.primaryPair}>
                 {profile.relationship === 'none' ? (
                   <AppButton
                     label="Add Friend"
                     variant="primary"
                     size="md"
+                    disabled={anyFriendshipMutationPending}
                     loading={addFriendMutation.isPending}
                     icon={
                       <UserPlus
@@ -191,15 +333,34 @@ export default function UserProfileScreen() {
                     style={styles.flexBtn}
                   />
                 ) : profile.relationship === 'outgoing_pending' ? (
-                  <AppButton
-                    label="Request Sent"
-                    variant="subtle"
-                    size="md"
-                    disabled
-                    onPress={() => {}}
-                    style={styles.flexBtn}
-                  />
-                ) : profile.relationship === 'incoming_pending' ? (
+                  profile.friendRequestId ? (
+                    <AppButton
+                      label="Cancel Request"
+                      variant="subtle"
+                      size="md"
+                      disabled={anyFriendshipMutationPending}
+                      loading={cancelMutation.isPending}
+                      icon={
+                        <X
+                          size={16}
+                          strokeWidth={iconTokens.strokeWidth}
+                          color={colors.text.secondary}
+                        />
+                      }
+                      onPress={() => cancelMutation.mutate(profile.friendRequestId!)}
+                      style={styles.flexBtn}
+                    />
+                  ) : (
+                    <AppButton
+                      label="Request Sent"
+                      variant="subtle"
+                      size="md"
+                      disabled
+                      onPress={() => {}}
+                      style={styles.flexBtn}
+                    />
+                  )
+                ) : profile.relationship === 'incoming_pending' && !profile.friendRequestId ? (
                   <AppButton
                     label="Respond to Request"
                     variant="primary"
@@ -207,11 +368,12 @@ export default function UserProfileScreen() {
                     onPress={() => router.push('/friends/requests')}
                     style={styles.flexBtn}
                   />
-                ) : (
+                ) : profile.relationship === 'friends' ? (
                   <AppButton
                     label="Remove Friend"
                     variant="secondary"
                     size="md"
+                    disabled={anyFriendshipMutationPending}
                     icon={
                       <UserMinus
                         size={18}
@@ -222,19 +384,23 @@ export default function UserProfileScreen() {
                     onPress={() => setConfirmKind('unfriend')}
                     style={styles.flexBtn}
                   />
-                )}
+                ) : null}
 
                 <AppButton
                   label="Message"
-                  variant="secondary"
+                  variant={profile.relationship === 'friends' ? 'primary' : 'secondary'}
                   size="md"
-                  disabled={!profile.canMessage}
+                  disabled={!profile.canMessage || dmMutation.isPending}
                   loading={dmMutation.isPending}
                   icon={
                     <MessageSquare
                       size={18}
                       strokeWidth={iconTokens.strokeWidth}
-                      color={colors.text.primary}
+                      color={
+                        profile.relationship === 'friends'
+                          ? colors.text.inverse
+                          : colors.text.primary
+                      }
                     />
                   }
                   onPress={() => dmMutation.mutate()}
@@ -360,6 +526,38 @@ const styles = StyleSheet.create({
     color: colors.text.muted,
     marginTop: spacing.xs,
     fontVariant: ['tabular-nums'],
+  },
+  statusChipLive: {
+    marginTop: spacing.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(36, 214, 181, 0.14)',
+    borderRadius: radii.full,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  statusChipLiveText: {
+    fontSize: typography.caption.fontSize,
+    fontWeight: fontWeights.semibold,
+    color: colors.status.live,
+  },
+  statusChipPending: {
+    marginTop: spacing.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.bg.elevated,
+    borderWidth: 1,
+    borderColor: colors.accent.border,
+    borderRadius: radii.full,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  statusChipPendingText: {
+    fontSize: typography.caption.fontSize,
+    fontWeight: fontWeights.semibold,
+    color: colors.accent.primaryText,
   },
   actionStack: {
     gap: spacing.compact,

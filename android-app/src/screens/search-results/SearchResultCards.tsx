@@ -1,6 +1,6 @@
 import React from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { ChevronRight, Globe, Headphones, Mic } from 'lucide-react-native';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ChevronRight, Clock, Globe, Headphones, Mic, UserCheck, UserPlus } from 'lucide-react-native';
 import { AudioWaveform } from '@/components/foundation/AudioWaveform';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { getPresetAvatar } from '@/constants/avatars';
@@ -126,9 +126,13 @@ export const SearchRoomCard = React.memo(function SearchRoomCard({
 export const SearchPersonCard = React.memo(function SearchPersonCard({
   person,
   onPress,
+  onQuickAdd,
+  quickAdding = false,
 }: {
   person: UserSummary;
   onPress: () => void;
+  onQuickAdd?: (person: UserSummary) => void;
+  quickAdding?: boolean;
 }) {
   const avatar = getPresetAvatar(person.avatarId);
 
@@ -153,10 +157,52 @@ export const SearchPersonCard = React.memo(function SearchPersonCard({
           </Text>
         ) : null}
       </View>
-      <View style={styles.viewPill}>
-        <Text style={styles.viewPillText}>Profile</Text>
-        <ChevronRight size={14} strokeWidth={2.2} color={colors.text.primary} />
-      </View>
+
+      {person.relationship === 'friends' ? (
+        <View style={[styles.relPill, styles.relPillFriends]}>
+          <UserCheck size={12} strokeWidth={2.2} color={colors.status.live} />
+          <Text style={[styles.relPillText, styles.relPillFriendsText]}>Friends</Text>
+        </View>
+      ) : person.relationship === 'outgoing_pending' ? (
+        <View style={[styles.relPill, styles.relPillPending]}>
+          <Clock size={12} strokeWidth={2.2} color={colors.accent.primaryText} />
+          <Text style={[styles.relPillText, styles.relPillPendingText]}>Sent</Text>
+        </View>
+      ) : person.relationship === 'incoming_pending' ? (
+        <View style={[styles.relPill, styles.relPillIncoming]}>
+          <UserPlus size={12} strokeWidth={2.2} color={colors.accent.highlight} />
+          <Text style={[styles.relPillText, styles.relPillIncomingText]}>Respond</Text>
+        </View>
+      ) : person.relationship === 'none' && onQuickAdd ? (
+        <Pressable
+          onPress={(e) => {
+            e.stopPropagation();
+            if (!quickAdding) onQuickAdd(person);
+          }}
+          disabled={quickAdding}
+          accessibilityRole="button"
+          accessibilityLabel={`Add friend ${person.displayName}`}
+          style={({ pressed }) => [
+            styles.addFriendBtn,
+            pressed && styles.pressed,
+            quickAdding && styles.btnDisabled,
+          ]}
+        >
+          {quickAdding ? (
+            <ActivityIndicator size="small" color={colors.text.primary} />
+          ) : (
+            <>
+              <UserPlus size={13} strokeWidth={2.2} color={colors.text.primary} />
+              <Text style={styles.addFriendBtnText}>Add</Text>
+            </>
+          )}
+        </Pressable>
+      ) : (
+        <View style={styles.viewPill}>
+          <Text style={styles.viewPillText}>Profile</Text>
+          <ChevronRight size={14} strokeWidth={2.2} color={colors.text.primary} />
+        </View>
+      )}
     </Pressable>
   );
 });
@@ -332,5 +378,58 @@ const styles = StyleSheet.create({
     ...typography.caption,
     fontWeight: fontWeights.bold,
     color: colors.text.primary,
+  },
+  relPill: {
+    minHeight: 30,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: radii.full,
+    paddingHorizontal: 10,
+  },
+  relPillText: {
+    ...typography.caption,
+    fontWeight: fontWeights.bold,
+  },
+  relPillFriends: {
+    backgroundColor: 'rgba(36, 214, 181, 0.14)',
+    borderColor: colors.status.liveBorder,
+  },
+  relPillFriendsText: {
+    color: colors.status.live,
+  },
+  relPillPending: {
+    backgroundColor: colors.bg.elevated,
+    borderColor: colors.accent.border,
+  },
+  relPillPendingText: {
+    color: colors.accent.primaryText,
+  },
+  relPillIncoming: {
+    backgroundColor: 'rgba(255, 216, 77, 0.12)',
+    borderColor: 'rgba(255, 216, 77, 0.45)',
+  },
+  relPillIncomingText: {
+    color: colors.accent.highlight,
+  },
+  addFriendBtn: {
+    minHeight: 34,
+    minWidth: 64,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: colors.accent.primary,
+    borderRadius: radii.full,
+    paddingHorizontal: spacing.compact,
+  },
+  addFriendBtnText: {
+    ...typography.caption,
+    fontWeight: fontWeights.bold,
+    color: colors.text.primary,
+  },
+  btnDisabled: {
+    opacity: 0.6,
   },
 });

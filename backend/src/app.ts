@@ -9,10 +9,12 @@ import { AppError } from './utils/errors.js';
 import type { DbHealthResult } from './database/connection/pool.js';
 import { expireAbandonedRooms } from './database/queries/rooms.queries.js';
 import { type LiveKitAdapter, createLiveKitAdapter } from './providers/livekit.provider.js';
-import { type OtpDeliveryAdapter, createOtpAdapter } from './providers/otp.provider.js';
+import { type VerifiedFirebaseIdentity } from './modules/auth/auth.model.js';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
 import { registerEconomyRoutes } from './modules/economy/economy.routes.js';
 import { registerHealthRoutes } from './modules/health/health.routes.js';
+import { registerDmRoutes } from './modules/messaging/dm.routes.js';
+import { createMessagingRealtimeHub } from './modules/realtime/messaging.ws.js';
 import { registerRoomRoutes } from './modules/rooms/rooms.routes.js';
 import { registerSearchRoutes } from './modules/search/search.routes.js';
 import { registerSocialRoutes } from './modules/social/social.routes.js';
@@ -21,17 +23,16 @@ import { registerUserRoutes } from './modules/users/users.routes.js';
 function sanitizeUrlForLogs(rawUrl: string): string {
   return rawUrl
     .replace(/(\/(?:room-invitations|voice-room-invitations)\/)[^/?#]+/gi, '$1[REDACTED]')
-    .replace(/([?&]invitationToken=)[^&#]+/gi, '$1[REDACTED]');
+    .replace(/([?&](?:invitationToken|token|accessToken|access_token)=)[^&#]+/gi, '$1[REDACTED]');
 }
 
 export interface BuildAppOptions {
   env: AppEnv;
   pool?: Pool;
   checkReadiness: () => Promise<DbHealthResult | boolean>;
-  otpAdapter?: OtpDeliveryAdapter;
   livekitAdapter?: LiveKitAdapter;
   inviteResolveMaxPerMinute?: number;
-  verifyFirebaseToken?: (idToken: string) => Promise<{ phoneNumber: string; firebaseUid: string }>;
+  verifyFirebaseToken?: (idToken: string) => Promise<VerifiedFirebaseIdentity>;
   diagnosticLog?: (message: string, level?: 'info' | 'error') => void;
 }
 
@@ -39,7 +40,6 @@ export function buildApp({
   env,
   pool,
   checkReadiness,
-  otpAdapter,
   livekitAdapter,
   inviteResolveMaxPerMinute,
   verifyFirebaseToken,
@@ -206,10 +206,15 @@ export function buildApp({
 
     if (pool) {
       const resolvedLiveKitAdapter = livekitAdapter ?? createLiveKitAdapter(env);
+      const realtimeHub = createMessagingRealtimeHub({ pool, env });
+      realtimeHub.attachToServer(app.server);
+      app.addHook('onClose', async () => {
+        await realtimeHub.close();
+      });
+
       registerAuthRoutes(app, {
         pool,
         env,
-        otpAdapter: otpAdapter ?? createOtpAdapter(env),
         verifyFirebaseToken,
       });
       registerUserRoutes(app, { pool, env });
@@ -218,10 +223,12 @@ export function buildApp({
         env,
         livekitAdapter: resolvedLiveKitAdapter,
         inviteResolveMaxPerMinute,
+        realtimeHub,
       });
       registerSearchRoutes(app, { pool, env });
-      registerEconomyRoutes(app, { pool, env });
-      registerSocialRoutes(app, { pool, env });
+      registerEconomyRoutes(app, { pool, env, realtimeHub });
+      registerSocialRoutes(app, { pool, env, realtimeHub });
+      registerDmRoutes(app, { pool, env, realtimeHub });
 
       if (env.NODE_ENV !== 'test' && env.ROOM_SWEEP_INTERVAL_MS > 0) {
         const sweepTimer = setInterval(() => {

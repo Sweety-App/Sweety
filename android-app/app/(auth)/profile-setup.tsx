@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Text } from 'react-native';
-import { useRouter } from 'expo-router';
+import { Redirect, useRouter } from 'expo-router';
 import { useMutation } from '@tanstack/react-query';
 import { colors, spacing, typography } from '@/constants/theme';
 import { type AvatarId, isValidAvatarId, updateProfileSchema } from '@/types/api';
@@ -17,7 +17,7 @@ import {
 
 export default function ProfileSetupScreen() {
   const router = useRouter();
-  const { user, setUser, signOut } = useSession();
+  const { isHydrated, hasStoredCredentials, user, setUser, signOut } = useSession();
 
   const [username, setUsername] = useState(user?.username ?? '');
   const [displayName, setDisplayName] = useState(
@@ -56,6 +56,10 @@ export default function ProfileSetupScreen() {
   const apiFieldErrors =
     saveMutation.error instanceof ApiError ? saveMutation.error.fieldErrors : undefined;
 
+  if (isHydrated && !hasStoredCredentials) {
+    return <Redirect href="/(auth)" />;
+  }
+
   return (
     <ScreenShell>
       <ScreenHeader
@@ -67,7 +71,7 @@ export default function ProfileSetupScreen() {
             variant="ghost"
             size="sm"
             onPress={() => {
-              void signOut().then(() => router.replace('/(auth)/welcome'));
+              void signOut().then(() => router.replace('/(auth)'));
             }}
           />
         }

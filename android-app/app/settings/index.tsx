@@ -34,7 +34,7 @@ export default function SettingsScreen() {
         await signOut();
       }
       setConfirmMode(null);
-      router.replace('/(auth)/welcome');
+      router.replace('/(auth)');
     } catch (err) {
       setConfirmMode(null);
       setActionError(getErrorMessage(err));
@@ -119,7 +119,7 @@ export default function SettingsScreen() {
                 />
                 <Text style={styles.signOutText}>Sign Out</Text>
               </View>
-              <Text style={styles.phoneText}>{user?.phoneMasked ?? ''}</Text>
+              <Text style={styles.phoneText}>{user?.email ?? ''}</Text>
             </Pressable>
             <Pressable
               disabled={signingOut}
@@ -154,16 +154,16 @@ export default function SettingsScreen() {
           </View>
         ) : null}
 
-        <Text style={styles.versionNote}>Cadence Android MVP · v1.0.0</Text>
+        <Text style={styles.versionNote}>Sweety Android MVP · v1.0.0</Text>
       </ScrollView>
 
       <ConfirmDialog
         visible={Boolean(confirmMode)}
-        title={confirmMode === 'all' ? 'Sign out on all devices?' : 'Sign out of Cadence?'}
+        title={confirmMode === 'all' ? 'Sign out on all devices?' : 'Sign out of Sweety?'}
         body={
           confirmMode === 'all'
             ? 'This revokes every active session on all devices immediately.'
-            : 'You will disconnect from any active room and will need to verify your phone number again to sign back in.'
+            : 'You will disconnect from any active room and will need to sign back in to continue.'
         }
         confirmLabel={confirmMode === 'all' ? 'Revoke All Sessions' : 'Sign Out'}
         loading={signingOut}

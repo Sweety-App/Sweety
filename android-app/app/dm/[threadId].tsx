@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -10,39 +11,82 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Ban, Flag, MessageSquare } from 'lucide-react-native';
-import { colors, iconTokens, radii, spacing, typography } from '@/constants/theme';
-import { type DmMessage, sendDmSchema } from '@/types/api';
-import { api, getErrorMessage } from '@/services/api';
+import { ChevronUp, MessageCircle, RefreshCw, ShieldAlert, WifiOff } from 'lucide-react-native';
+import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import { useMessaging } from '@/context/messaging';
 import { useSession } from '@/context/session';
+import { DmMessageActionSheet } from '@/screens/dm-thread/DmMessageActionSheet';
+import { DmMessageBubble } from '@/screens/dm-thread/DmMessageBubble';
+import { DmThreadComposer } from '@/screens/dm-thread/DmThreadComposer';
+import { DmThreadHeader } from '@/screens/dm-thread/DmThreadHeader';
+import { ApiError, api, getErrorMessage } from '@/services/api';
+import { mergeDmMessages } from '@/services/realtime/messageOutbox';
 import {
-  AppButton,
-  AppInput,
-  Avatar,
-  ConfirmDialog,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-  ScreenHeader,
-  ScreenShell,
-  StatusBanner,
-} from '@/components/ui';
+  colors,
+  fontWeights,
+  gradients,
+  iconTokens,
+  layoutTokens,
+  motion,
+  radii,
+  spacing,
+  typography,
+} from '@/theme';
+import { type DmMessage, sendDmSchema } from '@/types/api';
 
 export default function DirectConversationScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { threadId = '' } = useLocalSearchParams<{ threadId: string }>();
   const { user } = useSession();
+  const {
+    connectionState,
+    outbox,
+    confirmedKeys,
+    subscribeDm,
+    unsubscribeDm,
+    updateDmSyncCursor,
+    sendDmMessageOptimistic,
+    retryDmMessage,
+    dismissFailedDmMessage,
+    reconnectRealtime,
+  } = useMessaging();
 
   const [draft, setDraft] = useState('');
-  const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
+  const [olderMessages, setOlderMessages] = useState<DmMessage[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null | undefined>(undefined);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [loadEarlierError, setLoadEarlierError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [selectedMessage, setSelectedMessage] = useState<DmMessage | null>(null);
+  const [confirmingBlock, setConfirmingBlock] = useState(false);
+
+  const listRef = useRef<FlatList<DmMessage> | null>(null);
+  const lastMarkedMsgIdRef = useRef<string | null>(null);
 
   const threadQuery = useQuery({
     queryKey: ['dm', 'thread', threadId],
     queryFn: () => api.listDmMessages(threadId),
     enabled: Boolean(threadId),
-    refetchInterval: 4000,
+    refetchInterval: connectionState === 'connected' ? false : 8000,
   });
+
+  useEffect(() => {
+    if (!threadId) return;
+    subscribeDm(threadId, threadQuery.data?.syncCursor ?? null);
+    return () => {
+      unsubscribeDm(threadId);
+    };
+  }, [threadId, subscribeDm, unsubscribeDm]);
+
+  useEffect(() => {
+    if (threadId && threadQuery.data?.syncCursor) {
+      updateDmSyncCursor(threadId, threadQuery.data.syncCursor);
+    }
+  }, [threadId, threadQuery.data?.syncCursor, updateDmSyncCursor]);
 
   const markReadMutation = useMutation({
     mutationFn: () => api.markDmRead(threadId),
@@ -51,287 +95,412 @@ export default function DirectConversationScreen() {
     },
   });
 
-  useEffect(() => {
-    if (threadQuery.data && threadQuery.data.thread.unreadCount > 0) {
-      markReadMutation.mutate();
+  const serverMessages = threadQuery.data?.messages ?? [];
+  const latestPeerMessage = useMemo(() => {
+    for (let i = serverMessages.length - 1; i >= 0; i -= 1) {
+      const m = serverMessages[i];
+      if (m && m.senderId !== user?.id) return m;
     }
-  }, [threadQuery.data?.thread.unreadCount]);
+    return null;
+  }, [serverMessages, user?.id]);
 
-  const sendMutation = useMutation({
-    mutationFn: () => api.sendDmMessage(threadId, draft.trim()),
-    onSuccess: () => {
-      setDraft('');
-      void queryClient.invalidateQueries({ queryKey: ['dm', 'thread', threadId] });
-      void queryClient.invalidateQueries({ queryKey: ['dm', 'threads'] });
-    },
-  });
+  useEffect(() => {
+    if (!threadId || !threadQuery.data?.thread) return;
+    const latestId = latestPeerMessage?.id ?? '__initial__';
+    if (lastMarkedMsgIdRef.current === latestId) return;
+    if (latestPeerMessage || threadQuery.data.thread.unreadCount > 0) {
+      lastMarkedMsgIdRef.current = latestId;
+      markReadMutation.mutate();
+    } else {
+      lastMarkedMsgIdRef.current = latestId;
+    }
+  }, [threadId, threadQuery.data?.thread, latestPeerMessage]);
+
+  const effectiveCursor =
+    nextCursor !== undefined ? nextCursor : (threadQuery.data?.nextCursor ?? null);
+
+  const handleLoadEarlier = async () => {
+    if (!effectiveCursor || loadingOlder) return;
+    setLoadingOlder(true);
+    setLoadEarlierError(null);
+    try {
+      const page = await api.listDmMessages(threadId, { cursor: effectiveCursor });
+      setOlderMessages((prev) => [...page.messages, ...prev]);
+      setNextCursor(page.nextCursor ?? null);
+    } catch (error) {
+      setLoadEarlierError(getErrorMessage(error));
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   const blockMutation = useMutation({
-    mutationFn: (peerId: string) => api.blockUser(peerId),
+    mutationFn: (targetUserId: string) => api.blockUser(targetUserId),
     onSuccess: () => {
-      setBlockConfirmOpen(false);
+      setMenuOpen(false);
+      setSelectedMessage(null);
+      setConfirmingBlock(false);
+      setActionError(null);
       void queryClient.invalidateQueries({ queryKey: ['dm', 'thread', threadId] });
       void queryClient.invalidateQueries({ queryKey: ['dm', 'threads'] });
       void queryClient.invalidateQueries({ queryKey: ['blocks'] });
     },
+    onError: (err) => {
+      setMenuOpen(false);
+      setConfirmingBlock(false);
+      setActionError(getErrorMessage(err));
+    },
   });
 
-  const thread = threadQuery.data?.thread;
-  const messages = threadQuery.data?.messages ?? [];
-  const parsed = sendDmSchema.safeParse({ body: draft.trim() });
+  const handleSend = () => {
+    const clean = draft.trim();
+    const check = sendDmSchema.safeParse({ body: clean });
+    if (!check.success || thread?.isBlocked) return;
+    setDraft('');
+    setActionError(null);
+    void sendDmMessageOptimistic(threadId, clean).then(() => {
+      listRef.current?.scrollToEnd({ animated: true });
+    });
+  };
 
-  const renderMessage = ({ item }: { item: DmMessage }) => {
-    const isMine = item.senderId === user?.id;
-    return (
-      <Pressable
-        onPress={() => {
-          if (!isMine) {
+  const parsed = sendDmSchema.safeParse({ body: draft.trim() });
+  const thread = threadQuery.data?.thread;
+
+  const messages = useMemo(
+    () =>
+      mergeDmMessages(
+        olderMessages,
+        serverMessages,
+        outbox.dm[threadId] ?? [],
+        confirmedKeys,
+      ),
+    [olderMessages, serverMessages, outbox.dm, threadId, confirmedKeys],
+  );
+
+  const isUnauthorizedOrMissing =
+    threadQuery.isError &&
+    threadQuery.error instanceof ApiError &&
+    (threadQuery.error.status === 403 || threadQuery.error.status === 404);
+
+  const combinedError = actionError ?? loadEarlierError;
+
+  const closeSheet = () => {
+    setMenuOpen(false);
+    setSelectedMessage(null);
+    setConfirmingBlock(false);
+  };
+
+  return (
+    <StudioBackdrop>
+      <DmThreadHeader
+        thread={thread}
+        connectionState={connectionState}
+        onBack={() =>
+          router.canGoBack() ? router.back() : router.replace('/(tabs)/messages')
+        }
+        onOpenProfile={() =>
+          thread?.peer.id
+            ? router.push({ pathname: '/users/[id]', params: { id: thread.peer.id } })
+            : undefined
+        }
+        onOpenMenu={() => {
+          setSelectedMessage(null);
+          setConfirmingBlock(false);
+          setMenuOpen(true);
+        }}
+        onReconnect={reconnectRealtime}
+      />
+
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.flex}
+      >
+        {threadQuery.isPending ? (
+          <View style={styles.centerBox}>
+            <ActivityIndicator size="large" color={colors.accent.primaryText} />
+            <Text style={styles.loadingText}>Loading conversation...</Text>
+          </View>
+        ) : threadQuery.isError ? (
+          <View style={styles.statePad}>
+            <View style={styles.errorCard}>
+              {isUnauthorizedOrMissing ? (
+                <ShieldAlert size={26} color={colors.accent.highlight} />
+              ) : (
+                <WifiOff size={26} color={colors.status.danger} />
+              )}
+              <Text style={styles.stateTitle}>
+                {isUnauthorizedOrMissing
+                  ? 'Conversation unavailable'
+                  : 'Could not load conversation'}
+              </Text>
+              <Text style={styles.stateBody}>{getErrorMessage(threadQuery.error)}</Text>
+              <Pressable
+                onPress={() =>
+                  isUnauthorizedOrMissing
+                    ? router.replace('/(tabs)/messages')
+                    : void threadQuery.refetch()
+                }
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
+              >
+                <RefreshCw size={15} color={colors.text.primary} />
+                <Text style={styles.retryText}>
+                  {isUnauthorizedOrMissing ? 'Back to Messages' : 'Retry'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : (
+          <FlatList
+            ref={listRef}
+            data={messages}
+            keyExtractor={(item) => item.id}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={[
+              styles.listContent,
+              messages.length === 0 && styles.emptyGrow,
+            ]}
+            renderItem={({ item }) => (
+              <DmMessageBubble
+                item={item}
+                isSelf={item.senderId === user?.id}
+                peer={thread?.peer}
+                onPressAvatar={() =>
+                  thread?.peer.id
+                    ? router.push({ pathname: '/users/[id]', params: { id: thread.peer.id } })
+                    : undefined
+                }
+                onPressMessageMenu={(msg) => {
+                  setSelectedMessage(msg);
+                  setConfirmingBlock(false);
+                  setMenuOpen(true);
+                }}
+                onPressRetry={(msg) =>
+                  msg.idempotencyKey
+                    ? void retryDmMessage(threadId, msg.idempotencyKey)
+                    : undefined
+                }
+                onPressDismiss={(msg) =>
+                  msg.idempotencyKey
+                    ? dismissFailedDmMessage(threadId, msg.idempotencyKey)
+                    : undefined
+                }
+              />
+            )}
+            ListHeaderComponent={
+              effectiveCursor ? (
+                <View style={styles.loadEarlierWrap}>
+                  <Pressable
+                    onPress={() => void handleLoadEarlier()}
+                    disabled={loadingOlder}
+                    accessibilityRole="button"
+                    accessibilityLabel="Load earlier direct messages"
+                    style={({ pressed }) => [styles.earlierBtn, pressed && styles.pressed]}
+                  >
+                    {loadingOlder ? (
+                      <ActivityIndicator size="small" color={colors.accent.primaryText} />
+                    ) : (
+                      <>
+                        <ChevronUp size={15} color={colors.accent.primaryText} />
+                        <Text style={styles.earlierText}>Load earlier messages</Text>
+                      </>
+                    )}
+                  </Pressable>
+                </View>
+              ) : undefined
+            }
+            ListEmptyComponent={
+              <SoftGradientSurface
+                colors={gradients.studioSurface.colors}
+                start={gradients.studioSurface.start}
+                end={gradients.studioSurface.end}
+                borderRadius={radii.xl}
+                style={styles.emptyCard}
+              >
+                <View style={styles.emptyOrb}>
+                  <MessageCircle
+                    size={26}
+                    strokeWidth={iconTokens.strokeWidth}
+                    color={colors.accent.primaryText}
+                  />
+                </View>
+                <Text style={styles.stateTitle}>
+                  Say hello to {thread?.peer.displayName ?? 'your peer'}
+                </Text>
+                <Text style={styles.stateBody}>
+                  Messages are private to the two of you and deliver live when connected.
+                </Text>
+              </SoftGradientSurface>
+            }
+          />
+        )}
+
+        <DmThreadComposer
+          draft={draft}
+          canSend={parsed.success && !isUnauthorizedOrMissing}
+          isBlocked={Boolean(thread?.isBlocked)}
+          sending={false}
+          errorText={combinedError}
+          onChangeDraft={(text) => {
+            setDraft(text);
+            if (actionError) setActionError(null);
+            if (loadEarlierError) setLoadEarlierError(null);
+          }}
+          onSend={handleSend}
+        />
+      </KeyboardAvoidingView>
+
+      <DmMessageActionSheet
+        visible={menuOpen}
+        peer={thread?.peer}
+        targetMessage={selectedMessage}
+        isBlocked={Boolean(thread?.isBlocked)}
+        confirmingBlock={confirmingBlock}
+        blocking={blockMutation.isPending}
+        onClose={closeSheet}
+        onViewProfile={() => {
+          closeSheet();
+          if (thread?.peer.id) {
+            router.push({ pathname: '/users/[id]', params: { id: thread.peer.id } });
+          }
+        }}
+        onReportMessage={(msg) => {
+          closeSheet();
+          router.push({
+            pathname: '/settings/report',
+            params: {
+              targetType: 'dm_message',
+              targetId: msg.id,
+              targetLabel: `${thread?.peer.displayName ?? 'Direct message'}: ${msg.body.slice(0, 40)}`,
+            },
+          });
+        }}
+        onReportUser={() => {
+          closeSheet();
+          if (thread?.peer) {
             router.push({
               pathname: '/settings/report',
               params: {
-                targetType: 'dm_message',
-                targetId: item.id,
-                targetLabel: `Message from @${thread?.peer.username ?? 'user'}`,
+                targetType: 'user',
+                targetId: thread.peer.id,
+                targetLabel: `@${thread.peer.username}`,
               },
             });
           }
         }}
-        style={[styles.bubbleWrap, isMine ? styles.bubbleRight : styles.bubbleLeft]}
-      >
-        <View style={[styles.bubble, isMine ? styles.bubbleMine : styles.bubblePeer]}>
-          <Text style={[styles.bubbleText, isMine && styles.bubbleTextMine]}>{item.body}</Text>
-          <Text style={[styles.bubbleTime, isMine && styles.bubbleTimeMine]}>
-            {new Date(item.createdAt).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            })}
-          </Text>
-        </View>
-      </Pressable>
-    );
-  };
-
-  return (
-    <ScreenShell>
-      <ScreenHeader
-        title={thread?.peer.displayName ?? 'Conversation'}
-        subtitle={thread ? `@${thread.peer.username}` : undefined}
-        fallbackRoute="/(tabs)/messages"
-        leading={
-          thread ? (
-            <Avatar name={thread.peer.displayName} avatarId={thread.peer.avatarId} size={32} />
-          ) : undefined
-        }
-        right={
-          thread ? (
-            <View style={styles.headerActions}>
-              <Pressable
-                onPress={() =>
-                  router.push({
-                    pathname: '/settings/report',
-                    params: {
-                      targetType: 'user',
-                      targetId: thread.peer.id,
-                      targetLabel: `@${thread.peer.username}`,
-                    },
-                  })
-                }
-                accessibilityRole="button"
-                accessibilityLabel="Report user"
-                style={styles.iconBtn}
-              >
-                <Flag
-                  size={18}
-                  strokeWidth={iconTokens.strokeWidth}
-                  color={colors.text.secondary}
-                />
-              </Pressable>
-              {!thread.isBlocked ? (
-                <Pressable
-                  onPress={() => setBlockConfirmOpen(true)}
-                  accessibilityRole="button"
-                  accessibilityLabel="Block user"
-                  style={styles.iconBtn}
-                >
-                  <Ban
-                    size={18}
-                    strokeWidth={iconTokens.strokeWidth}
-                    color={colors.status.danger}
-                  />
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null
-        }
-      />
-
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.flex}
-      >
-        {threadQuery.isPending ? (
-          <LoadingState rows={5} />
-        ) : threadQuery.isError ? (
-          <ErrorState
-            title="Could not load conversation"
-            message={getErrorMessage(threadQuery.error)}
-            onRetry={() => void threadQuery.refetch()}
-          />
-        ) : (
-          <>
-            {thread?.isBlocked ? (
-              <View style={styles.bannerWrap}>
-                <StatusBanner
-                  tone="warning"
-                  message="Direct messaging is unavailable because a block is active between you and this user."
-                />
-              </View>
-            ) : null}
-
-            <FlatList
-              data={messages}
-              keyExtractor={(item) => item.id}
-              renderItem={renderMessage}
-              contentContainerStyle={messages.length === 0 ? styles.emptyGrow : styles.listContent}
-              ListEmptyComponent={
-                <EmptyState
-                  icon={
-                    <MessageSquare
-                      size={24}
-                      strokeWidth={iconTokens.strokeWidth}
-                      color={colors.text.muted}
-                    />
-                  }
-                  title="No messages yet"
-                  body="Send a message below to start your conversation."
-                />
-              }
-            />
-
-            {sendMutation.isError ? (
-              <View style={styles.bannerWrap}>
-                <StatusBanner tone="danger" message={getErrorMessage(sendMutation.error)} />
-              </View>
-            ) : null}
-
-            <View style={styles.composer}>
-              <View style={styles.inputWrap}>
-                <AppInput
-                  value={draft}
-                  onChangeText={(text) => {
-                    setDraft(text);
-                    if (sendMutation.isError) sendMutation.reset();
-                  }}
-                  placeholder={
-                    thread?.isBlocked ? 'Messaging disabled' : 'Write a direct message...'
-                  }
-                  editable={!thread?.isBlocked}
-                  maxLength={1000}
-                />
-              </View>
-              <AppButton
-                label="Send"
-                size="md"
-                disabled={!parsed.success || Boolean(thread?.isBlocked)}
-                loading={sendMutation.isPending}
-                onPress={() => sendMutation.mutate()}
-              />
-            </View>
-          </>
-        )}
-      </KeyboardAvoidingView>
-
-      <ConfirmDialog
-        visible={blockConfirmOpen}
-        title={`Block @${thread?.peer.username ?? ''}?`}
-        body="They will no longer be able to send you messages, friend requests, or see rooms you host."
-        confirmLabel="Block User"
-        loading={blockMutation.isPending}
-        onConfirm={() => {
+        onRequestBlockConfirm={() => setConfirmingBlock(true)}
+        onConfirmBlock={() => {
           if (thread?.peer.id) blockMutation.mutate(thread.peer.id);
         }}
-        onCancel={() => setBlockConfirmOpen(false)}
+        onCancelBlockConfirm={() => setConfirmingBlock(false)}
+        onManageBlocks={() => {
+          closeSheet();
+          router.push('/settings/blocked');
+        }}
       />
-    </ScreenShell>
+    </StudioBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  flex: {
+    flex: 1,
   },
-  iconBtn: {
-    width: 44,
-    height: 44,
+  centerBox: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: spacing.compact,
   },
-  bannerWrap: {
-    padding: spacing[2],
-    paddingBottom: 0,
+  loadingText: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
+  statePad: {
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing[3],
   },
   listContent: {
-    padding: spacing[2],
-    gap: spacing[1],
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingVertical: spacing.compact,
+    gap: spacing.compact,
   },
   emptyGrow: {
     flexGrow: 1,
     justifyContent: 'center',
   },
-  bubbleWrap: {
+  loadEarlierWrap: {
+    alignItems: 'center',
+    paddingBottom: spacing[1],
+  },
+  earlierBtn: {
+    minHeight: 36,
     flexDirection: 'row',
-  },
-  bubbleLeft: {
-    justifyContent: 'flex-start',
-  },
-  bubbleRight: {
-    justifyContent: 'flex-end',
-  },
-  bubble: {
-    maxWidth: '80%',
-    borderRadius: radii.md,
-    paddingHorizontal: spacing.compact,
-    paddingVertical: spacing[1],
-    gap: 2,
-  },
-  bubblePeer: {
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: spacing[2],
+    borderRadius: radii.full,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.accent.border,
   },
-  bubbleMine: {
+  earlierText: {
+    ...typography.caption,
+    fontWeight: fontWeights.bold,
+    color: colors.accent.primaryText,
+  },
+  emptyCard: {
+    borderWidth: 1,
+    borderColor: colors.border.glass,
+    padding: spacing[3],
+    alignItems: 'center',
+    gap: spacing.compact,
+  },
+  emptyOrb: {
+    width: 56,
+    height: 56,
+    borderRadius: radii.full,
+    backgroundColor: colors.accent.subtle,
+    borderWidth: 1,
+    borderColor: colors.accent.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  errorCard: {
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.status.dangerBorder,
+    borderRadius: radii.xl,
+    padding: spacing[3],
+    alignItems: 'center',
+    gap: spacing.compact,
+  },
+  stateTitle: {
+    ...typography.h3,
+    color: colors.text.primary,
+    textAlign: 'center',
+  },
+  stateBody: {
+    ...typography.body,
+    color: colors.text.secondary,
+    textAlign: 'center',
+  },
+  retryBtn: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: spacing[2],
+    borderRadius: radii.full,
     backgroundColor: colors.accent.primary,
   },
-  bubbleText: {
-    fontSize: typography.body.fontSize,
-    lineHeight: typography.body.lineHeight,
+  retryText: {
+    ...typography.label,
+    fontWeight: fontWeights.bold,
     color: colors.text.primary,
   },
-  bubbleTextMine: {
-    color: colors.text.inverse,
-  },
-  bubbleTime: {
-    fontSize: 11,
-    color: colors.text.muted,
-    alignSelf: 'flex-end',
-    fontVariant: ['tabular-nums'],
-  },
-  bubbleTimeMine: {
-    color: colors.accent.subtle,
-  },
-  composer: {
-    backgroundColor: colors.bg.surface,
-    borderTopWidth: 1,
-    borderTopColor: colors.border.subtle,
-    paddingHorizontal: spacing[2],
-    paddingVertical: spacing.compact,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[1],
-  },
-  inputWrap: {
-    flex: 1,
+  pressed: {
+    opacity: motion.pressFeedback.opacity,
   },
 });

@@ -1,6 +1,6 @@
-# Cadence Website / Admin Console (`website/`)
+# Sweety Website / Admin Console (`website/`)
 
-Standalone Next.js App Router administrative dashboard and web console for trust, safety, live room operations, gift management, and audit logs. Communicates exclusively with `backend/` over HTTP APIs (`NEXT_PUBLIC_API_URL`) and WebSockets (`NEXT_PUBLIC_WS_URL`).
+Standalone Next.js App Router administrative dashboard and web console for trust, safety, live room operations, gift management, and audit logs. Communicates exclusively with `backend/` over HTTP APIs (`NEXT_PUBLIC_API_URL`) and WebSockets (`NEXT_PUBLIC_WS_URL`) for the Sweety social voice platform.
 
 ## Stack
 

@@ -1,8 +1,8 @@
 {
-  "name": "cadence-backend",
+  "name": "sweety-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "Standalone Node.js Fastify API server and PostgreSQL database layer for Cadence.",
+  "description": "Standalone Node.js Fastify API server and PostgreSQL database layer for Sweety.",
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
     "build": "tsc",
@@ -19,15 +19,18 @@
     "@fastify/cors": "^11.4.3",
     "@fastify/rate-limit": "^11.3.0",
     "fastify": "^5.12.9",
+    "firebase-admin": "^14.7.0",
     "jose": "^6.3.1",
     "livekit-server-sdk": "^2.20.2",
     "pg": "^8.23.1",
+    "ws": "^8.23.3",
     "zod": "^4.3.6"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.15.0",
     "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
     "embedded-postgres": "^17.12.0-beta.19",
     "eslint": "^10.17.0",
     "prettier": "^3.10.2",

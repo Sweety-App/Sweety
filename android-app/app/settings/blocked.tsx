@@ -29,9 +29,13 @@ export default function BlockedUsersScreen() {
 
   const unblockMutation = useMutation({
     mutationFn: (userId: string) => api.unblockUser(userId),
-    onSuccess: () => {
+    onSuccess: (_res, userId) => {
       setTarget(null);
       void queryClient.invalidateQueries({ queryKey: ['blocks'] });
+      void queryClient.invalidateQueries({ queryKey: ['users', userId] });
+      void queryClient.invalidateQueries({ queryKey: ['search', 'users'] });
+      void queryClient.invalidateQueries({ queryKey: ['friends'] });
+      void queryClient.invalidateQueries({ queryKey: ['friends', 'requests'] });
     },
     onError: (e) => {
       setTarget(null);

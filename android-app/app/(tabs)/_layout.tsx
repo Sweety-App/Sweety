@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { Tabs, useRouter } from 'expo-router';
+import { Redirect, Tabs, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StudioTabBar, STUDIO_TAB_BAR_HEIGHT } from '@/screens/tabs-shell/StudioTabBar';
@@ -17,7 +17,8 @@ export default function TabsLayout() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
-  const { activeRoom, isAuthenticated, setActiveRoom, updateActiveRoomMute, user } = useSession();
+  const { activeRoom, hasStoredCredentials, isAuthenticated, isHydrated, setActiveRoom, updateActiveRoomMute, user } =
+    useSession();
   const [miniBusy, setMiniBusy] = useState(false);
   const [miniError, setMiniError] = useState<string | null>(null);
 
@@ -28,8 +29,23 @@ export default function TabsLayout() {
     staleTime: 20_000,
   });
 
+  const dmThreadsQuery = useQuery({
+    queryKey: ['dm', 'threads'],
+    queryFn: () => api.listDmThreads(),
+    enabled: isAuthenticated,
+    staleTime: 30_000,
+  });
+
   const unreadCount = notificationsQuery.data?.unreadCount ?? 0;
+  const dmUnreadCount = (dmThreadsQuery.data?.threads ?? []).reduce(
+    (sum, thread) => sum + thread.unreadCount,
+    0,
+  );
   const bottomOffset = STUDIO_TAB_BAR_HEIGHT + Math.max(insets.bottom, spacing[1]) + spacing[1];
+
+  if (isHydrated && !hasStoredCredentials) {
+    return <Redirect href="/(auth)" />;
+  }
 
   const handleToggleMic = async () => {
     if (!activeRoom || !user || miniBusy) return;
@@ -84,7 +100,13 @@ export default function TabsLayout() {
         }}
       >
         <Tabs.Screen name="discover" options={{ title: 'Discover' }} />
-        <Tabs.Screen name="messages" options={{ title: 'Messages' }} />
+        <Tabs.Screen
+          name="messages"
+          options={{
+            title: 'Messages',
+            tabBarBadge: dmUnreadCount > 0 ? dmUnreadCount : undefined,
+          }}
+        />
         <Tabs.Screen name="create-room" options={{ title: 'Create Room' }} />
         <Tabs.Screen
           name="activity"

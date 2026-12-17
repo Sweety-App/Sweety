@@ -387,8 +387,8 @@ export function InviteBackstageSheet({
 }: InviteBackstageSheetProps) {
   const handleNativeShare = async () => {
     const shareMsg = latestInviteUrl
-      ? `Join me live in "${roomTitle}" on Achat: ${latestInviteUrl}`
-      : `Join me live in "${roomTitle}" on Achat.`;
+      ? `Join me live in "${roomTitle}" on Sweety: ${latestInviteUrl}`
+      : `Join me live in "${roomTitle}" on Sweety.`;
     await Share.share({ title: roomTitle, message: shareMsg }).catch(() => {});
   };
 

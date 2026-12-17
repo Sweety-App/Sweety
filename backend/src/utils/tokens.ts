@@ -4,8 +4,8 @@ import type { AppEnv } from '../config/env.js';
 import { mintLiveKitAccessToken } from '../modules/voice/livekit/livekit.token.service.js';
 import { AppError } from './errors.js';
 
-const JWT_ISSUER = 'cadence-api';
-const JWT_AUDIENCE = 'cadence-mobile';
+const JWT_ISSUER = 'sweety-api';
+const JWT_AUDIENCE = 'sweety-mobile';
 
 export interface AccessTokenClaims {
   userId: string;
@@ -63,10 +63,6 @@ export async function verifyAccessToken(token: string, env: AppEnv): Promise<Acc
 
 export function generateRefreshToken(): string {
   return crypto.randomBytes(48).toString('base64url');
-}
-
-export function generateOtpCode(): string {
-  return String(crypto.randomInt(100_000, 1_000_000));
 }
 
 export async function signLiveKitRtcToken(

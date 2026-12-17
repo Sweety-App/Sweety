@@ -1,7 +1,8 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { ArrowLeft, MessageSquare } from 'lucide-react-native';
+import { ArrowLeft, MessageSquare, Wifi, WifiOff } from 'lucide-react-native';
 import { AudioWaveform } from '@/components/foundation/AudioWaveform';
+import type { MessagingSocketConnectionState } from '@/services/realtime/messagingSocket';
 import {
   colors,
   iconTokens,
@@ -15,11 +16,18 @@ import {
 
 export function RoomChatHeader({
   messageCount,
+  connectionState = 'connected',
   onBack,
+  onReconnect,
 }: {
   messageCount: number;
+  connectionState?: MessagingSocketConnectionState;
   onBack: () => void;
+  onReconnect?: () => void;
 }) {
+  const isLive = connectionState === 'connected';
+  const isConnecting = connectionState === 'connecting' || connectionState === 'reconnecting';
+
   return (
     <View style={styles.wrap}>
       <View style={styles.row}>
@@ -35,20 +43,42 @@ export function RoomChatHeader({
         <View style={styles.copyCol}>
           <View style={styles.titleLine}>
             <Text style={styles.title}>Room Chat</Text>
-            <View style={styles.liveChip}>
-              <AudioWaveform
-                active
-                barCount={3}
-                height={10}
-                barWidth={2}
-                gap={1.5}
-                activeColor={colors.status.live}
-              />
-              <Text style={styles.liveText}>LIVE</Text>
-            </View>
+            <Pressable
+              onPress={!isLive ? onReconnect : undefined}
+              disabled={isLive || !onReconnect}
+              style={[
+                styles.liveChip,
+                !isLive && styles.offlineChip,
+              ]}
+            >
+              {isLive ? (
+                <AudioWaveform
+                  active
+                  barCount={3}
+                  height={10}
+                  barWidth={2}
+                  gap={1.5}
+                  activeColor={colors.status.live}
+                />
+              ) : isConnecting ? (
+                <Wifi size={11} color={colors.accent.highlight} />
+              ) : (
+                <WifiOff size={11} color={colors.status.danger} />
+              )}
+              <Text
+                style={[
+                  styles.liveText,
+                  !isLive && {
+                    color: isConnecting ? colors.accent.highlight : colors.status.danger,
+                  },
+                ]}
+              >
+                {isLive ? 'LIVE' : isConnecting ? 'SYNC' : 'OFFLINE'}
+              </Text>
+            </Pressable>
           </View>
           <Text numberOfLines={1} style={styles.subtitle}>
-            Tap any avatar for profile · Flag icon to report
+            Tap any avatar for profile · Menu to report or block
           </Text>
         </View>
 
@@ -108,6 +138,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.status.liveSubtle,
     borderWidth: 1,
     borderColor: colors.status.liveBorder,
+  },
+  offlineChip: {
+    backgroundColor: colors.bg.elevated,
+    borderColor: colors.border.default,
   },
   liveText: {
     ...typography.micro,

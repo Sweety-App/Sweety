@@ -16,14 +16,15 @@ import {
   DISCOVER_PAGE_LIMIT,
   type DmMessage,
   type DmThreadSummary,
+  type FriendDetails,
   type FriendItem,
   type FriendRequestItem,
   type GiftCatalogItem,
   type HostLeavePolicy,
   type NotificationItem,
-  type OtpRequestResponse,
   type PrivacySettings,
   type PublicProfile,
+  type RelationshipStatusResponse,
   type RoomCategory,
   type RoomCategoryStatsItem,
   type RoomChatMessage,
@@ -34,6 +35,7 @@ import {
   type RoomListItem,
   type RoomModerationAction,
   type RoomParticipant,
+  type SendFriendRequestResponse,
   type RoomRole,
   type RoomVisibility,
   SEARCH_PAGE_LIMIT,
@@ -107,6 +109,14 @@ let refreshPromise: Promise<string | null> | null = null;
 
 export function configureApiAuth(bridge: TokenBridge): void {
   tokenBridge = bridge;
+}
+
+export function getCurrentAccessToken(): string | null {
+  return tokenBridge.getAccessToken();
+}
+
+export async function refreshAuthTokenForRealtime(): Promise<string | null> {
+  return refreshAccessToken();
 }
 
 function buildErrorFromResponse(status: number, headers: Headers, rawText: string): ApiError {
@@ -490,7 +500,7 @@ export async function testBackendHealth(
 
     if (
       dbStatus === 'disconnected' ||
-      (res.status === 503 && parsed?.service === 'achat-backend')
+      (res.status === 503 && parsed?.service === 'sweety-backend')
     ) {
       return {
         status: 'DATABASE DISCONNECTED',
@@ -550,26 +560,7 @@ function buildSearchPath(
 }
 
 export const api = {
-  // Authentication
-  requestOtp: (phoneNumber: string, recaptchaToken?: string) =>
-    apiRequest<OtpRequestResponse>('/api/v1/auth/otp/request', {
-      method: 'POST',
-      body: recaptchaToken ? { phoneNumber, recaptchaToken } : { phoneNumber },
-      auth: false,
-    }),
-
-  verifyOtp: (input: {
-    phoneNumber: string;
-    challengeId: string;
-    code: string;
-    deviceLabel?: string;
-  }) =>
-    apiRequest<AuthTokens>('/api/v1/auth/otp/verify', {
-      method: 'POST',
-      body: input,
-      auth: false,
-    }),
-
+  // Authentication (Firebase Auth token exchange & session rotation)
   verifyFirebaseToken: (idToken: string, deviceLabel?: string) =>
     apiRequest<AuthTokens>('/api/v1/auth/firebase', {
       method: 'POST',
@@ -887,15 +878,33 @@ export const api = {
     });
   },
 
-  listRoomMessages: (roomId: string, cursor?: string) =>
-    apiRequest<{ messages: RoomChatMessage[]; nextCursor?: string | null }>(
-      `/api/v1/rooms/${encodeURIComponent(roomId)}/messages${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
-    ),
+  listRoomMessages: (
+    roomId: string,
+    cursorOrOptions?: string | { cursor?: string; after?: string; limit?: number },
+  ) => {
+    const opts =
+      typeof cursorOrOptions === 'string'
+        ? { cursor: cursorOrOptions }
+        : (cursorOrOptions ?? {});
+    const search = new URLSearchParams();
+    if (opts.cursor) search.set('cursor', opts.cursor);
+    if (opts.after) search.set('after', opts.after);
+    if (typeof opts.limit === 'number') search.set('limit', String(opts.limit));
+    const qs = search.toString();
+    return apiRequest<{
+      messages: RoomChatMessage[];
+      nextCursor?: string | null;
+      syncCursor?: string | null;
+    }>(`/api/v1/rooms/${encodeURIComponent(roomId)}/messages${qs ? `?${qs}` : ''}`);
+  },
 
-  sendRoomMessage: (roomId: string, body: string) =>
+  sendRoomMessage: (roomId: string, body: string, idempotencyKey?: string) =>
     apiRequest<{ message: RoomChatMessage }>(
       `/api/v1/rooms/${encodeURIComponent(roomId)}/messages`,
-      { method: 'POST', body: { body } },
+      {
+        method: 'POST',
+        body: idempotencyKey ? { body, idempotencyKey } : { body },
+      },
     ),
 
   listRoomGiftFeed: (roomId: string, cursor?: string) =>
@@ -924,7 +933,15 @@ export const api = {
     }),
 
   // Direct Messages & Friends
-  listDmThreads: () => apiRequest<{ threads: DmThreadSummary[] }>('/api/v1/dm/threads'),
+  listDmThreads: (options?: { cursor?: string; limit?: number }) => {
+    const search = new URLSearchParams();
+    if (options?.cursor) search.set('cursor', options.cursor);
+    if (typeof options?.limit === 'number') search.set('limit', String(options.limit));
+    const qs = search.toString();
+    return apiRequest<{ threads: DmThreadSummary[]; nextCursor?: string | null }>(
+      `/api/v1/dm/threads${qs ? `?${qs}` : ''}`,
+    );
+  },
 
   openDmThread: (recipientId: string) =>
     apiRequest<{ thread: DmThreadSummary }>('/api/v1/dm/threads', {
@@ -932,35 +949,93 @@ export const api = {
       body: { recipientId },
     }),
 
-  listDmMessages: (threadId: string) =>
-    apiRequest<{ thread: DmThreadSummary; messages: DmMessage[] }>(
-      `/api/v1/dm/threads/${encodeURIComponent(threadId)}/messages`,
-    ),
+  listDmMessages: (
+    threadId: string,
+    cursorOrOptions?: string | { cursor?: string; after?: string; limit?: number },
+  ) => {
+    const opts =
+      typeof cursorOrOptions === 'string'
+        ? { cursor: cursorOrOptions }
+        : (cursorOrOptions ?? {});
+    const search = new URLSearchParams();
+    if (opts.cursor) search.set('cursor', opts.cursor);
+    if (opts.after) search.set('after', opts.after);
+    if (typeof opts.limit === 'number') search.set('limit', String(opts.limit));
+    const qs = search.toString();
+    return apiRequest<{
+      thread: DmThreadSummary;
+      messages: DmMessage[];
+      nextCursor?: string | null;
+      syncCursor?: string | null;
+    }>(`/api/v1/dm/threads/${encodeURIComponent(threadId)}/messages${qs ? `?${qs}` : ''}`);
+  },
 
-  sendDmMessage: (threadId: string, body: string) =>
+  sendDmMessage: (threadId: string, body: string, idempotencyKey?: string) =>
     apiRequest<{ message: DmMessage }>(
       `/api/v1/dm/threads/${encodeURIComponent(threadId)}/messages`,
-      { method: 'POST', body: { body } },
+      {
+        method: 'POST',
+        body: idempotencyKey ? { body, idempotencyKey } : { body },
+      },
     ),
 
   markDmRead: (threadId: string) =>
-    apiRequest<void>(`/api/v1/dm/threads/${encodeURIComponent(threadId)}/read`, {
-      method: 'POST',
-      body: {},
-    }),
+    apiRequest<{ readAt?: string; unreadCount?: number } | void>(
+      `/api/v1/dm/threads/${encodeURIComponent(threadId)}/read`,
+      {
+        method: 'POST',
+        body: {},
+      },
+    ),
 
-  listFriends: () => apiRequest<{ friends: FriendItem[] }>('/api/v1/friends'),
+  listFriends: (params?: { cursor?: string | null; limit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.cursor) query.set('cursor', params.cursor);
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest<{ friends: FriendItem[]; nextCursor: string | null }>(
+      `/api/v1/friends${qs ? `?${qs}` : ''}`,
+    );
+  },
 
-  removeFriend: (userId: string) =>
-    apiRequest<void>(`/api/v1/friends/${encodeURIComponent(userId)}`, { method: 'DELETE' }),
+  getFriendDetails: (friendId: string) =>
+    apiRequest<{ friend: FriendDetails }>(`/api/v1/friends/${encodeURIComponent(friendId)}`),
+
+  getRelationshipStatus: (userId: string) =>
+    apiRequest<RelationshipStatusResponse>(
+      `/api/v1/friends/status/${encodeURIComponent(userId)}`,
+    ),
+
+  removeFriend: (friendId: string) =>
+    apiRequest<void>(`/api/v1/friends/${encodeURIComponent(friendId)}`, { method: 'DELETE' }),
 
   listFriendRequests: () =>
     apiRequest<{ incoming: FriendRequestItem[]; outgoing: FriendRequestItem[] }>(
       '/api/v1/friends/requests',
     ),
 
+  listIncomingFriendRequests: (params?: { cursor?: string | null; limit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.cursor) query.set('cursor', params.cursor);
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest<{ requests: FriendRequestItem[]; nextCursor: string | null }>(
+      `/api/v1/friends/requests/incoming${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listOutgoingFriendRequests: (params?: { cursor?: string | null; limit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.cursor) query.set('cursor', params.cursor);
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest<{ requests: FriendRequestItem[]; nextCursor: string | null }>(
+      `/api/v1/friends/requests/outgoing${qs ? `?${qs}` : ''}`,
+    );
+  },
+
   sendFriendRequest: (targetUserId: string) =>
-    apiRequest<{ requestId: string }>('/api/v1/friends/requests', {
+    apiRequest<SendFriendRequestResponse>('/api/v1/friends/requests', {
       method: 'POST',
       body: { targetUserId },
     }),
@@ -971,8 +1046,14 @@ export const api = {
       body: {},
     }),
 
+  rejectFriendRequest: (requestId: string) =>
+    apiRequest<void>(`/api/v1/friends/requests/${encodeURIComponent(requestId)}/reject`, {
+      method: 'POST',
+      body: {},
+    }),
+
   declineFriendRequest: (requestId: string) =>
-    apiRequest<void>(`/api/v1/friends/requests/${encodeURIComponent(requestId)}/decline`, {
+    apiRequest<void>(`/api/v1/friends/requests/${encodeURIComponent(requestId)}/reject`, {
       method: 'POST',
       body: {},
     }),

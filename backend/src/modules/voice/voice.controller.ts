@@ -11,6 +11,7 @@ import { voiceModerationBodySchema, voiceRoomIdParamSchema } from './voice.valid
 
 export interface VoiceControllerOptions extends VoiceServiceDeps {
   requireUserAuth: preHandlerHookHandler;
+  onParticipantRemoved?: (roomId: string, userId: string, reason: string) => void;
 }
 
 /**
@@ -21,7 +22,7 @@ export function registerVoiceControllerRoutes(
   app: FastifyInstance,
   options: VoiceControllerOptions,
 ): void {
-  const { requireUserAuth, ...serviceDeps } = options;
+  const { requireUserAuth, onParticipantRemoved, ...serviceDeps } = options;
 
   app.post('/api/v1/rooms/:roomId/token', { preHandler: requireUserAuth }, async (request) => {
     const { roomId } = voiceRoomIdParamSchema.parse(request.params);
@@ -45,6 +46,9 @@ export function registerVoiceControllerRoutes(
       reason: body.reason,
       banExpiresInMinutes: body.banExpiresInMinutes,
     });
+    if (body.action === 'kick' || body.action === 'room_ban') {
+      onParticipantRemoved?.(roomId, body.targetUserId, body.action);
+    }
     return { moderation };
   });
 

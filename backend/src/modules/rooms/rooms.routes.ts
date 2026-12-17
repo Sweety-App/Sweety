@@ -10,7 +10,7 @@ import {
   createRoom,
   createRoomInviteLink,
   getRoomDetail,
-  insertRoomMessage,
+  insertRoomMessageResult,
   inviteUserToRoom,
   joinRoom,
   leaveRoom,
@@ -36,10 +36,12 @@ import {
   emptyLifecycleActionSchema,
   joinRoomSchema,
   listRoomsQuerySchema,
+  messageHistoryQuerySchema,
   sendMessageSchema,
   transferHostSchema,
 } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
+import type { MessagingRealtimeHub } from '../realtime/messaging.ws.js';
 import { approveSpeakerRequestWithLiveKit } from '../voice/livekit/livekit.moderation.service.js';
 import { registerVoiceControllerRoutes } from '../voice/voice.controller.js';
 import { issueVoiceRoomToken } from '../voice/voice.service.js';
@@ -101,10 +103,11 @@ export interface RoomRoutesDeps {
   env: AppEnv;
   livekitAdapter: LiveKitAdapter;
   inviteResolveMaxPerMinute?: number;
+  realtimeHub?: MessagingRealtimeHub;
 }
 
 export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): void {
-  const { pool, env, livekitAdapter } = deps;
+  const { pool, env, livekitAdapter, realtimeHub } = deps;
   const requireUserAuth = createRequireUserAuth(pool, env);
 
   const createRoomRateLimit =
@@ -247,6 +250,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
         emptyLifecycleActionSchema.parse(request.body);
       }
       await leaveRoom(pool, roomId, request.authUser!.userId);
+      realtimeHub?.unsubscribeUserFromRoom(request.authUser!.userId, roomId, 'left');
       return reply.code(204).send();
     },
   );
@@ -257,6 +261,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
       emptyLifecycleActionSchema.parse(request.body);
     }
     const room = await closeRoomByHost(pool, roomId, request.authUser!.userId, livekitAdapter);
+    realtimeHub?.broadcastRoomEnded(roomId);
     return { room };
   };
 
@@ -384,11 +389,14 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     { preHandler: requireUserAuth },
     async (request) => {
       const { roomId } = roomIdParamSchema.parse(request.params);
-      const query = paginationOnlyQuerySchema.parse(request.query);
+      const query = messageHistoryQuerySchema.parse(request.query);
       const room = await getRoomDetail(pool, roomId, request.authUser!.userId);
       if (!room) throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
       if (room.isBannedFromRoom) {
         throw new AppError(403, 'ROOM_BANNED', 'You have been removed from this room.');
+      }
+      if (!room.myRole) {
+        throw new AppError(403, 'NOT_ROOM_MEMBER', 'Join the room before viewing chat messages.');
       }
       return listRoomMessages(pool, roomId, request.authUser!.userId, query);
     },
@@ -400,6 +408,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     async (request, reply) => {
       const { roomId } = roomIdParamSchema.parse(request.params);
       const body = sendMessageSchema.parse(request.body);
+      const idempotencyKey = readIdempotencyKey(request, body.idempotencyKey);
       const room = await getRoomDetail(pool, roomId, request.authUser!.userId);
       if (!room || room.status !== 'live') {
         throw new AppError(404, 'ROOM_NOT_FOUND', 'Live room not found.');
@@ -410,12 +419,18 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
       if (!room.myRole) {
         throw new AppError(403, 'NOT_ROOM_MEMBER', 'Join the room before sending chat messages.');
       }
-      const message = await insertRoomMessage(pool, {
+      const result = await insertRoomMessageResult(pool, {
         roomId,
         senderUserId: request.authUser!.userId,
         body: body.body,
+        idempotencyKey,
       });
-      return reply.code(201).send({ message });
+
+      if (result.created && realtimeHub) {
+        void realtimeHub.broadcastRoomMessage(roomId, result.message, result.cursor).catch(() => {});
+      }
+
+      return reply.code(result.created ? 201 : 200).send({ message: result.message });
     },
   );
 
@@ -505,5 +520,8 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     env,
     livekitAdapter,
     requireUserAuth,
+    onParticipantRemoved: (roomId, userId, reason) => {
+      realtimeHub?.unsubscribeUserFromRoom(userId, roomId, reason);
+    },
   });
 }

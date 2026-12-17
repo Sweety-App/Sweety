@@ -13,14 +13,14 @@ export type ApiErrorCategory =
 
 export interface ConfigValidationIssue {
   code:
-    | 'MISSING_API_URL'
-    | 'EMPTY_API_URL'
-    | 'INVALID_URL_FORMAT'
-    | 'INVALID_PROTOCOL'
-    | 'LOCALHOST_ON_ANDROID'
-    | 'EMULATOR_LOOPBACK_NOTICE'
-    | 'CLEARTEXT_HTTP_NOTICE'
-    | 'WS_HOST_MISMATCH';
+  | 'MISSING_API_URL'
+  | 'EMPTY_API_URL'
+  | 'INVALID_URL_FORMAT'
+  | 'INVALID_PROTOCOL'
+  | 'LOCALHOST_ON_ANDROID'
+  | 'EMULATOR_LOOPBACK_NOTICE'
+  | 'CLEARTEXT_HTTP_NOTICE'
+  | 'WS_HOST_MISMATCH';
   severity: 'error' | 'warning';
   message: string;
 }
@@ -71,7 +71,7 @@ const SENSITIVE_BODY_KEYS = new Set([
 export function sanitizeUrlForLog(rawUrl: string): string {
   return rawUrl
     .replace(/(\/(?:room-invitations|voice-room-invitations)\/)[^/?#]+/gi, '$1[REDACTED]')
-    .replace(/([?&]invitationToken=)[^&#]+/gi, '$1[REDACTED]');
+    .replace(/([?&](?:invitationToken|token|accessToken|access_token)=)[^&#]+/gi, '$1[REDACTED]');
 }
 
 const MAX_LOG_ENTRIES = 50;

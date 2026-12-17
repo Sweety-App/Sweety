@@ -1,134 +1,120 @@
-import React, { useMemo, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
-import { MessageSquare, UserCheck, Users } from 'lucide-react-native';
-import { colors, fontWeights, iconTokens, radii, spacing, typography } from '@/constants/theme';
-import { type DmThreadSummary } from '@/types/api';
-import { api, getErrorMessage } from '@/services/api';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import { useMessaging } from '@/context/messaging';
+import { useSession } from '@/context/session';
+import { DmThreadCard } from '@/screens/messages-inbox/DmThreadCard';
+import { MessagesInboxHeader } from '@/screens/messages-inbox/MessagesInboxHeader';
 import {
-  AppButton,
-  AppInput,
-  Avatar,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-  ScreenHeader,
-  ScreenShell,
-} from '@/components/ui';
+  InboxEmptyState,
+  InboxErrorCard,
+  InboxLoadingView,
+  InboxRequestsBanner,
+} from '@/screens/messages-inbox/MessagesInboxStates';
+import { api, getErrorMessage } from '@/services/api';
+import { colors, fontWeights, layoutTokens, motion, radii, spacing, typography } from '@/theme';
+import type { DmThreadSummary } from '@/types/api';
 
 export default function MessagesInboxScreen() {
   const router = useRouter();
+  const { isAuthenticated } = useSession();
+  const { connectionState, reconnectRealtime } = useMessaging();
+
   const [filter, setFilter] = useState('');
+  const [extraThreads, setExtraThreads] = useState<DmThreadSummary[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null | undefined>(undefined);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const threadsQuery = useQuery({
     queryKey: ['dm', 'threads'],
-    queryFn: api.listDmThreads,
+    queryFn: () => api.listDmThreads(),
+    enabled: isAuthenticated,
+    refetchInterval: connectionState === 'connected' ? false : 15_000,
   });
 
   const requestsQuery = useQuery({
     queryKey: ['friends', 'requests'],
     queryFn: api.listFriendRequests,
+    enabled: isAuthenticated,
+    staleTime: 30_000,
   });
 
+  const effectiveCursor =
+    nextCursor !== undefined ? nextCursor : (threadsQuery.data?.nextCursor ?? null);
+
+  const combinedThreads = useMemo(() => {
+    const firstPage = threadsQuery.data?.threads ?? [];
+    const seen = new Set<string>();
+    const merged: DmThreadSummary[] = [];
+    for (const t of [...firstPage, ...extraThreads]) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      merged.push(t);
+    }
+    return merged;
+  }, [threadsQuery.data?.threads, extraThreads]);
+
+  const totalUnread = useMemo(
+    () => combinedThreads.reduce((sum, item) => sum + item.unreadCount, 0),
+    [combinedThreads],
+  );
+
   const filteredThreads = useMemo(() => {
-    const items = threadsQuery.data?.threads ?? [];
     const q = filter.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
+    if (!q) return combinedThreads;
+    return combinedThreads.filter(
       (t) =>
         t.peer.displayName.toLowerCase().includes(q) || t.peer.username.toLowerCase().includes(q),
     );
-  }, [threadsQuery.data?.threads, filter]);
+  }, [combinedThreads, filter]);
 
-  const incomingCount = requestsQuery.data?.incoming.length ?? 0;
+  const pendingIncomingCount = requestsQuery.data?.incoming.length ?? 0;
 
-  const renderThread = ({ item }: { item: DmThreadSummary }) => (
-    <Pressable
-      onPress={() => router.push({ pathname: '/dm/[threadId]', params: { threadId: item.id } })}
-      accessibilityRole="button"
-      accessibilityLabel={`Open conversation with ${item.peer.displayName}`}
-      style={({ pressed }) => [styles.threadRow, pressed && styles.threadRowPressed]}
-    >
-      <Avatar name={item.peer.displayName} avatarId={item.peer.avatarId} size={44} />
-      <View style={styles.threadBody}>
-        <View style={styles.threadTop}>
-          <Text numberOfLines={1} style={styles.peerName}>
-            {item.peer.displayName}
-          </Text>
-          {item.lastMessageAt ? (
-            <Text style={styles.timeText}>
-              {new Date(item.lastMessageAt).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-            </Text>
-          ) : null}
-        </View>
-        <View style={styles.threadBottom}>
-          <Text numberOfLines={1} style={styles.previewText}>
-            {item.isBlocked
-              ? 'Messaging disabled due to block'
-              : (item.lastMessageBody ?? 'No messages yet')}
-          </Text>
-          {item.unreadCount > 0 ? (
-            <View style={styles.unreadPill}>
-              <Text style={styles.unreadText}>{item.unreadCount}</Text>
-            </View>
-          ) : null}
-        </View>
-      </View>
-    </Pressable>
-  );
+  const handleRefresh = useCallback(async () => {
+    setExtraThreads([]);
+    setNextCursor(undefined);
+    await Promise.all([threadsQuery.refetch(), requestsQuery.refetch()]);
+  }, [threadsQuery, requestsQuery]);
+
+  const handleLoadMore = async () => {
+    if (!effectiveCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await api.listDmThreads({ cursor: effectiveCursor });
+      setExtraThreads((prev) => [...prev, ...page.threads]);
+      setNextCursor(page.nextCursor ?? null);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   return (
-    <ScreenShell>
-      <ScreenHeader
-        title="Messages"
-        showBack={false}
-        right={
-          <View style={styles.headerActions}>
-            <AppButton
-              label={incomingCount > 0 ? `Requests (${incomingCount})` : 'Requests'}
-              variant="subtle"
-              size="sm"
-              icon={
-                <UserCheck
-                  size={16}
-                  strokeWidth={iconTokens.strokeWidth}
-                  color={colors.text.primary}
-                />
-              }
-              onPress={() => router.push('/friends/requests')}
-            />
-            <AppButton
-              label="Friends"
-              variant="secondary"
-              size="sm"
-              icon={
-                <Users size={16} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
-              }
-              onPress={() => router.push('/friends')}
-            />
-          </View>
-        }
+    <StudioBackdrop>
+      <MessagesInboxHeader
+        totalUnread={totalUnread}
+        pendingRequestsCount={pendingIncomingCount}
+        connectionState={connectionState}
+        filterValue={filter}
+        onChangeFilter={setFilter}
+        onOpenRequests={() => router.push('/friends/requests')}
+        onOpenFriends={() => router.push('/friends')}
+        onReconnect={reconnectRealtime}
       />
 
-      <View style={styles.searchBarWrap}>
-        <AppInput
-          value={filter}
-          onChangeText={setFilter}
-          placeholder="Filter conversations..."
-          isSearch
-          onClear={() => setFilter('')}
-        />
-      </View>
-
       {threadsQuery.isPending ? (
-        <LoadingState rows={5} />
+        <InboxLoadingView />
       ) : threadsQuery.isError ? (
-        <ErrorState
-          title="Could not load messages"
+        <InboxErrorCard
           message={getErrorMessage(threadsQuery.error)}
           onRetry={() => void threadsQuery.refetch()}
         />
@@ -136,123 +122,97 @@ export default function MessagesInboxScreen() {
         <FlatList
           data={filteredThreads}
           keyExtractor={(item) => item.id}
-          renderItem={renderThread}
-          contentContainerStyle={
-            filteredThreads.length === 0 ? styles.emptyContainer : styles.listContent
-          }
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl
               refreshing={threadsQuery.isRefetching}
-              onRefresh={() => void threadsQuery.refetch()}
-              tintColor={colors.accent.primary}
+              onRefresh={() => void handleRefresh()}
+              tintColor={colors.accent.primaryText}
             />
           }
+          contentContainerStyle={[
+            styles.listContent,
+            filteredThreads.length === 0 && styles.emptyGrow,
+          ]}
+          ListHeaderComponent={
+            pendingIncomingCount > 0 ? (
+              <InboxRequestsBanner
+                count={pendingIncomingCount}
+                onPress={() => router.push('/friends/requests')}
+              />
+            ) : undefined
+          }
+          renderItem={({ item }) => (
+            <DmThreadCard
+              thread={item}
+              onPress={() =>
+                router.push({ pathname: '/dm/[threadId]', params: { threadId: item.id } })
+              }
+            />
+          )}
+          ListFooterComponent={
+            effectiveCursor ? (
+              <View style={styles.footerWrap}>
+                <Pressable
+                  onPress={() => void handleLoadMore()}
+                  disabled={loadingMore}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.loadMoreBtn, pressed && styles.pressed]}
+                >
+                  {loadingMore ? (
+                    <ActivityIndicator size="small" color={colors.accent.primaryText} />
+                  ) : (
+                    <Text style={styles.loadMoreText}>Load older conversations</Text>
+                  )}
+                </Pressable>
+              </View>
+            ) : undefined
+          }
           ListEmptyComponent={
-            <EmptyState
-              icon={
-                <MessageSquare
-                  size={24}
-                  strokeWidth={iconTokens.strokeWidth}
-                  color={colors.text.muted}
-                />
-              }
-              title={filter.trim() ? 'No matching conversations' : 'No direct messages yet'}
-              body={
-                filter.trim()
-                  ? 'Try clearing your filter to view all message threads.'
-                  : 'Connect with friends or message someone from a voice room to start a conversation.'
-              }
-              actionLabel={filter.trim() ? 'Clear Filter' : 'View Friends'}
-              onAction={() => {
-                if (filter.trim()) setFilter('');
-                else router.push('/friends');
-              }}
+            <InboxEmptyState
+              hasFilter={Boolean(filter.trim())}
+              onClearFilter={() => setFilter('')}
+              onOpenFriends={() => router.push('/friends')}
             />
           }
         />
       )}
-    </ScreenShell>
+    </StudioBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[1],
-  },
-  searchBarWrap: {
-    backgroundColor: colors.bg.surface,
-    paddingHorizontal: spacing[2],
-    paddingVertical: spacing.compact,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border.subtle,
-  },
   listContent: {
-    paddingBottom: spacing[8],
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing.compact,
+    paddingBottom: spacing[6],
+    gap: spacing.compact,
   },
-  emptyContainer: {
+  emptyGrow: {
     flexGrow: 1,
     justifyContent: 'center',
   },
-  threadRow: {
-    backgroundColor: colors.bg.surface,
-    paddingHorizontal: spacing[2],
-    paddingVertical: spacing.compact,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border.subtle,
-    flexDirection: 'row',
+  footerWrap: {
     alignItems: 'center',
-    gap: spacing.compact,
+    paddingVertical: spacing[1],
   },
-  threadRowPressed: {
-    backgroundColor: colors.bg.subtle,
-  },
-  threadBody: {
-    flex: 1,
-    gap: 4,
-  },
-  threadTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[1],
-  },
-  peerName: {
-    flex: 1,
-    fontSize: typography.label.fontSize,
-    fontWeight: fontWeights.semibold,
-    color: colors.text.primary,
-  },
-  timeText: {
-    fontSize: typography.caption.fontSize,
-    color: colors.text.muted,
-    fontVariant: ['tabular-nums'],
-  },
-  threadBottom: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[1],
-  },
-  previewText: {
-    flex: 1,
-    fontSize: typography.body.fontSize,
-    color: colors.text.secondary,
-  },
-  unreadPill: {
-    minWidth: 20,
-    height: 20,
-    paddingHorizontal: 6,
+  loadMoreBtn: {
+    minHeight: 40,
+    paddingHorizontal: spacing[3],
     borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.accent.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  unreadText: {
-    fontSize: 11,
-    fontWeight: fontWeights.semibold,
-    color: colors.text.inverse,
-    fontVariant: ['tabular-nums'],
+  loadMoreText: {
+    ...typography.caption,
+    fontWeight: fontWeights.bold,
+    color: colors.accent.primaryText,
+  },
+  pressed: {
+    opacity: motion.pressFeedback.opacity,
   },
 });

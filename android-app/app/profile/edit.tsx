@@ -68,7 +68,7 @@ export default function EditProfileScreen() {
         <ErrorState
           title="No active profile"
           message="Sign in again to edit your profile details."
-          onRetry={() => router.replace('/(auth)/welcome')}
+          onRetry={() => router.replace('/(auth)')}
         />
       </ScreenShell>
     );

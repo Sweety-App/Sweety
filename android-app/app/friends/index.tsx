@@ -1,9 +1,22 @@
-import React, { useMemo, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useRouter } from 'expo-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { MessageSquare, UserMinus, Users } from 'lucide-react-native';
-import { colors, fontWeights, iconTokens, spacing, typography } from '@/constants/theme';
+import { colors, fontWeights, iconTokens, radii, spacing, typography } from '@/constants/theme';
 import { type FriendItem } from '@/types/api';
 import { api, getErrorMessage } from '@/services/api';
 import {
@@ -19,93 +32,171 @@ import {
   StatusBanner,
 } from '@/components/ui';
 
+const FRIENDS_PAGE_LIMIT = 25;
+
 export default function FriendsListScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState('');
   const [removeTarget, setRemoveTarget] = useState<FriendItem | null>(null);
+  const [openingDmId, setOpeningDmId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
-  const friendsQuery = useQuery({
-    queryKey: ['friends'],
-    queryFn: api.listFriends,
+  const friendsQuery = useInfiniteQuery({
+    queryKey: ['friends', 'paginated'],
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) =>
+      api.listFriends({ cursor: pageParam, limit: FRIENDS_PAGE_LIMIT }),
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+  });
+
+  const requestsQuery = useQuery({
+    queryKey: ['friends', 'requests', 'incoming', 'count'],
+    queryFn: () => api.listIncomingFriendRequests({ limit: 50 }),
+    staleTime: 20_000,
   });
 
   const openThreadMutation = useMutation({
-    mutationFn: (recipientId: string) => api.openDmThread(recipientId),
+    mutationFn: async (recipientId: string) => {
+      setOpeningDmId(recipientId);
+      return api.openDmThread(recipientId);
+    },
     onSuccess: ({ thread }) => {
+      setOpeningDmId(null);
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ['dm', 'threads'] });
       router.push({ pathname: '/dm/[threadId]', params: { threadId: thread.id } });
     },
-    onError: (e) => setActionError(getErrorMessage(e)),
-  });
-
-  const removeFriendMutation = useMutation({
-    mutationFn: (userId: string) => api.removeFriend(userId),
-    onSuccess: () => {
-      setRemoveTarget(null);
-      void queryClient.invalidateQueries({ queryKey: ['friends'] });
-    },
     onError: (e) => {
-      setRemoveTarget(null);
+      setOpeningDmId(null);
       setActionError(getErrorMessage(e));
     },
   });
 
+  const removeFriendMutation = useMutation({
+    mutationFn: (userId: string) => api.removeFriend(userId),
+    onSuccess: (_res, removedUserId) => {
+      const removedName = removeTarget?.displayName;
+      setRemoveTarget(null);
+      setActionError(null);
+      setActionSuccess(
+        removedName ? `Removed ${removedName} from your friends.` : 'Friend removed.',
+      );
+      void queryClient.invalidateQueries({ queryKey: ['friends'] });
+      void queryClient.invalidateQueries({ queryKey: ['users', removedUserId] });
+      void queryClient.invalidateQueries({ queryKey: ['search', 'users'] });
+    },
+    onError: (e) => {
+      setRemoveTarget(null);
+      setActionSuccess(null);
+      setActionError(getErrorMessage(e));
+    },
+  });
+
+  const allFriends = useMemo(() => {
+    const pages = friendsQuery.data?.pages ?? [];
+    const seen = new Set<string>();
+    const list: FriendItem[] = [];
+    for (const page of pages) {
+      for (const friend of page.friends) {
+        if (!seen.has(friend.id)) {
+          seen.add(friend.id);
+          list.push(friend);
+        }
+      }
+    }
+    return list;
+  }, [friendsQuery.data?.pages]);
+
   const friends = useMemo(() => {
-    const items = friendsQuery.data?.friends ?? [];
     const q = filter.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
+    if (!q) return allFriends;
+    return allFriends.filter(
       (f) => f.displayName.toLowerCase().includes(q) || f.username.toLowerCase().includes(q),
     );
-  }, [friendsQuery.data?.friends, filter]);
+  }, [allFriends, filter]);
 
-  const renderFriend = ({ item }: { item: FriendItem }) => (
-    <Pressable
-      onPress={() => router.push({ pathname: '/users/[id]', params: { id: item.id } })}
-      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-    >
-      <Avatar name={item.displayName} avatarId={item.avatarId} size={44} />
-      <View style={styles.copy}>
-        <Text style={styles.name}>{item.displayName}</Text>
-        <Text style={styles.handle}>
-          @{item.username} {item.isOnline ? '· Online' : ''}
-        </Text>
-      </View>
-      <View style={styles.actions}>
-        <Pressable
-          onPress={() => openThreadMutation.mutate(item.id)}
-          accessibilityRole="button"
-          accessibilityLabel={`Message ${item.displayName}`}
-          style={styles.iconBtn}
-        >
-          <MessageSquare
-            size={18}
-            strokeWidth={iconTokens.strokeWidth}
-            color={colors.accent.primary}
-          />
-        </Pressable>
-        <Pressable
-          onPress={() => setRemoveTarget(item)}
-          accessibilityRole="button"
-          accessibilityLabel={`Remove ${item.displayName} from friends`}
-          style={styles.iconBtn}
-        >
-          <UserMinus size={18} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
-        </Pressable>
-      </View>
-    </Pressable>
-  );
+  const incomingCount = requestsQuery.data?.requests.length ?? 0;
+
+  const handleRefresh = useCallback(async () => {
+    setActionError(null);
+    await Promise.all([friendsQuery.refetch(), requestsQuery.refetch()]);
+  }, [friendsQuery, requestsQuery]);
+
+  const renderFriend = ({ item }: { item: FriendItem }) => {
+    const isOpeningDm = openingDmId === item.id;
+    const isBusy = isOpeningDm || removeFriendMutation.isPending;
+
+    return (
+      <Pressable
+        onPress={() => router.push({ pathname: '/users/[id]', params: { id: item.id } })}
+        accessibilityRole="button"
+        accessibilityLabel={`Open profile for ${item.displayName}`}
+        style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+      >
+        <Avatar name={item.displayName} avatarId={item.avatarId} size={44} />
+        <View style={styles.copy}>
+          <View style={styles.nameRow}>
+            <Text numberOfLines={1} style={styles.name}>
+              {item.displayName}
+            </Text>
+            {item.isOnline ? (
+              <View style={styles.onlineBadge}>
+                <View style={styles.onlineDot} />
+                <Text style={styles.onlineText}>Online</Text>
+              </View>
+            ) : null}
+          </View>
+          <Text numberOfLines={1} style={styles.handle}>
+            @{item.username}
+          </Text>
+        </View>
+        <View style={styles.actions}>
+          <Pressable
+            onPress={() => {
+              if (!isBusy) openThreadMutation.mutate(item.id);
+            }}
+            disabled={isBusy}
+            accessibilityRole="button"
+            accessibilityLabel={`Message ${item.displayName}`}
+            style={[styles.iconBtn, isBusy && styles.iconBtnDisabled]}
+          >
+            {isOpeningDm ? (
+              <ActivityIndicator size="small" color={colors.accent.primary} />
+            ) : (
+              <MessageSquare
+                size={18}
+                strokeWidth={iconTokens.strokeWidth}
+                color={colors.accent.primary}
+              />
+            )}
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              if (!isBusy) setRemoveTarget(item);
+            }}
+            disabled={isBusy}
+            accessibilityRole="button"
+            accessibilityLabel={`Remove ${item.displayName} from friends`}
+            style={[styles.iconBtn, isBusy && styles.iconBtnDisabled]}
+          >
+            <UserMinus size={18} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
+          </Pressable>
+        </View>
+      </Pressable>
+    );
+  };
 
   return (
     <ScreenShell>
       <ScreenHeader
-        title="Friends"
+        title={`Friends${allFriends.length > 0 ? ` (${allFriends.length})` : ''}`}
         fallbackRoute="/(tabs)/messages"
         right={
           <AppButton
-            label="Requests"
-            variant="subtle"
+            label={incomingCount > 0 ? `Requests (${incomingCount})` : 'Requests'}
+            variant={incomingCount > 0 ? 'primary' : 'subtle'}
             size="sm"
             onPress={() => router.push('/friends/requests')}
           />
@@ -127,6 +218,11 @@ export default function FriendsListScreen() {
           <StatusBanner tone="danger" message={actionError} />
         </View>
       ) : null}
+      {actionSuccess ? (
+        <View style={styles.bannerWrap}>
+          <StatusBanner tone="live" message={actionSuccess} />
+        </View>
+      ) : null}
 
       {friendsQuery.isPending ? (
         <LoadingState rows={5} />
@@ -142,12 +238,34 @@ export default function FriendsListScreen() {
           keyExtractor={(item) => item.id}
           renderItem={renderFriend}
           contentContainerStyle={friends.length === 0 ? styles.emptyGrow : undefined}
+          onEndReachedThreshold={0.35}
+          onEndReached={() => {
+            if (friendsQuery.hasNextPage && !friendsQuery.isFetchingNextPage) {
+              void friendsQuery.fetchNextPage();
+            }
+          }}
           refreshControl={
             <RefreshControl
               refreshing={friendsQuery.isRefetching}
-              onRefresh={() => void friendsQuery.refetch()}
+              onRefresh={() => void handleRefresh()}
               tintColor={colors.accent.primary}
             />
+          }
+          ListFooterComponent={
+            friendsQuery.isFetchingNextPage ? (
+              <View style={styles.footerLoader}>
+                <ActivityIndicator size="small" color={colors.accent.primary} />
+              </View>
+            ) : friendsQuery.hasNextPage && allFriends.length > 0 ? (
+              <View style={styles.footerLoader}>
+                <AppButton
+                  label="Load more friends"
+                  variant="subtle"
+                  size="sm"
+                  onPress={() => void friendsQuery.fetchNextPage()}
+                />
+              </View>
+            ) : undefined
           }
           ListEmptyComponent={
             <EmptyState
@@ -173,9 +291,13 @@ export default function FriendsListScreen() {
         confirmLabel="Remove Friend"
         loading={removeFriendMutation.isPending}
         onConfirm={() => {
-          if (removeTarget) removeFriendMutation.mutate(removeTarget.id);
+          if (removeTarget && !removeFriendMutation.isPending) {
+            removeFriendMutation.mutate(removeTarget.id);
+          }
         }}
-        onCancel={() => setRemoveTarget(null)}
+        onCancel={() => {
+          if (!removeFriendMutation.isPending) setRemoveTarget(null);
+        }}
       />
     </ScreenShell>
   );
@@ -210,10 +332,36 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 2,
   },
+  nameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   name: {
     fontSize: typography.label.fontSize,
     fontWeight: fontWeights.semibold,
     color: colors.text.primary,
+    flexShrink: 1,
+  },
+  onlineBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(36, 214, 181, 0.14)',
+    borderRadius: radii.full,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  onlineDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.status.live,
+  },
+  onlineText: {
+    fontSize: 10,
+    fontWeight: fontWeights.bold,
+    color: colors.status.live,
   },
   handle: {
     fontSize: typography.caption.fontSize,
@@ -228,6 +376,13 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  iconBtnDisabled: {
+    opacity: 0.45,
+  },
+  footerLoader: {
+    paddingVertical: spacing[2],
+    alignItems: 'center',
   },
   emptyGrow: {
     flexGrow: 1,

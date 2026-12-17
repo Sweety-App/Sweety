@@ -75,7 +75,7 @@ describe('adminRequest client', () => {
   it('validates admin login and wallet adjustment schemas locally', () => {
     expect(
       adminLoginSchema.safeParse({
-        email: 'admin@cadencevoice.app',
+        email: 'admin@sweety.app',
         password: 'strong-password',
       }).success,
     ).toBe(true);

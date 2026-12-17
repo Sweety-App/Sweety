@@ -69,13 +69,13 @@ export default function ResolveRoomInvitationScreen() {
   if (!isAuthenticated) {
     return (
       <ScreenShell>
-        <ScreenHeader title="Private Room Invite" fallbackRoute="/(auth)/welcome" />
+        <ScreenHeader title="Private Room Invite" fallbackRoute="/(auth)" />
         <EmptyState
           icon={<Lock size={24} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />}
           title="Sign in to accept invitation"
-          body="Sign in with your phone number to verify your invitation and join this voice room."
+          body="Sign in with your account to verify your invitation and join this voice room."
           actionLabel="Sign In"
-          onAction={() => router.replace('/(auth)/phone-login')}
+          onAction={() => router.replace('/(auth)')}
         />
       </ScreenShell>
     );

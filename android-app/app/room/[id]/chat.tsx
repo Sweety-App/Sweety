@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -11,14 +11,17 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronUp, MessageSquare, RefreshCw, WifiOff } from 'lucide-react-native';
+import { ChevronUp, MessageSquare, RefreshCw, ShieldAlert, WifiOff } from 'lucide-react-native';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import { useMessaging } from '@/context/messaging';
 import { useSession } from '@/context/session';
 import { RoomChatBubble } from '@/screens/room-chat/RoomChatBubble';
 import { RoomChatComposer } from '@/screens/room-chat/RoomChatComposer';
 import { RoomChatHeader } from '@/screens/room-chat/RoomChatHeader';
-import { api, getErrorMessage } from '@/services/api';
+import { RoomMessageActionSheet } from '@/screens/room-chat/RoomMessageActionSheet';
+import { ApiError, api, getErrorMessage } from '@/services/api';
+import { mergeRoomMessages } from '@/services/realtime/messageOutbox';
 import {
   colors,
   fontWeights,
@@ -37,19 +40,48 @@ export default function RoomChatScreen() {
   const queryClient = useQueryClient();
   const { id = '' } = useLocalSearchParams<{ id: string }>();
   const { user } = useSession();
+  const {
+    connectionState,
+    outbox,
+    confirmedKeys,
+    subscribeRoom,
+    unsubscribeRoom,
+    updateRoomSyncCursor,
+    sendRoomMessageOptimistic,
+    retryRoomMessage,
+    dismissFailedRoomMessage,
+    reconnectRealtime,
+  } = useMessaging();
 
   const [draft, setDraft] = useState('');
   const [olderMessages, setOlderMessages] = useState<RoomChatMessage[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null | undefined>(undefined);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [loadEarlierError, setLoadEarlierError] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<RoomChatMessage | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const listRef = useRef<FlatList<RoomChatMessage> | null>(null);
 
   const messagesQuery = useQuery({
     queryKey: ['room', id, 'messages'],
     queryFn: () => api.listRoomMessages(id),
     enabled: Boolean(id),
-    refetchInterval: 4000,
+    refetchInterval: connectionState === 'connected' ? false : 6000,
   });
+
+  useEffect(() => {
+    if (!id) return;
+    subscribeRoom(id, messagesQuery.data?.syncCursor ?? null);
+    return () => {
+      unsubscribeRoom(id);
+    };
+  }, [id, subscribeRoom, unsubscribeRoom]);
+
+  useEffect(() => {
+    if (id && messagesQuery.data?.syncCursor) {
+      updateRoomSyncCursor(id, messagesQuery.data.syncCursor);
+    }
+  }, [id, messagesQuery.data?.syncCursor, updateRoomSyncCursor]);
 
   const effectiveCursor =
     nextCursor !== undefined ? nextCursor : (messagesQuery.data?.nextCursor ?? null);
@@ -59,7 +91,7 @@ export default function RoomChatScreen() {
     setLoadingOlder(true);
     setLoadEarlierError(null);
     try {
-      const page = await api.listRoomMessages(id, effectiveCursor);
+      const page = await api.listRoomMessages(id, { cursor: effectiveCursor });
       setOlderMessages((prev) => [...page.messages, ...prev]);
       setNextCursor(page.nextCursor ?? null);
     } catch (error) {
@@ -69,36 +101,58 @@ export default function RoomChatScreen() {
     }
   };
 
-  const sendMutation = useMutation({
-    mutationFn: () => api.sendRoomMessage(id, draft.trim()),
+  const blockMutation = useMutation({
+    mutationFn: (targetUserId: string) => api.blockUser(targetUserId),
     onSuccess: () => {
-      setDraft('');
+      setActionMessage(null);
+      setActionError(null);
       void queryClient.invalidateQueries({ queryKey: ['room', id, 'messages'] });
+      void queryClient.invalidateQueries({ queryKey: ['dm', 'threads'] });
+      void queryClient.invalidateQueries({ queryKey: ['blocks'] });
+    },
+    onError: (err) => {
+      setActionMessage(null);
+      setActionError(getErrorMessage(err));
     },
   });
 
+  const handleSend = () => {
+    const clean = draft.trim();
+    const check = sendMessageSchema.safeParse({ body: clean });
+    if (!check.success) return;
+    setDraft('');
+    setActionError(null);
+    void sendRoomMessageOptimistic(id, clean).then(() => {
+      listRef.current?.scrollToEnd({ animated: true });
+    });
+  };
+
   const parsed = sendMessageSchema.safeParse({ body: draft.trim() });
 
-  const messages = useMemo(() => {
-    const latest = messagesQuery.data?.messages ?? [];
-    const seen = new Set<string>();
-    const combined: RoomChatMessage[] = [];
-    for (const msg of [...olderMessages, ...latest]) {
-      if (seen.has(msg.id)) continue;
-      seen.add(msg.id);
-      combined.push(msg);
-    }
-    return combined;
-  }, [olderMessages, messagesQuery.data?.messages]);
+  const messages = useMemo(
+    () =>
+      mergeRoomMessages(
+        olderMessages,
+        messagesQuery.data?.messages ?? [],
+        outbox.room[id] ?? [],
+        confirmedKeys,
+      ),
+    [olderMessages, messagesQuery.data?.messages, outbox.room, id, confirmedKeys],
+  );
 
-  const combinedErrorText = sendMutation.isError
-    ? getErrorMessage(sendMutation.error)
-    : loadEarlierError;
+  const isForbidden =
+    messagesQuery.isError &&
+    messagesQuery.error instanceof ApiError &&
+    (messagesQuery.error.status === 403 || messagesQuery.error.status === 404);
+
+  const combinedErrorText = actionError ?? loadEarlierError;
 
   return (
     <StudioBackdrop>
       <RoomChatHeader
         messageCount={messages.length}
+        connectionState={connectionState}
+        onReconnect={reconnectRealtime}
         onBack={() =>
           router.canGoBack()
             ? router.back()
@@ -118,21 +172,32 @@ export default function RoomChatScreen() {
         ) : messagesQuery.isError ? (
           <View style={styles.statePad}>
             <View style={styles.errorCard}>
-              <WifiOff size={24} color={colors.status.danger} />
-              <Text style={styles.stateTitle}>Could not load room chat</Text>
+              {isForbidden ? (
+                <ShieldAlert size={24} color={colors.accent.highlight} />
+              ) : (
+                <WifiOff size={24} color={colors.status.danger} />
+              )}
+              <Text style={styles.stateTitle}>
+                {isForbidden ? 'Room chat unavailable' : 'Could not load room chat'}
+              </Text>
               <Text style={styles.stateBody}>{getErrorMessage(messagesQuery.error)}</Text>
               <Pressable
-                onPress={() => void messagesQuery.refetch()}
+                onPress={() =>
+                  isForbidden
+                    ? router.replace({ pathname: '/room/[id]/preview', params: { id } })
+                    : void messagesQuery.refetch()
+                }
                 accessibilityRole="button"
                 style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
               >
                 <RefreshCw size={15} color={colors.text.primary} />
-                <Text style={styles.retryText}>Retry</Text>
+                <Text style={styles.retryText}>{isForbidden ? 'View Room' : 'Retry'}</Text>
               </Pressable>
             </View>
           </View>
         ) : (
           <FlatList
+            ref={listRef}
             data={messages}
             keyExtractor={(item) => item.id}
             keyboardShouldPersistTaps="handled"
@@ -148,15 +213,12 @@ export default function RoomChatScreen() {
                 onPressAvatar={(uid) =>
                   router.push({ pathname: '/users/[id]', params: { id: uid } })
                 }
-                onPressReport={(msg) =>
-                  router.push({
-                    pathname: '/settings/report',
-                    params: {
-                      targetType: 'room_message',
-                      targetId: msg.id,
-                      targetLabel: `${msg.sender.displayName}: ${msg.body.slice(0, 40)}`,
-                    },
-                  })
+                onPressReport={(msg) => setActionMessage(msg)}
+                onPressRetry={(msg) =>
+                  msg.idempotencyKey ? void retryRoomMessage(id, msg.idempotencyKey) : undefined
+                }
+                onPressDismiss={(msg) =>
+                  msg.idempotencyKey ? dismissFailedRoomMessage(id, msg.idempotencyKey) : undefined
                 }
               />
             )}
@@ -211,17 +273,39 @@ export default function RoomChatScreen() {
 
         <RoomChatComposer
           draft={draft}
-          canSend={parsed.success}
-          sending={sendMutation.isPending}
+          canSend={parsed.success && !isForbidden}
+          sending={false}
           errorText={combinedErrorText}
           onChangeDraft={(text) => {
             setDraft(text);
-            if (sendMutation.isError) sendMutation.reset();
+            if (actionError) setActionError(null);
             if (loadEarlierError) setLoadEarlierError(null);
           }}
-          onSend={() => sendMutation.mutate()}
+          onSend={handleSend}
         />
       </KeyboardAvoidingView>
+
+      <RoomMessageActionSheet
+        message={actionMessage}
+        blocking={blockMutation.isPending}
+        onClose={() => setActionMessage(null)}
+        onViewProfile={(uid) => {
+          setActionMessage(null);
+          router.push({ pathname: '/users/[id]', params: { id: uid } });
+        }}
+        onReportMessage={(msg) => {
+          setActionMessage(null);
+          router.push({
+            pathname: '/settings/report',
+            params: {
+              targetType: 'room_message',
+              targetId: msg.id,
+              targetLabel: `${msg.sender.displayName}: ${msg.body.slice(0, 40)}`,
+            },
+          });
+        }}
+        onBlockSender={(msg) => blockMutation.mutate(msg.sender.id)}
+      />
     </StudioBackdrop>
   );
 }
