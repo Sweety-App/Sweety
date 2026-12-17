@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "691615625905",
+    "project_id": "sweety-6a2f2",
+    "storage_bucket": "sweety-6a2f2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:691615625905:android:8177750f2f3faf73aa6890",
+        "android_client_info": {
+          "package_name": "sweety.com"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCQFREoz4wSxSHzvONCvhGw9VyD4eugxrY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
