@@ -1,6 +1,6 @@
-# Sweety Backend (`backend/`)
+# Tweo Backend (`backend/`)
 
-Standalone Node.js + Fastify + TypeScript API server, WebSocket gateway, LiveKit token/webhook coordinator, and PostgreSQL (`pg`) persistence layer for the Sweety social voice platform. Runs independently of `android-app/` and `website/`.
+Standalone Node.js + Fastify + TypeScript API server, WebSocket gateway, LiveKit token/webhook coordinator, and PostgreSQL (`pg`) persistence layer for the Tweo social voice platform. Runs independently of `android-app/` and `website/`.
 
 ## Stack
 

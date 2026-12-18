@@ -23,7 +23,7 @@ import {
 } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
 
-const ADMIN_SESSION_COOKIE = 'sweety_admin_session';
+const ADMIN_SESSION_COOKIE = 'tweo_admin_session';
 const ADMIN_SESSION_TTL_MS = 12 * 3_600_000;
 
 export function hashAdminPassword(password: string): string {
@@ -61,7 +61,7 @@ function parseCookieHeader(cookieHeader: string | undefined, name: string): stri
   return null;
 }
 
-function extractAdminSessionToken(request: FastifyRequest): string | null {
+export function extractAdminSessionToken(request: FastifyRequest): string | null {
   const headerToken = request.headers['x-admin-session'];
   if (typeof headerToken === 'string' && headerToken.trim()) {
     return headerToken.trim();
@@ -72,6 +72,30 @@ function extractAdminSessionToken(request: FastifyRequest): string | null {
     if (match?.[1]) return match[1].trim();
   }
   return parseCookieHeader(request.headers.cookie, ADMIN_SESSION_COOKIE);
+}
+
+export function createRequireAdminPermission(pool: Pool) {
+  return (permission: string, requireFullAdminRole = false) => {
+    return async (
+      request: FastifyRequest & { adminOperator?: AdminSessionUser & { permissions: string[] } },
+    ) => {
+      const token = extractAdminSessionToken(request);
+      if (!token) {
+        throw new AppError(401, 'ADMIN_UNAUTHORIZED', 'Administrator authentication required.');
+      }
+      const operator = await getAdminBySessionToken(pool, token);
+      if (!operator) {
+        throw new AppError(401, 'ADMIN_UNAUTHORIZED', 'Invalid or expired administrator session.');
+      }
+      if (requireFullAdminRole && operator.role !== 'admin') {
+        throw new AppError(403, 'ADMIN_ROLE_REQUIRED', 'Full admin role is required.');
+      }
+      if (!operator.permissions.includes(permission)) {
+        throw new AppError(403, 'FORBIDDEN', 'Missing required administrative permission.');
+      }
+      request.adminOperator = operator;
+    };
+  };
 }
 
 const userIdParamSchema = z.object({
@@ -122,27 +146,7 @@ export function registerAdminEconomyRoutes(
 ): void {
   const { pool, env } = deps;
 
-  const requireAdminPermission = (permission: string, requireFullAdminRole = false) => {
-    return async (
-      request: FastifyRequest & { adminOperator?: AdminSessionUser & { permissions: string[] } },
-    ) => {
-      const token = extractAdminSessionToken(request);
-      if (!token) {
-        throw new AppError(401, 'ADMIN_UNAUTHORIZED', 'Administrator authentication required.');
-      }
-      const operator = await getAdminBySessionToken(pool, token);
-      if (!operator) {
-        throw new AppError(401, 'ADMIN_UNAUTHORIZED', 'Invalid or expired administrator session.');
-      }
-      if (requireFullAdminRole && operator.role !== 'admin') {
-        throw new AppError(403, 'ADMIN_ROLE_REQUIRED', 'Full admin role is required.');
-      }
-      if (!operator.permissions.includes(permission)) {
-        throw new AppError(403, 'FORBIDDEN', 'Missing required administrative permission.');
-      }
-      request.adminOperator = operator;
-    };
-  };
+  const requireAdminPermission = createRequireAdminPermission(pool);
 
   app.post('/api/v1/admin/auth/login', async (request, reply) => {
     const body = adminLoginSchema.parse(request.body);

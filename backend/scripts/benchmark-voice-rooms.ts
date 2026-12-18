@@ -58,7 +58,7 @@ async function seedUsers(
 async function main(): Promise<void> {
   const env = parseEnv({
     NODE_ENV: 'test',
-    DATABASE_URL: `postgresql://postgres:postgres_bench_pw@127.0.0.1:${BENCHMARK_PORT}/sweety_bench`,
+    DATABASE_URL: `postgresql://postgres:postgres_bench_pw@127.0.0.1:${BENCHMARK_PORT}/tweo_bench`,
     JWT_ACCESS_SECRET: 'bench-access-secret-minimum-32-chars!!',
     JWT_REFRESH_SECRET: 'bench-refresh-secret-minimum-32-chars!!',
     OTP_PROVIDER: 'dev',
@@ -67,7 +67,7 @@ async function main(): Promise<void> {
     LIVEKIT_API_SECRET: 'bench_livekit_secret_minimum_32_characters',
   });
 
-  const pgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sweety-lk-bench-'));
+  const pgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tweo-lk-bench-'));
   const pg = new EmbeddedPostgres({
     databaseDir: pgDir,
     user: 'postgres',
@@ -75,7 +75,7 @@ async function main(): Promise<void> {
     port: BENCHMARK_PORT,
     persistent: false,
     initdbFlags: ['--encoding=UTF8', '--locale=C'],
-    onLog: () => {},
+    onLog: () => { },
   });
 
   await pg.initialise();
@@ -84,9 +84,9 @@ async function main(): Promise<void> {
   const adminPool = new Pool({
     connectionString: `postgresql://postgres:postgres_bench_pw@127.0.0.1:${BENCHMARK_PORT}/postgres`,
   });
-  await adminPool.query(`CREATE DATABASE sweety_bench`);
+  await adminPool.query(`CREATE DATABASE tweo_bench`);
   const pool = new Pool({
-    connectionString: `postgresql://postgres:postgres_bench_pw@127.0.0.1:${BENCHMARK_PORT}/sweety_bench`,
+    connectionString: `postgresql://postgres:postgres_bench_pw@127.0.0.1:${BENCHMARK_PORT}/tweo_bench`,
     max: 30,
   });
 
@@ -94,11 +94,11 @@ async function main(): Promise<void> {
   const baseAdapter = createLiveKitAdapter(env);
   const mockSfuAdapter: LiveKitAdapter = {
     ...baseAdapter,
-    ensureRoomCreated: async () => {},
-    updateParticipantPermissions: async () => {},
-    muteParticipantAudio: async () => {},
-    removeParticipant: async () => {},
-    deleteRoom: async () => {},
+    ensureRoomCreated: async () => { },
+    updateParticipantPermissions: async () => { },
+    muteParticipantAudio: async () => { },
+    removeParticipant: async () => { },
+    deleteRoom: async () => { },
   };
 
   const app = buildApp({
@@ -204,7 +204,7 @@ async function main(): Promise<void> {
     await pool.end();
     await adminPool.end();
     await pg.stop();
-    await fs.rm(pgDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(pgDir, { recursive: true, force: true }).catch(() => { });
   }
 }
 

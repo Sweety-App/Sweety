@@ -169,7 +169,7 @@ describe('Phase 10 LiveKit Voice Rooms: Tokens, Roles, Moderation, Webhooks & Ro
         headers: { authorization: `Bearer ${host.accessToken}` },
         payload: {
           title: 'Token Security Lounge',
-          category: 'TECH',
+          category: 'FRIENDSHIP',
           visibility: 'PUBLIC',
           maxSpeakers: 6,
           maxParticipants: 30,

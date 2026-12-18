@@ -148,13 +148,14 @@ describe('Room creation, lifecycle, capacity, access, and expiration integration
 
       // Server rejects invalid fields and client-supplied roles / participant counts
       for (const badBody of [
-        { title: 'ab', category: 'tech', maxSpeakers: 4 },
+        { title: 'ab', category: 'friendship', maxSpeakers: 4 },
         { title: 'Valid Room', category: 'invalid_cat', maxSpeakers: 4 },
-        { title: 'Valid Room', category: 'tech', maxSpeakers: 4, maxParticipants: 3 },
-        { title: 'Valid Room', category: 'tech', maxSpeakers: 4, maxParticipants: 999 },
-        { title: 'Valid Room', category: 'tech', maxSpeakers: 4, role: 'admin' },
-        { title: 'Valid Room', category: 'tech', maxSpeakers: 4, participantCount: 99 },
-        { title: 'Valid Room', category: 'tech', maxSpeakers: 4, status: 'live' },
+        { title: 'Valid Room', category: 'tech', maxSpeakers: 4 },
+        { title: 'Valid Room', category: 'friendship', maxSpeakers: 4, maxParticipants: 3 },
+        { title: 'Valid Room', category: 'friendship', maxSpeakers: 4, maxParticipants: 999 },
+        { title: 'Valid Room', category: 'friendship', maxSpeakers: 4, role: 'admin' },
+        { title: 'Valid Room', category: 'friendship', maxSpeakers: 4, participantCount: 99 },
+        { title: 'Valid Room', category: 'friendship', maxSpeakers: 4, status: 'live' },
       ]) {
         const res = await app.inject({
           method: 'POST',
@@ -173,7 +174,7 @@ describe('Room creation, lifecycle, capacity, access, and expiration integration
         payload: {
           title: 'Lifecycle Design Session',
           topicNote: 'Testing two-step create and activate transitions',
-          category: 'tech',
+          category: 'friendship',
           language: 'English',
           isPublic: true,
           maxSpeakers: 2,
@@ -472,7 +473,7 @@ describe('Room creation, lifecycle, capacity, access, and expiration integration
         payload: {
           title: 'Backstage Founders Sync',
           topicNote: 'Private roadmap chat',
-          category: 'tech',
+          category: 'friendship',
           isPublic: false,
           maxSpeakers: 4,
           maxParticipants: 10,

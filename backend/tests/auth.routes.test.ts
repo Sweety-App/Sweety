@@ -137,7 +137,7 @@ describe('Firebase authentication environment & Admin SDK token verification', (
 
     mockAdminVerifyIdToken.mockResolvedValueOnce({
       uid: 'fb_uid_missing_provider',
-      email: 'noprovider@sweety.app',
+      email: 'noprovider@tweo.app',
     });
     await expect(
       verifyFirebaseIdTokenWithAdmin('missing-provider-token-12345', env),
@@ -186,7 +186,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
         port: TEST_PORT,
         persistent: false,
         initdbFlags: ['--encoding=UTF8', '--locale=C'],
-        onLog: () => {},
+        onLog: () => { },
       });
       await embeddedPg.initialise();
       await embeddedPg.start();
@@ -208,11 +208,11 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
   afterAll(async () => {
     if (pool) await pool.end();
     if (adminPool) {
-      await adminPool.query(`DROP DATABASE IF EXISTS ${testDbName}`).catch(() => {});
+      await adminPool.query(`DROP DATABASE IF EXISTS ${testDbName}`).catch(() => { });
       await adminPool.end();
     }
     if (embeddedPg) await embeddedPg.stop();
-    if (pgDataDir) await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => {});
+    if (pgDataDir) await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => { });
   }, 30_000);
 
   beforeEach(() => {
@@ -352,7 +352,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
 
       mockAdminVerifyIdToken.mockResolvedValueOnce({
         uid: 'fb_missing_provider_user',
-        email: 'missing@sweety.app',
+        email: 'missing@tweo.app',
         email_verified: true,
       });
       const missingProviderHttpRes = await app.inject({
@@ -695,7 +695,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
     try {
       mockAdminVerifyIdToken.mockResolvedValueOnce({
         uid: 'fb_google_e2e_no_phone',
-        email: 'e2e.google@sweety.app',
+        email: 'e2e.google@tweo.app',
         email_verified: true,
         name: 'E2E Google User',
         picture: 'https://lh3.googleusercontent.com/e2e.png',
@@ -722,7 +722,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
       // Re-login with Google returns the same PostgreSQL user ID and does not duplicate users
       mockAdminVerifyIdToken.mockResolvedValueOnce({
         uid: 'fb_google_e2e_no_phone',
-        email: 'e2e.google@sweety.app',
+        email: 'e2e.google@tweo.app',
         email_verified: true,
         name: 'E2E Google User',
         firebase: { sign_in_provider: 'google.com' },
@@ -759,7 +759,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
       // 1. Direct Firebase Bearer token on /api/v1/users/me provisions user in PG automatically via middleware
       mockAdminVerifyIdToken.mockResolvedValueOnce({
         uid: 'fb_bearer_direct_1',
-        email: 'BearerUser@Sweety.App',
+        email: 'BearerUser@Tweo.App',
         email_verified: true,
         name: 'Bearer Member',
         picture: 'https://lh3.googleusercontent.com/bearer.jpg',
@@ -781,14 +781,14 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
         coinBalance: number;
       };
       expect(createdMe.firebaseUid).toBe('fb_bearer_direct_1');
-      expect(createdMe.email).toBe('beareruser@sweety.app');
+      expect(createdMe.email).toBe('beareruser@tweo.app');
       expect(createdMe.authProvider).toBe('google');
       expect(createdMe.coinBalance).toBe(1000);
 
       // 2. Rejects unverified password Firebase Bearer token on protected routes
       mockAdminVerifyIdToken.mockResolvedValueOnce({
         uid: 'fb_bearer_unverified_pw',
-        email: 'pending@sweety.app',
+        email: 'pending@tweo.app',
         email_verified: false,
         firebase: { sign_in_provider: 'password' },
       });
@@ -822,7 +822,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
       // 4. Subsequent PATCH with same Firebase UID preserves user ID (no duplicate rows) and ignores client UID injection
       mockAdminVerifyIdToken.mockResolvedValueOnce({
         uid: 'fb_bearer_direct_1',
-        email: 'beareruser@sweety.app',
+        email: 'beareruser@tweo.app',
         email_verified: true,
         firebase: { sign_in_provider: 'google.com' },
       });
@@ -846,7 +846,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
       // 5. Account deletion scrubs PII, unlinks Firebase UID, and keeps wallet audit rows intact
       mockAdminVerifyIdToken.mockResolvedValueOnce({
         uid: 'fb_bearer_direct_1',
-        email: 'beareruser@sweety.app',
+        email: 'beareruser@tweo.app',
         email_verified: true,
         firebase: { sign_in_provider: 'google.com' },
       });

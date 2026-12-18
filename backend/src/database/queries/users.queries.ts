@@ -39,6 +39,7 @@ interface UserMeRow {
   bio: string;
   avatar_id: string;
   profile_photo_url: string | null;
+  role: 'user' | 'moderator' | 'admin';
   coin_balance: number;
 }
 
@@ -55,7 +56,7 @@ export function toUserMeDto(row: UserMeRow): UserMe {
     displayName: row.display_name,
     bio: row.bio,
     avatarId: resolveAvatarId(row.avatar_id),
-    role: 'user',
+    role: row.role ?? 'user',
     status: row.status,
     coinBalance: row.coin_balance,
     profileCompleted: row.profile_completed,
@@ -74,6 +75,7 @@ export async function getUserMe(db: SqlExecutor, userId: string): Promise<UserMe
        u.auth_provider,
        u.last_login_at,
        u.username,
+       u.role,
        u.status,
        u.profile_completed,
        u.created_at,

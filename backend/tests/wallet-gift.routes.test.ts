@@ -22,10 +22,10 @@ const TEST_PORT = 55443;
 function makeTestEnv() {
   return parseEnv({
     NODE_ENV: 'test',
-    DATABASE_URL: `postgresql://postgres:postgres_test_password@127.0.0.1:${TEST_PORT}/sweety_wallet_gift_test`,
+    DATABASE_URL: `postgresql://postgres:postgres_test_password@127.0.0.1:${TEST_PORT}/tweo_wallet_gift_test`,
     JWT_ACCESS_SECRET: 'test-access-secret-1234567890',
     JWT_REFRESH_SECRET: 'test-refresh-secret-1234567890',
-    FIREBASE_PROJECT_ID: 'sweety-firebase-test',
+    FIREBASE_PROJECT_ID: 'tweo-firebase-test',
     LIVEKIT_URL: 'ws://127.0.0.1:7880',
     LIVEKIT_API_KEY: 'testlivekitkey',
     LIVEKIT_API_SECRET: 'test-livekit-secret-minimum-16-chars',
@@ -36,7 +36,7 @@ async function verifyTestFirebaseToken(idToken: string) {
   const slug = idToken.replace(/^test-fb:/, '').replace(/[^a-zA-Z0-9._-]/g, '_');
   return {
     firebaseUid: `fb_${slug}`,
-    email: `${slug.toLowerCase()}@sweety.test`,
+    email: `${slug.toLowerCase()}@tweo.test`,
     emailVerified: true,
     provider: 'password' as const,
   };
@@ -169,14 +169,14 @@ describe('Virtual Gift System and Demo Wallet Integration & Concurrency Tests', 
   let pgDataDir: string | null = null;
   let adminPool: Pool;
   let pool: Pool;
-  let testDbName = 'sweety_wallet_gift_test';
+  let testDbName = 'tweo_wallet_gift_test';
 
   beforeAll(async () => {
     const externalUrl = process.env.TEST_DATABASE_URL;
     if (externalUrl) {
       pool = new Pool({ connectionString: externalUrl });
     } else {
-      pgDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sweety-wallet-gift-pg-'));
+      pgDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tweo-wallet-gift-pg-'));
       embeddedPg = new EmbeddedPostgres({
         databaseDir: pgDataDir,
         user: 'postgres',
@@ -184,7 +184,7 @@ describe('Virtual Gift System and Demo Wallet Integration & Concurrency Tests', 
         port: TEST_PORT,
         persistent: false,
         initdbFlags: ['--encoding=UTF8', '--locale=C'],
-        onLog: () => {},
+        onLog: () => { },
       });
       await embeddedPg.initialise();
       await embeddedPg.start();
@@ -192,7 +192,7 @@ describe('Virtual Gift System and Demo Wallet Integration & Concurrency Tests', 
       adminPool = new Pool({
         connectionString: `postgresql://postgres:postgres_test_password@127.0.0.1:${TEST_PORT}/postgres`,
       });
-      testDbName = `sweety_wallet_gift_${Date.now()}`;
+      testDbName = `tweo_wallet_gift_${Date.now()}`;
       await adminPool.query(`CREATE DATABASE ${testDbName}`);
       pool = new Pool({
         connectionString: `postgresql://postgres:postgres_test_password@127.0.0.1:${TEST_PORT}/${testDbName}`,
@@ -205,12 +205,12 @@ describe('Virtual Gift System and Demo Wallet Integration & Concurrency Tests', 
   afterAll(async () => {
     if (pool) await pool.end();
     if (adminPool) {
-      await adminPool.query(`DROP DATABASE IF EXISTS ${testDbName}`).catch(() => {});
+      await adminPool.query(`DROP DATABASE IF EXISTS ${testDbName}`).catch(() => { });
       await adminPool.end();
     }
     if (embeddedPg) await embeddedPg.stop();
     if (pgDataDir) {
-      await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => { });
     }
   }, 30_000);
 
@@ -442,15 +442,15 @@ describe('Virtual Gift System and Demo Wallet Integration & Concurrency Tests', 
     await pool.query(
       `INSERT INTO admin_users (email, username, display_name, password_hash, role)
        VALUES
-         ('superadmin@sweety.app', 'superadmin', 'Super Admin', $1, 'admin'),
-         ('mod@sweety.app', 'mod_ops', 'Room Moderator', $2, 'moderator')`,
+         ('superadmin@tweo.app', 'superadmin', 'Super Admin', $1, 'admin'),
+         ('mod@tweo.app', 'mod_ops', 'Room Moderator', $2, 'moderator')`,
       [hashAdminPassword(adminPass), hashAdminPassword(modPass)],
     );
 
     const modLogin = await app.inject({
       method: 'POST',
       url: '/api/v1/admin/auth/login',
-      payload: { email: 'mod@sweety.app', password: modPass },
+      payload: { email: 'mod@tweo.app', password: modPass },
     });
     expect(modLogin.statusCode).toBe(200);
     const modCookie = modLogin.headers['set-cookie'] as string;
@@ -476,7 +476,7 @@ describe('Virtual Gift System and Demo Wallet Integration & Concurrency Tests', 
     const adminLogin = await app.inject({
       method: 'POST',
       url: '/api/v1/admin/auth/login',
-      payload: { email: 'superadmin@sweety.app', password: adminPass },
+      payload: { email: 'superadmin@tweo.app', password: adminPass },
     });
     expect(adminLogin.statusCode).toBe(200);
     const adminCookie = adminLogin.headers['set-cookie'] as string;
@@ -599,7 +599,7 @@ describe('Virtual Gift System and Demo Wallet Integration & Concurrency Tests', 
       method: 'POST',
       url: '/api/v1/rooms',
       headers: { authorization: `Bearer ${host.accessToken}` },
-      payload: { title: 'Concurrency Audio Lab', category: 'tech', isPublic: true, maxSpeakers: 4 },
+      payload: { title: 'Concurrency Audio Lab', category: 'friendship', isPublic: true, maxSpeakers: 4 },
     });
     const roomId = (roomRes.json() as { room: { id: string } }).room.id;
 
@@ -747,7 +747,7 @@ describe('Virtual Gift System and Demo Wallet Integration & Concurrency Tests', 
     // 5. Concurrent administrative grants and gift debits preserve exact ledger consistency
     const adminLoginRes = await pool.query<{ id: string }>(
       `INSERT INTO admin_users (email, username, display_name, password_hash, role)
-       VALUES ('concadmin@sweety.app', 'conc_admin', 'Conc Admin', $1, 'admin')
+       VALUES ('concadmin@tweo.app', 'conc_admin', 'Conc Admin', $1, 'admin')
        ON CONFLICT DO NOTHING
        RETURNING id`,
       [hashAdminPassword('ConcAdminPass2026!')],
@@ -757,14 +757,14 @@ describe('Virtual Gift System and Demo Wallet Integration & Concurrency Tests', 
       const l = await app.inject({
         method: 'POST',
         url: '/api/v1/admin/auth/login',
-        payload: { email: 'concadmin@sweety.app', password: 'ConcAdminPass2026!' },
+        payload: { email: 'concadmin@tweo.app', password: 'ConcAdminPass2026!' },
       });
       adminCookie = l.headers['set-cookie'] as string;
     } else {
       const l = await app.inject({
         method: 'POST',
         url: '/api/v1/admin/auth/login',
-        payload: { email: 'superadmin@sweety.app', password: 'AdminStrongPass2026!' },
+        payload: { email: 'superadmin@tweo.app', password: 'AdminStrongPass2026!' },
       });
       adminCookie = l.headers['set-cookie'] as string;
     }
@@ -854,7 +854,7 @@ describe('Virtual Gift System and Demo Wallet Integration & Concurrency Tests', 
       async broadcastRoomGiftDelivered() {
         throw new Error('Transient WebSocket failure');
       },
-      async broadcastRoomMessage() {},
+      async broadcastRoomMessage() { },
     };
     const firstFlush = await processPendingGiftOutboxEvents(pool, failingPublisher);
     expect(firstFlush.failed).toBeGreaterThanOrEqual(1);
@@ -878,7 +878,7 @@ describe('Virtual Gift System and Demo Wallet Integration & Concurrency Tests', 
           recoveredCount += 1;
         }
       },
-      async broadcastRoomMessage() {},
+      async broadcastRoomMessage() { },
     };
     const secondFlush = await processPendingGiftOutboxEvents(pool, recoveringPublisher);
     expect(secondFlush.processed).toBeGreaterThanOrEqual(1);

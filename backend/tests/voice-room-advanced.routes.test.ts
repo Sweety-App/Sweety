@@ -101,7 +101,7 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
         port: TEST_PORT,
         persistent: false,
         initdbFlags: ['--encoding=UTF8', '--locale=C'],
-        onLog: () => {},
+        onLog: () => { },
       });
       await embeddedPg.initialise();
       await embeddedPg.start();
@@ -123,11 +123,11 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
   afterAll(async () => {
     if (pool) await pool.end();
     if (adminPool) {
-      await adminPool.query(`DROP DATABASE IF EXISTS ${testDbName}`).catch(() => {});
+      await adminPool.query(`DROP DATABASE IF EXISTS ${testDbName}`).catch(() => { });
       await adminPool.end();
     }
     if (embeddedPg) await embeddedPg.stop();
-    if (pgDataDir) await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => {});
+    if (pgDataDir) await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => { });
   }, 30_000);
 
   it('handles bearer invitations (entropy, hashing, log redaction, expiry, revocation, maxUses, regeneration, bans, and rate limits)', async () => {
@@ -136,10 +136,10 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
     const baseAdapter = createLiveKitAdapter(env);
     const livekitSpy: LiveKitAdapter = {
       ...baseAdapter,
-      ensureRoomCreated: vi.fn(async () => {}),
-      updateParticipantPermissions: vi.fn(async () => {}),
-      removeParticipant: vi.fn(async () => {}),
-      deleteRoom: vi.fn(async () => {}),
+      ensureRoomCreated: vi.fn(async () => { }),
+      updateParticipantPermissions: vi.fn(async () => { }),
+      removeParticipant: vi.fn(async () => { }),
+      deleteRoom: vi.fn(async () => { }),
     };
 
     const app = buildApp({
@@ -250,7 +250,7 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
       };
       expect(createdInvite.token.length).toBeGreaterThanOrEqual(32); // >= 128-bit entropy
       expect(createdInvite.inviteUrl).toBe(`https://yourapp.com/join/${createdInvite.token}`);
-      expect(createdInvite.deepLinkUrl).toBe(`sweety://join/${createdInvite.token}`);
+      expect(createdInvite.deepLinkUrl).toBe(`tweo://join/${createdInvite.token}`);
 
       // Database must store SHA-256 hash, NOT raw token
       const dbInviteRow = await pool.query<{ token_hash: string }>(
@@ -396,10 +396,10 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
     const baseAdapter = createLiveKitAdapter(env);
     const livekitSpy: LiveKitAdapter = {
       ...baseAdapter,
-      ensureRoomCreated: vi.fn(async () => {}),
-      updateParticipantPermissions: vi.fn(async () => {}),
-      removeParticipant: vi.fn(async () => {}),
-      deleteRoom: vi.fn(async () => {}),
+      ensureRoomCreated: vi.fn(async () => { }),
+      updateParticipantPermissions: vi.fn(async () => { }),
+      removeParticipant: vi.fn(async () => { }),
+      deleteRoom: vi.fn(async () => { }),
     };
 
     const app = buildApp({
@@ -443,7 +443,7 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
         headers: { authorization: `Bearer ${host.accessToken}` },
         payload: {
           title: 'Concurrency Stress Room',
-          category: 'TECH',
+          category: 'FRIENDSHIP',
           visibility: 'PUBLIC',
           maxSpeakers: 2,
           maxParticipants: 3,
@@ -752,10 +752,10 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
     const baseAdapter = createLiveKitAdapter(env);
     const livekitSpy: LiveKitAdapter = {
       ...baseAdapter,
-      ensureRoomCreated: vi.fn(async () => {}),
-      updateParticipantPermissions: vi.fn(async () => {}),
-      removeParticipant: vi.fn(async () => {}),
-      deleteRoom: vi.fn(async () => {}),
+      ensureRoomCreated: vi.fn(async () => { }),
+      updateParticipantPermissions: vi.fn(async () => { }),
+      removeParticipant: vi.fn(async () => { }),
+      deleteRoom: vi.fn(async () => { }),
     };
 
     const app = buildApp({
@@ -853,7 +853,7 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
         headers: { authorization: `Bearer ${guest1.accessToken}` },
         payload: {
           title: 'Another Private Room',
-          category: 'TECH',
+          category: 'FRIENDSHIP',
           visibility: 'PRIVATE',
           maxSpeakers: 2,
           maxParticipants: 5,

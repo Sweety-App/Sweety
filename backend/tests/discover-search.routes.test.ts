@@ -165,7 +165,7 @@ describe('Discover and Search HTTP endpoints', () => {
       // Older room (Room A) gets highest participant count via listeners
       const roomA = await createRoom(pool, hostA.userId, {
         title: 'Systems Architecture Live',
-        category: 'gaming',
+        category: 'friendship',
         language: 'English',
         topicNote: 'Detailed preview-only agenda',
         maxSpeakers: 2,
@@ -259,7 +259,7 @@ describe('Discover and Search HTTP endpoints', () => {
       expect(popPage1.rooms[0]).toEqual({
         id: roomA.id,
         title: 'Systems Architecture Live',
-        category: 'tech',
+        category: 'friendship',
         language: 'English',
         maxSpeakers: 2,
         speakerCount: 2,
@@ -324,14 +324,14 @@ describe('Discover and Search HTTP endpoints', () => {
       expect(recentPage2.nextCursor).toBeNull();
 
       // Category and language filters
-      const techRes = await app.inject({
+      const friendshipRes = await app.inject({
         method: 'GET',
-        url: '/api/v1/rooms?category=tech',
+        url: '/api/v1/rooms?category=friendship',
         headers: { authorization: `Bearer ${viewer.accessToken}` },
       });
-      expect((techRes.json() as { rooms: Array<{ id: string }> }).rooms.map((r) => r.id)).toEqual([
-        roomA.id,
-      ]);
+      expect(
+        (friendshipRes.json() as { rooms: Array<{ id: string }> }).rooms.map((r) => r.id),
+      ).toEqual([roomA.id]);
 
       const hindiRes = await app.inject({
         method: 'GET',

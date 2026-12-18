@@ -282,7 +282,7 @@ describe('feature-specific native pg query layer integration', () => {
     // 5. Rooms, Joining, Speaker Approval, Messages & Economy Gifting
     const room = await createRoom(pool, authA.user.id, {
       title: 'Architecture Roundtable',
-      category: 'tech',
+      category: 'friendship',
       language: 'English',
       topicNote: 'Raw SQL vs ORMs',
       maxSpeakers: 4,
@@ -292,7 +292,7 @@ describe('feature-specific native pg query layer integration', () => {
     expect(room.language).toBe('English');
     expect(room.availableSpeakerSeats).toBe(3);
 
-    const feed = await listLiveRooms(pool, authB.user.id, { category: 'tech', limit: 10 });
+    const feed = await listLiveRooms(pool, authB.user.id, { category: 'friendship', limit: 10 });
     const feedItem = feed.rooms.find((r) => r.id === room.id);
     expect(feedItem).toBeDefined();
     expect(feedItem?.language).toBe('English');

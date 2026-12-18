@@ -61,8 +61,8 @@ export async function authenticateBearerToken(
   const alg = tryReadJwtAlg(token);
   if (alg === 'HS256') {
     const claims = await verifyAccessToken(token, env);
-    await validateActiveAccessSession(pool, claims.userId, claims.sessionId);
-    return claims;
+    const { role } = await validateActiveAccessSession(pool, claims.userId, claims.sessionId);
+    return { ...claims, role };
   }
 
   const verifier: FirebaseTokenVerifier =

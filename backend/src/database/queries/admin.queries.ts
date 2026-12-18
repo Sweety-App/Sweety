@@ -6,9 +6,11 @@ import {
   type AdminPagination,
   type AdminPlatformSettings,
   type AdminReportRow,
+  type AdminRoomDetail,
   type AdminRoomRow,
   type AdminSessionUser,
   type AdminTransactionRow,
+  type AdminUserDetail,
   type AdminUserRow,
   type DbAuthProvider,
   type GiftCatalogItem,
@@ -18,6 +20,9 @@ import {
   type ReportStatus,
   type ReportTargetType,
   type RoomCategory,
+  type RoomChatMessage,
+  type RoomParticipant,
+  type RoomRole,
   type RoomStatus,
   type UserAccountStatus,
   type WalletTransaction,
@@ -343,11 +348,18 @@ export async function getAdminOverview(db: SqlExecutor): Promise<AdminOverviewRe
 
 export async function listAdminUsers(
   db: SqlExecutor,
-  params: { q?: string; status?: UserAccountStatus | 'all'; page: number; pageSize: number },
+  params: {
+    q?: string;
+    status?: UserAccountStatus | 'all';
+    role?: PlatformRole | 'all';
+    page: number;
+    pageSize: number;
+  },
 ): Promise<{ users: AdminUserRow[]; pagination: AdminPagination }> {
   const offset = (params.page - 1) * params.pageSize;
   const search = params.q?.trim() ? `%${params.q.trim()}%` : null;
   const statusFilter = params.status && params.status !== 'all' ? params.status : null;
+  const roleFilter = params.role && params.role !== 'all' ? params.role : null;
 
   const [countRes, rowsRes] = await Promise.all([
     query<{ total: number }>(
@@ -355,9 +367,10 @@ export async function listAdminUsers(
       `SELECT COUNT(*)::INT AS total
        FROM users u
        JOIN user_profiles up ON up.user_id = u.id
-       WHERE ($1::TEXT IS NULL OR u.username ILIKE $1 OR up.display_name ILIKE $1 OR u.id::TEXT = $2)
-         AND ($3::TEXT IS NULL OR u.status = $3)`,
-      [search, params.q?.trim() ?? null, statusFilter],
+       WHERE ($1::TEXT IS NULL OR u.username ILIKE $1 OR up.display_name ILIKE $1 OR u.email ILIKE $1 OR u.id::TEXT = $2)
+         AND ($3::TEXT IS NULL OR u.status = $3)
+         AND ($4::TEXT IS NULL OR u.role = $4)`,
+      [search, params.q?.trim() ?? null, statusFilter, roleFilter],
     ),
     query<{
       id: string;
@@ -366,6 +379,7 @@ export async function listAdminUsers(
       avatar_id: string | null;
       email: string | null;
       auth_provider: DbAuthProvider;
+      role: PlatformRole;
       status: UserAccountStatus;
       coin_balance: number;
       reports_against_count: number;
@@ -379,6 +393,7 @@ export async function listAdminUsers(
          up.avatar_id,
          u.email,
          u.auth_provider,
+         u.role,
          u.status,
          wa.coin_balance,
          (SELECT COUNT(*)::INT FROM reports r WHERE r.target_user_id = u.id) AS reports_against_count,
@@ -388,9 +403,10 @@ export async function listAdminUsers(
        JOIN wallet_accounts wa ON wa.user_id = u.id
        WHERE ($1::TEXT IS NULL OR u.username ILIKE $1 OR up.display_name ILIKE $1 OR u.email ILIKE $1 OR u.id::TEXT = $2)
          AND ($3::TEXT IS NULL OR u.status = $3)
+         AND ($4::TEXT IS NULL OR u.role = $4)
        ORDER BY u.created_at DESC
-       LIMIT $4 OFFSET $5`,
-      [search, params.q?.trim() ?? null, statusFilter, params.pageSize, offset],
+       LIMIT $5 OFFSET $6`,
+      [search, params.q?.trim() ?? null, statusFilter, roleFilter, params.pageSize, offset],
     ),
   ]);
 
@@ -403,7 +419,7 @@ export async function listAdminUsers(
       avatarId: resolveAvatarId(u.avatar_id),
       email: u.email,
       authProvider: u.auth_provider,
-      role: 'user' as PlatformRole,
+      role: u.role ?? 'user',
       status: u.status,
       coinBalance: u.coin_balance,
       reportsAgainstCount: u.reports_against_count,
@@ -416,6 +432,189 @@ export async function listAdminUsers(
       totalPages: Math.max(1, Math.ceil(totalItems / params.pageSize)),
     },
   };
+}
+
+export async function getAdminUserDetail(
+  db: SqlExecutor,
+  userId: string,
+): Promise<AdminUserDetail | null> {
+  const userRes = await query<{
+    id: string;
+    username: string | null;
+    display_name: string;
+    bio: string;
+    avatar_id: string | null;
+    email: string | null;
+    auth_provider: DbAuthProvider;
+    role: PlatformRole;
+    status: UserAccountStatus;
+    coin_balance: number;
+    reports_against_count: number;
+    friends_count: number;
+    rooms_hosted_count: number;
+    active_room_id: string | null;
+    created_at: Date;
+  }>(
+    db,
+    `SELECT
+       u.id,
+       u.username,
+       up.display_name,
+       up.bio,
+       up.avatar_id,
+       u.email,
+       u.auth_provider,
+       u.role,
+       u.status,
+       wa.coin_balance,
+       (SELECT COUNT(*)::INT FROM reports r WHERE r.target_user_id = u.id) AS reports_against_count,
+       (SELECT COUNT(*)::INT FROM friendships f WHERE f.user_low_id = u.id OR f.user_high_id = u.id) AS friends_count,
+       (SELECT COUNT(*)::INT FROM rooms rm WHERE rm.host_user_id = u.id) AS rooms_hosted_count,
+       (SELECT rp.room_id
+        FROM room_participants rp
+        JOIN rooms rm ON rm.id = rp.room_id
+        WHERE rp.user_id = u.id AND rp.left_at IS NULL AND rm.status = 'live'
+        ORDER BY rp.joined_at DESC
+        LIMIT 1) AS active_room_id,
+       u.created_at
+     FROM users u
+     JOIN user_profiles up ON up.user_id = u.id
+     JOIN wallet_accounts wa ON wa.user_id = u.id
+     WHERE u.id = $1`,
+    [userId],
+  );
+
+  const row = userRes.rows[0];
+  if (!row) return null;
+
+  const actionsRes = await query<{
+    id: string;
+    actor_admin_id: string;
+    actor_username: string;
+    actor_role: 'admin' | 'moderator';
+    action: string;
+    target_type: string;
+    target_id: string;
+    reason: string;
+    metadata: Record<string, unknown>;
+    created_at: Date;
+  }>(
+    db,
+    `SELECT
+       l.id, l.actor_admin_id, au.username AS actor_username, l.actor_role,
+       l.action, l.target_type, l.target_id, l.reason, l.metadata, l.created_at
+     FROM admin_audit_logs l
+     JOIN admin_users au ON au.id = l.actor_admin_id
+     WHERE l.target_type = 'user' AND l.target_id = $1
+     ORDER BY l.created_at DESC
+     LIMIT 10`,
+    [userId],
+  );
+
+  return {
+    id: row.id,
+    username: row.username ?? '',
+    displayName: row.display_name,
+    bio: row.bio,
+    avatarId: resolveAvatarId(row.avatar_id),
+    email: row.email,
+    authProvider: row.auth_provider,
+    role: row.role ?? 'user',
+    status: row.status,
+    coinBalance: row.coin_balance,
+    reportsAgainstCount: row.reports_against_count,
+    friendsCount: row.friends_count,
+    roomsHostedCount: row.rooms_hosted_count,
+    activeRoomId: row.active_room_id,
+    createdAt: row.created_at.toISOString(),
+    recentActions: actionsRes.rows.map((l) => ({
+      id: l.id,
+      actorId: l.actor_admin_id,
+      actorUsername: l.actor_username,
+      actorRole: l.actor_role,
+      action: l.action,
+      targetType: l.target_type,
+      targetId: l.target_id,
+      reason: l.reason,
+      metadata: l.metadata,
+      createdAt: l.created_at.toISOString(),
+    })),
+  };
+}
+
+export async function adminUpdateUserRole(
+  pool: Pool,
+  input: {
+    actorAdminId: string;
+    actorRole: 'admin' | 'moderator';
+    targetUserId: string;
+    role: PlatformRole;
+    reason: string;
+  },
+): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    const res = await client.query<{ role: PlatformRole }>(
+      `UPDATE users SET role = $2, updated_at = now() WHERE id = $1 RETURNING role`,
+      [input.targetUserId, input.role],
+    );
+    if (res.rowCount === 0) throw new AppError(404, 'USER_NOT_FOUND', 'User not found.');
+
+    await client.query(
+      `INSERT INTO admin_audit_logs (actor_admin_id, actor_role, action, target_type, target_id, reason, metadata)
+       VALUES ($1, $2, 'user_role_change', 'user', $3, $4, $5::jsonb)`,
+      [
+        input.actorAdminId,
+        input.actorRole,
+        input.targetUserId,
+        input.reason,
+        JSON.stringify({ role: input.role }),
+      ],
+    );
+  });
+}
+
+export async function changeAdminOperatorPassword(
+  pool: Pool,
+  input: {
+    adminId: string;
+    actorRole: 'admin' | 'moderator';
+    currentPassword: string;
+    verifyPassword: (plain: string, storedHash: string) => boolean;
+    hashPassword: (plain: string) => string;
+    newPassword: string;
+  },
+): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    const res = await client.query<{ password_hash: string; status: 'active' | 'suspended' }>(
+      `SELECT password_hash, status
+       FROM admin_users
+       WHERE id = $1
+       FOR UPDATE`,
+      [input.adminId],
+    );
+    const admin = res.rows[0];
+    if (!admin) {
+      throw new AppError(404, 'ADMIN_NOT_FOUND', 'Administrator account not found.');
+    }
+    if (admin.status !== 'active') {
+      throw new AppError(403, 'ADMIN_SUSPENDED', 'Administrator account is suspended.');
+    }
+    if (!input.verifyPassword(input.currentPassword, admin.password_hash)) {
+      throw new AppError(401, 'INVALID_ADMIN_CREDENTIALS', 'Current password is incorrect.');
+    }
+
+    const nextHash = input.hashPassword(input.newPassword);
+    await client.query(
+      `UPDATE admin_users SET password_hash = $2, updated_at = now() WHERE id = $1`,
+      [input.adminId, nextHash],
+    );
+
+    await client.query(
+      `INSERT INTO admin_audit_logs (actor_admin_id, actor_role, action, target_type, target_id, reason)
+       VALUES ($1, $2, 'admin_password_change', 'admin_user', $3, 'Operator password updated')`,
+      [input.adminId, input.actorRole, input.adminId],
+    );
+  });
 }
 
 export async function adminUpdateUserStatus(
@@ -590,16 +789,21 @@ export async function adminForceCloseRoom(
     roomId: string;
     reason: string;
   },
-): Promise<void> {
-  await withTransaction(pool, async (client) => {
-    const res = await client.query<{ id: string }>(
+): Promise<{ livekitRoomName: string }> {
+  return withTransaction(pool, async (client) => {
+    const res = await client.query<{ id: string; livekit_room_name: string }>(
       `UPDATE rooms
-       SET status = 'ended', ended_at = now(), ended_by_admin_id = $2, last_activity_at = now()
+       SET status = 'ended',
+           ended_at = now(),
+           ended_by_admin_id = $2,
+           cached_participant_count = 0,
+           last_activity_at = now(),
+           updated_at = now()
        WHERE id = $1 AND status IN ('created', 'live')
-       RETURNING id`,
+       RETURNING id, livekit_room_name`,
       [input.roomId, input.actorAdminId],
     );
-    if (res.rowCount === 0) {
+    if (!res.rows[0]) {
       throw new AppError(404, 'ROOM_NOT_LIVE', 'Live room not found.');
     }
 
@@ -621,7 +825,293 @@ export async function adminForceCloseRoom(
        VALUES ($1, $2, 'room_force_close', 'room', $3, $4)`,
       [input.actorAdminId, input.actorRole, input.roomId, input.reason],
     );
+
+    return { livekitRoomName: res.rows[0].livekit_room_name };
   });
+}
+
+export async function adminKickRoomParticipant(
+  pool: Pool,
+  input: {
+    actorAdminId: string;
+    actorRole: 'admin' | 'moderator';
+    roomId: string;
+    targetUserId: string;
+    reason: string;
+  },
+): Promise<{ livekitRoomName: string; participantIdentity: string | null }> {
+  return withTransaction(pool, async (client) => {
+    const roomRes = await client.query<{
+      id: string;
+      status: RoomStatus;
+      host_user_id: string;
+      livekit_room_name: string;
+    }>(
+      `SELECT id, status, host_user_id, livekit_room_name
+       FROM rooms
+       WHERE id = $1
+       FOR UPDATE`,
+      [input.roomId],
+    );
+    const room = roomRes.rows[0];
+    if (!room || room.status !== 'live') {
+      throw new AppError(404, 'ROOM_NOT_LIVE', 'Live room not found.');
+    }
+
+    const participantRes = await client.query<{
+      id: string;
+      role: RoomRole;
+      livekit_identity: string | null;
+    }>(
+      `SELECT id, role, livekit_identity
+       FROM room_participants
+       WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL
+       FOR UPDATE`,
+      [input.roomId, input.targetUserId],
+    );
+    const participant = participantRes.rows[0];
+    if (!participant) {
+      throw new AppError(404, 'PARTICIPANT_NOT_FOUND', 'Active room participant not found.');
+    }
+    if (participant.role === 'host' || room.host_user_id === input.targetUserId) {
+      throw new AppError(400, 'CANNOT_KICK_HOST', 'Force-close the room instead of kicking the host.');
+    }
+
+    await client.query(
+      `UPDATE room_participants
+       SET status = 'removed', left_at = now(), seat_index = NULL, is_muted = TRUE, updated_at = now()
+       WHERE id = $1`,
+      [participant.id],
+    );
+
+    await client.query(
+      `UPDATE rooms
+       SET cached_participant_count = (
+             SELECT COUNT(*)::INT FROM room_participants WHERE room_id = $1 AND left_at IS NULL
+           ),
+           last_activity_at = now(),
+           updated_at = now()
+       WHERE id = $1`,
+      [input.roomId],
+    );
+
+    await client.query(
+      `INSERT INTO room_moderation_events (room_id, actor_admin_id, target_user_id, action, reason)
+       VALUES ($1, $2, $3, 'kick', $4)`,
+      [input.roomId, input.actorAdminId, input.targetUserId, input.reason],
+    );
+
+    await client.query(
+      `INSERT INTO admin_audit_logs (actor_admin_id, actor_role, action, target_type, target_id, reason, metadata)
+       VALUES ($1, $2, 'room_participant_kick', 'room', $3, $4, $5::jsonb)`,
+      [
+        input.actorAdminId,
+        input.actorRole,
+        input.roomId,
+        input.reason,
+        JSON.stringify({ targetUserId: input.targetUserId }),
+      ],
+    );
+
+    return {
+      livekitRoomName: room.livekit_room_name,
+      participantIdentity: participant.livekit_identity,
+    };
+  });
+}
+
+export async function getAdminRoomDetail(
+  db: SqlExecutor,
+  roomId: string,
+): Promise<AdminRoomDetail | null> {
+  const roomRes = await query<{
+    id: string;
+    title: string;
+    topic_note: string | null;
+    category: RoomCategory;
+    status: RoomStatus;
+    max_speakers: number;
+    speaker_count: number;
+    participant_count: number;
+    open_reports_count: number;
+    host_id: string;
+    host_username: string | null;
+    host_display_name: string;
+    host_avatar_id: string | null;
+    started_at: Date;
+    ended_at: Date | null;
+  }>(
+    db,
+    `SELECT
+       r.id, r.title, r.topic_note, r.category, r.status, r.max_speakers, r.started_at, r.ended_at,
+       COUNT(rp.id) FILTER (WHERE rp.left_at IS NULL AND rp.seat_index IS NOT NULL)::INT AS speaker_count,
+       COUNT(rp.id) FILTER (WHERE rp.left_at IS NULL)::INT AS participant_count,
+       (SELECT COUNT(*)::INT FROM reports rep WHERE rep.target_room_id = r.id AND rep.status IN ('open', 'under_review')) AS open_reports_count,
+       h.id AS host_id, h.username AS host_username, hp.display_name AS host_display_name, hp.avatar_id AS host_avatar_id
+     FROM rooms r
+     JOIN users h ON h.id = r.host_user_id
+     JOIN user_profiles hp ON hp.user_id = h.id
+     LEFT JOIN room_participants rp ON rp.room_id = r.id
+     WHERE r.id = $1
+     GROUP BY r.id, h.id, hp.user_id`,
+    [roomId],
+  );
+
+  const row = roomRes.rows[0];
+  if (!row) return null;
+
+  const [participantsRes, messagesRes, reportsRes] = await Promise.all([
+    query<{
+      user_id: string;
+      username: string | null;
+      display_name: string;
+      avatar_id: string | null;
+      role: RoomRole;
+      seat_index: number | null;
+      is_muted: boolean;
+      joined_at: Date;
+    }>(
+      db,
+      `SELECT
+         rp.user_id, u.username, up.display_name, up.avatar_id,
+         rp.role, rp.seat_index, rp.is_muted, rp.joined_at
+       FROM room_participants rp
+       JOIN users u ON u.id = rp.user_id
+       JOIN user_profiles up ON up.user_id = u.id
+       WHERE rp.room_id = $1 AND rp.left_at IS NULL
+       ORDER BY (rp.seat_index IS NULL), rp.seat_index ASC NULLS LAST, rp.joined_at ASC`,
+      [roomId],
+    ),
+    query<{
+      id: string;
+      room_id: string;
+      kind: 'text' | 'gift' | 'system';
+      body: string;
+      created_at: Date;
+      sender_id: string;
+      sender_username: string | null;
+      sender_display_name: string;
+      sender_avatar_id: string | null;
+    }>(
+      db,
+      `SELECT
+         rm.id, rm.room_id, rm.kind, rm.body, rm.created_at,
+         u.id AS sender_id, u.username AS sender_username,
+         up.display_name AS sender_display_name, up.avatar_id AS sender_avatar_id
+       FROM room_messages rm
+       JOIN users u ON u.id = rm.sender_user_id
+       JOIN user_profiles up ON up.user_id = u.id
+       WHERE rm.room_id = $1
+       ORDER BY rm.created_at DESC
+       LIMIT 30`,
+      [roomId],
+    ),
+    query<{
+      id: string;
+      target_type: ReportTargetType;
+      target_id: string;
+      target_preview: string;
+      reason: ReportReason;
+      details: string | null;
+      status: ReportStatus;
+      resolution_note: string | null;
+      target_user_id: string | null;
+      target_room_id: string | null;
+      created_at: Date;
+      reviewed_at: Date | null;
+      reporter_id: string;
+      reporter_username: string | null;
+      reporter_display_name: string;
+      reporter_avatar_id: string | null;
+    }>(
+      db,
+      `SELECT
+         r.id, r.target_type, r.target_id, r.target_preview, r.reason, r.details,
+         r.status, r.resolution_note, r.target_user_id, r.target_room_id, r.created_at, r.reviewed_at,
+         u.id AS reporter_id, u.username AS reporter_username,
+         up.display_name AS reporter_display_name, up.avatar_id AS reporter_avatar_id
+       FROM reports r
+       JOIN users u ON u.id = r.reporter_user_id
+       JOIN user_profiles up ON up.user_id = u.id
+       WHERE r.target_room_id = $1
+       ORDER BY r.created_at DESC
+       LIMIT 20`,
+      [roomId],
+    ),
+  ]);
+
+  const participants: RoomParticipant[] = participantsRes.rows.map((p) => ({
+    userId: p.user_id,
+    username: p.username ?? '',
+    displayName: p.display_name,
+    avatarId: resolveAvatarId(p.avatar_id),
+    role: p.role,
+    seatIndex: p.seat_index,
+    isMuted: p.is_muted,
+    isSpeaking: false,
+    joinedAt: p.joined_at.toISOString(),
+  }));
+
+  const recentMessages: RoomChatMessage[] = messagesRes.rows
+    .slice()
+    .reverse()
+    .map((m) => ({
+      id: m.id,
+      roomId: m.room_id,
+      kind: m.kind,
+      sender: {
+        id: m.sender_id,
+        username: m.sender_username ?? '',
+        displayName: m.sender_display_name,
+        avatarId: resolveAvatarId(m.sender_avatar_id),
+      },
+      body: m.body,
+      createdAt: m.created_at.toISOString(),
+    }));
+
+  const reports: AdminReportRow[] = reportsRes.rows.map((r) => ({
+    id: r.id,
+    targetType: r.target_type,
+    targetId: r.target_id,
+    targetPreview: r.target_preview,
+    reason: r.reason,
+    details: r.details,
+    status: r.status,
+    resolutionNote: r.resolution_note,
+    reporter: {
+      id: r.reporter_id,
+      username: r.reporter_username ?? '',
+      displayName: r.reporter_display_name,
+      avatarId: resolveAvatarId(r.reporter_avatar_id),
+    },
+    targetUserId: r.target_user_id,
+    targetRoomId: r.target_room_id,
+    createdAt: r.created_at.toISOString(),
+    reviewedAt: r.reviewed_at ? r.reviewed_at.toISOString() : null,
+  }));
+
+  return {
+    id: row.id,
+    title: row.title,
+    topicNote: row.topic_note,
+    category: row.category,
+    status: row.status,
+    maxSpeakers: row.max_speakers,
+    speakerCount: row.speaker_count,
+    participantCount: row.participant_count,
+    openReportsCount: row.open_reports_count,
+    host: {
+      id: row.host_id,
+      username: row.host_username ?? '',
+      displayName: row.host_display_name,
+      avatarId: resolveAvatarId(row.host_avatar_id),
+    },
+    startedAt: row.started_at.toISOString(),
+    endedAt: row.ended_at ? row.ended_at.toISOString() : null,
+    participants,
+    recentMessages,
+    reports,
+  };
 }
 
 export async function resolveAdminReport(

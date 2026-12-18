@@ -4,8 +4,8 @@ import type { AppEnv } from '../config/env.js';
 import { mintLiveKitAccessToken } from '../modules/voice/livekit/livekit.token.service.js';
 import { AppError } from './errors.js';
 
-const JWT_ISSUER = 'sweety-api';
-const JWT_AUDIENCE = 'sweety-mobile';
+const JWT_ISSUER = 'tweo-api';
+const JWT_AUDIENCE = 'tweo-mobile';
 
 export interface AccessTokenClaims {
   userId: string;

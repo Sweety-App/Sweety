@@ -157,7 +157,7 @@ describe('Complete Live Voice Room Experience Integration Tests', () => {
       headers: { authorization: `Bearer ${host.accessToken}` },
       payload: {
         title: 'Stage Capacity Room',
-        category: 'tech',
+        category: 'friendship',
         isPublic: true,
         maxSpeakers: 2,
         maxParticipants: 20,

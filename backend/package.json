@@ -1,8 +1,8 @@
 {
-  "name": "sweety-backend",
+  "name": "tweo-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "Standalone Node.js Fastify API server and PostgreSQL database layer for Sweety.",
+  "description": "Standalone Node.js Fastify API server and PostgreSQL database layer for Tweo.",
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=.env src/server.ts",
     "build": "tsc",

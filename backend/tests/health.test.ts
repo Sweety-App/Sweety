@@ -90,7 +90,7 @@ describe('health endpoints', () => {
     expect(okRes.statusCode).toBe(200);
     expect(okRes.json()).toMatchObject({
       success: true,
-      service: 'sweety-backend',
+      service: 'tweo-backend',
       status: 'healthy',
       database: { status: 'connected' },
     });
@@ -119,7 +119,7 @@ describe('health endpoints', () => {
     expect(badRes.statusCode).toBe(503);
     expect(badRes.json()).toMatchObject({
       success: false,
-      service: 'sweety-backend',
+      service: 'tweo-backend',
       status: 'unhealthy',
       database: { status: 'disconnected' },
     });

@@ -82,6 +82,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0011_firebase_auth_migration.sql',
       '0012_friendship_hardening.sql',
       '0013_wallet_gift_hardening.sql',
+      '0014_user_platform_role.sql',
     ]);
     expect(firstRun.alreadyApplied).toEqual([]);
 
@@ -101,6 +102,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0011_firebase_auth_migration.sql',
       '0012_friendship_hardening.sql',
       '0013_wallet_gift_hardening.sql',
+      '0014_user_platform_role.sql',
     ]);
 
     const tablesRes = await testPool.query<{ table_name: string }>(

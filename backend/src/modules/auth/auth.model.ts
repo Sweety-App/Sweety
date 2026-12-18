@@ -114,7 +114,7 @@ function getOrInitializeFirebaseAdminApp(env: AppEnv): App {
     );
   }
 
-  const appName = `sweety-firebase-admin:${env.FIREBASE_PROJECT_ID}`;
+  const appName = `tweo-firebase-admin:${env.FIREBASE_PROJECT_ID}`;
   const existing = getApps().find((app) => app.name === appName);
   if (existing) return existing;
 
@@ -122,16 +122,16 @@ function getOrInitializeFirebaseAdminApp(env: AppEnv): App {
   return initializeApp(
     hasServiceAccount
       ? {
+        projectId: env.FIREBASE_PROJECT_ID,
+        credential: cert({
           projectId: env.FIREBASE_PROJECT_ID,
-          credential: cert({
-            projectId: env.FIREBASE_PROJECT_ID,
-            clientEmail: env.FIREBASE_CLIENT_EMAIL!,
-            privateKey: env.FIREBASE_PRIVATE_KEY!.replace(/\\n/g, '\n'),
-          }),
-        }
+          clientEmail: env.FIREBASE_CLIENT_EMAIL!,
+          privateKey: env.FIREBASE_PRIVATE_KEY!.replace(/\\n/g, '\n'),
+        }),
+      }
       : {
-          projectId: env.FIREBASE_PROJECT_ID,
-        },
+        projectId: env.FIREBASE_PROJECT_ID,
+      },
     appName,
   );
 }
@@ -470,14 +470,15 @@ export async function validateActiveAccessSession(
   db: SqlExecutor,
   userId: string,
   sessionId: string,
-): Promise<void> {
+): Promise<{ role: 'user' | 'moderator' | 'admin' }> {
   const res = await query<{
     status: 'active' | 'suspended' | 'banned';
+    role: 'user' | 'moderator' | 'admin';
     revoked_at: Date | null;
     expires_at: Date;
   }>(
     db,
-    `SELECT u.status, s.revoked_at, s.expires_at
+    `SELECT u.status, u.role, s.revoked_at, s.expires_at
      FROM auth_sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.id = $1 AND s.user_id = $2`,
@@ -494,6 +495,7 @@ export async function validateActiveAccessSession(
   if (row.status !== 'active') {
     throw new AppError(403, 'ACCOUNT_RESTRICTED', 'Your account has been suspended.');
   }
+  return { role: row.role ?? 'user' };
 }
 
 export async function rotateRefreshSession(

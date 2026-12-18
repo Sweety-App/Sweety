@@ -485,7 +485,7 @@ export async function expireAbandonedRooms(
   livekitAdapter?: LiveKitAdapter,
 ): Promise<ExpirationSweepResult> {
   const result = await withTransaction(pool, (client) => expireAbandonedRoomsTx(client, options));
-  await processPendingOutboxEvents(pool, livekitAdapter).catch(() => {});
+  await processPendingOutboxEvents(pool, livekitAdapter).catch(() => { });
   return result;
 }
 
@@ -693,7 +693,7 @@ export async function createRoom(
   }
 
   if (didMutate) {
-    await processPendingOutboxEvents(pool, livekitAdapter).catch(() => {});
+    await processPendingOutboxEvents(pool, livekitAdapter).catch(() => { });
   }
 
   const detail = await getRoomDetail(pool, roomIdToLoad, hostUserId);
@@ -796,7 +796,7 @@ export async function activateRoom(
       }
     });
 
-    await processPendingOutboxEvents(pool, livekitAdapter).catch(() => {});
+    await processPendingOutboxEvents(pool, livekitAdapter).catch(() => { });
     const detail = await getRoomDetail(pool, roomId, hostUserId);
     if (!detail) throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
     return detail;
@@ -1058,7 +1058,7 @@ export async function joinRoom(
       }
     });
 
-    await processPendingOutboxEvents(pool, options.livekitAdapter).catch(() => {});
+    await processPendingOutboxEvents(pool, options.livekitAdapter).catch(() => { });
     const detail = await getRoomDetail(pool, roomId, userId);
     if (!detail) throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
     return detail;
@@ -1127,7 +1127,7 @@ export async function authorizeLiveKitTokenForMember(
   return {
     livekitRoomName: row.livekit_room_name,
     participantIdentity: row.livekit_identity,
-    username: row.username ?? 'Sweety Member',
+    username: row.username ?? 'Tweo Member',
     role: row.role,
   };
 }
@@ -1289,7 +1289,7 @@ export async function closeRoomByHost(
     });
   });
 
-  await processPendingOutboxEvents(pool, livekitAdapter).catch(() => {});
+  await processPendingOutboxEvents(pool, livekitAdapter).catch(() => { });
   const detail = await getRoomDetail(pool, roomId, userId);
   if (!detail) throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
   return detail;
@@ -1460,7 +1460,7 @@ export async function transferHostOwnership(
       }
     });
 
-    await processPendingOutboxEvents(pool, livekitAdapter).catch(() => {});
+    await processPendingOutboxEvents(pool, livekitAdapter).catch(() => { });
     const detail = await getRoomDetail(pool, input.roomId, input.currentHostUserId);
     if (!detail) throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
     return detail;
@@ -1773,6 +1773,6 @@ export async function processLiveKitWebhookEvent(
     return { duplicate: false, applied: false, reason: 'ignored_event_type' };
   });
 
-  await processPendingOutboxEvents(pool, livekitAdapter).catch(() => {});
+  await processPendingOutboxEvents(pool, livekitAdapter).catch(() => { });
   return outcome;
 }

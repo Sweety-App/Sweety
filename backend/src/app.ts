@@ -4,13 +4,18 @@ import rateLimit from '@fastify/rate-limit';
 import type { Pool } from 'pg';
 import { DatabaseError } from 'pg';
 import { ZodError } from 'zod';
-import type { AppEnv } from './config/env.js';
+import { type AppEnv, getAllowedCorsOrigins } from './config/env.js';
 import { AppError } from './utils/errors.js';
 import type { DbHealthResult } from './database/connection/pool.js';
 import { expireAbandonedRooms } from './database/queries/rooms.queries.js';
 import { type LiveKitAdapter, createLiveKitAdapter } from './providers/livekit.provider.js';
 import { type VerifiedFirebaseIdentity } from './modules/auth/auth.model.js';
+import { registerAdminRoutes } from './modules/admin/admin.routes.js';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
+import {
+  type RegisteredRouteEntry,
+  registerDevDiagnosticsRoutes,
+} from './modules/dev/diagnostics.routes.js';
 import { registerAdminEconomyRoutes } from './modules/economy/admin-wallet.routes.js';
 import { registerEconomyRoutes } from './modules/economy/economy.routes.js';
 import { processPendingGiftOutboxEvents } from './database/queries/economy.queries.js';
@@ -78,14 +83,23 @@ export function buildApp({
     },
   });
 
-  const allowedOrigins = (env.CORS_ORIGINS ?? env.CORS_ORIGIN)
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean);
+  const allowedOrigins = getAllowedCorsOrigins(env);
 
   void app.register(cors, {
     origin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins,
     credentials: true,
+  });
+
+  const registeredRoutes: RegisteredRouteEntry[] = [];
+  app.addHook('onRoute', (routeOptions) => {
+    const methods = Array.isArray(routeOptions.method)
+      ? routeOptions.method
+      : [routeOptions.method];
+    for (const m of methods) {
+      const methodUpper = String(m).toUpperCase();
+      if (methodUpper === 'HEAD') continue;
+      registeredRoutes.push({ method: methodUpper, url: routeOptions.url });
+    }
   });
 
   void app.register(rateLimit, {
@@ -205,13 +219,14 @@ export function buildApp({
 
   app.after(() => {
     registerHealthRoutes(app, checkReadiness);
+    let realtimeHub: ReturnType<typeof createMessagingRealtimeHub> | undefined;
 
     if (pool) {
       const resolvedLiveKitAdapter = livekitAdapter ?? createLiveKitAdapter(env);
-      const realtimeHub = createMessagingRealtimeHub({ pool, env, verifyFirebaseToken });
+      realtimeHub = createMessagingRealtimeHub({ pool, env, verifyFirebaseToken });
       realtimeHub.attachToServer(app.server);
       app.addHook('onClose', async () => {
-        await realtimeHub.close();
+        await realtimeHub?.close();
       });
 
       registerAuthRoutes(app, {
@@ -231,6 +246,11 @@ export function buildApp({
       registerSearchRoutes(app, { pool, env, verifyFirebaseToken });
       registerEconomyRoutes(app, { pool, env, realtimeHub, verifyFirebaseToken });
       registerAdminEconomyRoutes(app, { pool, env });
+      registerAdminRoutes(app, {
+        pool,
+        livekitAdapter: resolvedLiveKitAdapter,
+        realtimeHub,
+      });
       registerSocialRoutes(app, { pool, env, realtimeHub, verifyFirebaseToken });
       registerDmRoutes(app, { pool, env, realtimeHub, verifyFirebaseToken });
 
@@ -247,7 +267,7 @@ export function buildApp({
             },
             resolvedLiveKitAdapter,
           ).catch(() => {});
-          void processPendingGiftOutboxEvents(pool, realtimeHub).catch(() => {});
+          void processPendingGiftOutboxEvents(pool, realtimeHub!).catch(() => {});
         }, env.ROOM_SWEEP_INTERVAL_MS);
         sweepTimer.unref();
 
@@ -256,6 +276,14 @@ export function buildApp({
         });
       }
     }
+
+    registerDevDiagnosticsRoutes(app, {
+      env,
+      checkReadiness,
+      realtimeHub,
+      getRegisteredRoutes: () => registeredRoutes,
+      hasCustomFirebaseVerifier: Boolean(verifyFirebaseToken),
+    });
   });
 
   return app;

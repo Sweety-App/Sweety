@@ -50,7 +50,7 @@ export function registerHealthRoutes(
     if (!result.ok) {
       return reply.code(503).send({
         success: false,
-        service: 'sweety-backend',
+        service: 'tweo-backend',
         status: 'unhealthy',
         timestamp,
         database: {
@@ -61,7 +61,7 @@ export function registerHealthRoutes(
 
     return {
       success: true,
-      service: 'sweety-backend',
+      service: 'tweo-backend',
       status: 'healthy',
       timestamp,
       database: {
