@@ -15,8 +15,8 @@ export const envSchema = z
         (url) => url.startsWith('postgres://') || url.startsWith('postgresql://'),
         'DATABASE_URL must be a valid PostgreSQL connection URI.',
       ),
-    CORS_ORIGIN: z.string().trim().min(1).default('http://localhost:3001'),
-    CORS_ORIGINS: z.string().trim().min(1).optional(),
+    CORS_ORIGIN: z.string().trim().optional().default(''),
+    CORS_ORIGINS: z.string().trim().optional(),
     JWT_ACCESS_SECRET: z.string().min(16, 'JWT_ACCESS_SECRET must be at least 16 characters.'),
     JWT_REFRESH_SECRET: z.string().min(16, 'JWT_REFRESH_SECRET must be at least 16 characters.'),
     JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
@@ -73,23 +73,19 @@ export const envSchema = z
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean);
-    if (rawCors.length === 0) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['CORS_ORIGIN'],
-        message: 'CORS_ORIGIN must define at least one allowed origin.',
-      });
-    } else if (rawCors.includes('*')) {
+
+    if (rawCors.includes('*')) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['CORS_ORIGIN'],
         message:
-          "CORS_ORIGIN / CORS_ORIGINS cannot include wildcard '*' when credentialed cookies are enabled; specify explicit comma-separated http(s) origins (e.g. http://localhost:3001).",
+          "Wildcard '*' is not allowed with credentialed CORS. Specify explicit HTTP(S) origins.",
       });
     } else {
       for (const origin of rawCors) {
         try {
           const parsedOrigin = new URL(origin);
+
           if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
             ctx.addIssue({
               code: z.ZodIssueCode.custom,
@@ -206,8 +202,8 @@ export function getEnvDiagnosticSummary(env: AppEnv): EnvDiagnosticEntry[] {
       name: 'CORS_ORIGIN',
       category: 'server',
       configured: Boolean(env.CORS_ORIGINS ?? env.CORS_ORIGIN),
-      required: true,
-      note: 'Explicit web origins for credentialed requests (never *)',
+      required: false,
+      note: 'Optional explicit web origins; not required for native mobile clients',
     },
     { name: 'DATABASE_URL', category: 'database', configured: Boolean(env.DATABASE_URL), required: true, note: 'PostgreSQL connection URI' },
     { name: 'JWT_ACCESS_SECRET', category: 'auth', configured: Boolean(env.JWT_ACCESS_SECRET), required: true, note: 'Access token signing secret' },

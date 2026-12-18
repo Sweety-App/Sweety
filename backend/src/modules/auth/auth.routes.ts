@@ -41,11 +41,11 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
     env.NODE_ENV === 'test'
       ? undefined
       : {
-          rateLimit: {
-            max: 20,
-            timeWindow: '1 minute',
-          },
-        };
+        rateLimit: {
+          max: 20,
+          timeWindow: '1 minute',
+        },
+      };
 
   const verifier: FirebaseTokenVerifier =
     deps.verifyFirebaseToken ?? ((token) => verifyFirebaseIdTokenWithAdmin(token, env));
@@ -58,6 +58,17 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
     const bearerMatch =
       typeof authHeader === 'string' ? authHeader.trim().match(/^Bearer\s+(.+)$/i) : null;
     const resolvedIdToken = body.idToken ?? bearerMatch?.[1]?.trim() ?? '';
+    request.log.info(
+      {
+        tokenSource: body.idToken
+          ? 'request-body'
+          : bearerMatch
+            ? 'authorization-header'
+            : 'missing',
+        tokenLength: resolvedIdToken.length,
+      },
+      'Firebase authentication token received',
+    );
 
     if (resolvedIdToken.length < 20) {
       throw new AppError(400, 'VALIDATION_ERROR', 'Valid Firebase ID token is required.', {

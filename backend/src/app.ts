@@ -86,8 +86,13 @@ export function buildApp({
   const allowedOrigins = getAllowedCorsOrigins(env);
 
   void app.register(cors, {
-    origin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins,
-    credentials: true,
+    origin:
+      allowedOrigins.length === 0
+        ? false
+        : allowedOrigins.length === 1
+          ? allowedOrigins[0]
+          : allowedOrigins,
+    credentials: allowedOrigins.length > 0,
   });
 
   const registeredRoutes: RegisteredRouteEntry[] = [];
@@ -266,8 +271,8 @@ export function buildApp({
               pendingJoinTtlSeconds: env.ROOM_PENDING_JOIN_TTL_SECONDS,
             },
             resolvedLiveKitAdapter,
-          ).catch(() => {});
-          void processPendingGiftOutboxEvents(pool, realtimeHub!).catch(() => {});
+          ).catch(() => { });
+          void processPendingGiftOutboxEvents(pool, realtimeHub!).catch(() => { });
         }, env.ROOM_SWEEP_INTERVAL_MS);
         sweepTimer.unref();
 

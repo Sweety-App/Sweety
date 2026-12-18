@@ -140,42 +140,127 @@ function getOrInitializeFirebaseAdminApp(env: AppEnv): App {
  * Verifies a Firebase ID token signature, expiry, issuer, audience, and revocation status
  * through Firebase Admin SDK and validates its provider claim.
  */
+// export async function verifyFirebaseIdTokenWithAdmin(
+//   idToken: string,
+//   env: AppEnv,
+// ): Promise<VerifiedFirebaseIdentity> {
+//   const adminApp = getOrInitializeFirebaseAdminApp(env);
+//   try {
+//     const decoded = await getAuth(adminApp).verifyIdToken(idToken, true);
+//     const provider = mapFirebaseSignInProvider(decoded.firebase?.sign_in_provider);
+
+//     if (!decoded.uid) {
+//       throw new AppError(401, 'INVALID_FIREBASE_TOKEN', 'Firebase token missing subject UID.');
+//     }
+
+//     return {
+//       firebaseUid: decoded.uid,
+//       email: typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : null,
+//       emailVerified: Boolean(decoded.email_verified),
+//       provider,
+//       displayName: typeof decoded.name === 'string' ? decoded.name : null,
+//       photoUrl: typeof decoded.picture === 'string' ? decoded.picture : null,
+//     };
+//   } catch (error) {
+//     if (error instanceof AppError) throw error;
+//     const errCode =
+//       typeof error === 'object' && error !== null && 'code' in error
+//         ? String((error as { code?: unknown }).code ?? '')
+//         : '';
+//     if (errCode === 'auth/id-token-expired') {
+//       throw new AppError(401, 'TOKEN_EXPIRED', 'Firebase session token has expired.');
+//     }
+//     if (errCode === 'auth/id-token-revoked') {
+//       throw new AppError(401, 'SESSION_REVOKED', 'Firebase session has been revoked.');
+//     }
+//     throw new AppError(401, 'INVALID_FIREBASE_TOKEN', 'Invalid or expired Firebase ID token.');
+//   }
+// }
+
+
 export async function verifyFirebaseIdTokenWithAdmin(
   idToken: string,
   env: AppEnv,
 ): Promise<VerifiedFirebaseIdentity> {
   const adminApp = getOrInitializeFirebaseAdminApp(env);
+
   try {
     const decoded = await getAuth(adminApp).verifyIdToken(idToken, true);
-    const provider = mapFirebaseSignInProvider(decoded.firebase?.sign_in_provider);
+
+    const provider = mapFirebaseSignInProvider(
+      decoded.firebase?.sign_in_provider,
+    );
 
     if (!decoded.uid) {
-      throw new AppError(401, 'INVALID_FIREBASE_TOKEN', 'Firebase token missing subject UID.');
+      throw new AppError(
+        401,
+        'INVALID_FIREBASE_TOKEN',
+        'Firebase token missing subject UID.',
+      );
     }
 
     return {
       firebaseUid: decoded.uid,
-      email: typeof decoded.email === 'string' ? decoded.email.trim().toLowerCase() : null,
+      email:
+        typeof decoded.email === 'string'
+          ? decoded.email.trim().toLowerCase()
+          : null,
       emailVerified: Boolean(decoded.email_verified),
       provider,
       displayName: typeof decoded.name === 'string' ? decoded.name : null,
       photoUrl: typeof decoded.picture === 'string' ? decoded.picture : null,
     };
   } catch (error) {
-    if (error instanceof AppError) throw error;
+    if (error instanceof AppError) {
+      throw error;
+    }
+
     const errCode =
       typeof error === 'object' && error !== null && 'code' in error
         ? String((error as { code?: unknown }).code ?? '')
-        : '';
+        : 'unknown';
+
+    const errMessage =
+      error instanceof Error ? error.message : 'Unknown Firebase error';
+
+    // Safe diagnostic logging. Never log the actual ID token.
+    console.error('[Firebase Admin] ID token verification failed:', {
+      code: errCode,
+      message: errMessage,
+    });
+
     if (errCode === 'auth/id-token-expired') {
-      throw new AppError(401, 'TOKEN_EXPIRED', 'Firebase session token has expired.');
+      throw new AppError(
+        401,
+        'TOKEN_EXPIRED',
+        'Firebase session token has expired.',
+      );
     }
+
     if (errCode === 'auth/id-token-revoked') {
-      throw new AppError(401, 'SESSION_REVOKED', 'Firebase session has been revoked.');
+      throw new AppError(
+        401,
+        'SESSION_REVOKED',
+        'Firebase session has been revoked.',
+      );
     }
-    throw new AppError(401, 'INVALID_FIREBASE_TOKEN', 'Invalid or expired Firebase ID token.');
+
+    if (errCode === 'auth/argument-error') {
+      throw new AppError(
+        401,
+        'INVALID_FIREBASE_TOKEN',
+        'Firebase ID token is malformed.',
+      );
+    }
+
+    throw new AppError(
+      401,
+      'INVALID_FIREBASE_TOKEN',
+      'Invalid or expired Firebase ID token.',
+    );
   }
 }
+
 
 async function syncOrCreateFirebaseUserInTx(
   client: PoolClient,
