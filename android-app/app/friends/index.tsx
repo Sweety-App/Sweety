@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import {
   useInfiniteQuery,
@@ -15,22 +16,30 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { MessageSquare, UserMinus, Users } from 'lucide-react-native';
-import { colors, fontWeights, iconTokens, radii, spacing, typography } from '@/constants/theme';
-import { type FriendItem } from '@/types/api';
+import { ArrowLeft, MessageSquare, UserMinus, Users } from 'lucide-react-native';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import {
+  ConfirmSheet,
+  PrimaryButton,
+  SearchBar,
+  SecondaryButton,
+  StateView,
+  Toast,
+  UserListItem,
+} from '@/components/tweo';
 import { api, getErrorMessage } from '@/services/api';
 import {
-  AppButton,
-  AppInput,
-  Avatar,
-  ConfirmDialog,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-  ScreenHeader,
-  ScreenShell,
-  StatusBanner,
-} from '@/components/ui';
+  brandColors,
+  colors,
+  iconTokens,
+  layoutTokens,
+  motion,
+  radii,
+  shadows,
+  spacing,
+  typography,
+} from '@/theme';
+import { type FriendItem } from '@/types/api';
 
 const FRIENDS_PAGE_LIMIT = 25;
 
@@ -129,115 +138,139 @@ export default function FriendsListScreen() {
     const isBusy = isOpeningDm || removeFriendMutation.isPending;
 
     return (
-      <Pressable
-        onPress={() => router.push({ pathname: '/users/[id]', params: { id: item.id } })}
-        accessibilityRole="button"
-        accessibilityLabel={`Open profile for ${item.displayName}`}
-        style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-      >
-        <Avatar name={item.displayName} avatarId={item.avatarId} size={44} />
-        <View style={styles.copy}>
-          <View style={styles.nameRow}>
-            <Text numberOfLines={1} style={styles.name}>
-              {item.displayName}
-            </Text>
-            {item.isOnline ? (
-              <View style={styles.onlineBadge}>
-                <View style={styles.onlineDot} />
-                <Text style={styles.onlineText}>Online</Text>
-              </View>
-            ) : null}
-          </View>
-          <Text numberOfLines={1} style={styles.handle}>
-            @{item.username}
-          </Text>
-        </View>
-        <View style={styles.actions}>
-          <Pressable
-            onPress={() => {
-              if (!isBusy) openThreadMutation.mutate(item.id);
-            }}
-            disabled={isBusy}
-            accessibilityRole="button"
-            accessibilityLabel={`Message ${item.displayName}`}
-            style={[styles.iconBtn, isBusy && styles.iconBtnDisabled]}
-          >
-            {isOpeningDm ? (
-              <ActivityIndicator size="small" color={colors.accent.primary} />
-            ) : (
-              <MessageSquare
-                size={18}
-                strokeWidth={iconTokens.strokeWidth}
-                color={colors.accent.primary}
-              />
-            )}
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              if (!isBusy) setRemoveTarget(item);
-            }}
-            disabled={isBusy}
-            accessibilityRole="button"
-            accessibilityLabel={`Remove ${item.displayName} from friends`}
-            style={[styles.iconBtn, isBusy && styles.iconBtnDisabled]}
-          >
-            <UserMinus size={18} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
-          </Pressable>
-        </View>
-      </Pressable>
+      <View style={styles.card}>
+        <UserListItem
+          displayName={item.displayName}
+          username={item.username}
+          avatarId={item.avatarId}
+          online={item.isOnline}
+          badgeLabel={item.isOnline ? 'Online' : null}
+          onPress={() => router.push({ pathname: '/users/[id]', params: { id: item.id } })}
+          rightSlot={
+            <View style={styles.actions}>
+              <Pressable
+                onPress={() => {
+                  if (!isBusy) openThreadMutation.mutate(item.id);
+                }}
+                disabled={isBusy}
+                accessibilityRole="button"
+                accessibilityLabel={`Message ${item.displayName}`}
+                style={({ pressed }) => [
+                  styles.actionOrb,
+                  styles.dmOrb,
+                  isBusy && styles.iconBtnDisabled,
+                  pressed && !isBusy && styles.pressed,
+                ]}
+              >
+                {isOpeningDm ? (
+                  <ActivityIndicator size="small" color={brandColors.primary} />
+                ) : (
+                  <MessageSquare
+                    size={17}
+                    strokeWidth={iconTokens.strokeWidth}
+                    color={brandColors.primary}
+                  />
+                )}
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  if (!isBusy) setRemoveTarget(item);
+                }}
+                disabled={isBusy}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${item.displayName} from friends`}
+                style={({ pressed }) => [
+                  styles.actionOrb,
+                  styles.removeOrb,
+                  isBusy && styles.iconBtnDisabled,
+                  pressed && !isBusy && styles.pressed,
+                ]}
+              >
+                <UserMinus size={17} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
+              </Pressable>
+            </View>
+          }
+        />
+      </View>
     );
   };
 
   return (
-    <ScreenShell>
-      <ScreenHeader
-        title={`Friends${allFriends.length > 0 ? ` (${allFriends.length})` : ''}`}
-        fallbackRoute="/(tabs)/messages"
-        right={
-          <AppButton
-            label={incomingCount > 0 ? `Requests (${incomingCount})` : 'Requests'}
-            variant={incomingCount > 0 ? 'primary' : 'subtle'}
+    <StudioBackdrop>
+      <StatusBar style="dark" />
+      <View style={styles.header}>
+        <Pressable
+          onPress={() =>
+            router.canGoBack() ? router.back() : router.replace('/(tabs)/messages')
+          }
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
+        >
+          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+        </Pressable>
+        <View style={styles.headerCopy}>
+          <Text style={styles.headerTitle}>
+            Friends{allFriends.length > 0 ? ` (${allFriends.length})` : ''}
+          </Text>
+          <Text style={styles.headerSub}>Your circle on Tweo</Text>
+        </View>
+        {incomingCount > 0 ? (
+          <PrimaryButton
+            label={`Requests (${incomingCount})`}
             size="sm"
             onPress={() => router.push('/friends/requests')}
           />
-        }
-      />
+        ) : (
+          <SecondaryButton
+            label="Requests"
+            size="sm"
+            onPress={() => router.push('/friends/requests')}
+          />
+        )}
+      </View>
 
       <View style={styles.searchWrap}>
-        <AppInput
+        <SearchBar
           value={filter}
           onChangeText={setFilter}
           placeholder="Filter friends..."
-          isSearch
           onClear={() => setFilter('')}
         />
       </View>
 
       {actionError ? (
         <View style={styles.bannerWrap}>
-          <StatusBanner tone="danger" message={actionError} />
+          <Toast tone="error" message={actionError} onDismiss={() => setActionError(null)} />
         </View>
       ) : null}
       {actionSuccess ? (
         <View style={styles.bannerWrap}>
-          <StatusBanner tone="live" message={actionSuccess} />
+          <Toast tone="success" message={actionSuccess} onDismiss={() => setActionSuccess(null)} />
         </View>
       ) : null}
 
       {friendsQuery.isPending ? (
-        <LoadingState rows={5} />
+        <View style={styles.statePad}>
+          <StateView kind="loading" rows={5} />
+        </View>
       ) : friendsQuery.isError ? (
-        <ErrorState
-          title="Could not load friends"
-          message={getErrorMessage(friendsQuery.error)}
-          onRetry={() => void friendsQuery.refetch()}
-        />
+        <View style={styles.statePad}>
+          <StateView
+            kind="error"
+            title="Could not load friends"
+            body={getErrorMessage(friendsQuery.error)}
+            actionLabel="Retry"
+            onAction={() => void friendsQuery.refetch()}
+          />
+        </View>
       ) : (
         <FlatList
           data={friends}
           keyExtractor={(item) => item.id}
           renderItem={renderFriend}
-          contentContainerStyle={friends.length === 0 ? styles.emptyGrow : undefined}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={friends.length === 0 ? styles.emptyGrow : styles.listContent}
           onEndReachedThreshold={0.35}
           onEndReached={() => {
             if (friendsQuery.hasNextPage && !friendsQuery.isFetchingNextPage) {
@@ -248,19 +281,20 @@ export default function FriendsListScreen() {
             <RefreshControl
               refreshing={friendsQuery.isRefetching}
               onRefresh={() => void handleRefresh()}
-              tintColor={colors.accent.primary}
+              tintColor={brandColors.primary}
+              colors={[brandColors.primary, brandColors.accent]}
+              progressBackgroundColor={colors.bg.surface}
             />
           }
           ListFooterComponent={
             friendsQuery.isFetchingNextPage ? (
               <View style={styles.footerLoader}>
-                <ActivityIndicator size="small" color={colors.accent.primary} />
+                <ActivityIndicator size="small" color={brandColors.primary} />
               </View>
             ) : friendsQuery.hasNextPage && allFriends.length > 0 ? (
               <View style={styles.footerLoader}>
-                <AppButton
+                <SecondaryButton
                   label="Load more friends"
-                  variant="subtle"
                   size="sm"
                   onPress={() => void friendsQuery.fetchNextPage()}
                 />
@@ -268,23 +302,26 @@ export default function FriendsListScreen() {
             ) : undefined
           }
           ListEmptyComponent={
-            <EmptyState
-              icon={
-                <Users size={24} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
-              }
-              title={filter.trim() ? 'No matching friends' : 'No friends added yet'}
-              body="Search for community members or send requests inside live voice rooms."
-              actionLabel={filter.trim() ? 'Clear Filter' : 'Find People'}
-              onAction={() => {
-                if (filter.trim()) setFilter('');
-                else router.push('/search');
-              }}
-            />
+            <View style={styles.statePad}>
+              <StateView
+                kind="empty"
+                icon={
+                  <Users size={26} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />
+                }
+                title={filter.trim() ? 'No matching friends' : 'No friends added yet'}
+                body="Search for community members or send requests inside live voice rooms."
+                actionLabel={filter.trim() ? 'Clear Filter' : 'Find People'}
+                onAction={() => {
+                  if (filter.trim()) setFilter('');
+                  else router.push('/search');
+                }}
+              />
+            </View>
           }
         />
       )}
 
-      <ConfirmDialog
+      <ConfirmSheet
         visible={Boolean(removeTarget)}
         title={`Remove @${removeTarget?.username ?? ''} from friends?`}
         body="You can send a new friend request later if you decide to reconnect."
@@ -299,83 +336,90 @@ export default function FriendsListScreen() {
           if (!removeFriendMutation.isPending) setRemoveTarget(null);
         }}
       />
-    </ScreenShell>
+    </StudioBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
-  searchWrap: {
-    backgroundColor: colors.bg.surface,
-    paddingHorizontal: spacing[2],
-    paddingVertical: spacing.compact,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border.subtle,
-  },
-  bannerWrap: {
-    padding: spacing[2],
-    paddingBottom: 0,
-  },
-  row: {
-    backgroundColor: colors.bg.surface,
-    paddingHorizontal: spacing[2],
-    paddingVertical: spacing.compact,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border.subtle,
+  header: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.compact,
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing[1],
+    paddingBottom: spacing.compact,
+    backgroundColor: colors.bg.canvas,
   },
-  rowPressed: {
-    backgroundColor: colors.bg.subtle,
+  backBtn: {
+    width: layoutTokens.mobile.minTouchTarget,
+    height: layoutTokens.mobile.minTouchTarget,
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.card,
   },
-  copy: {
+  headerCopy: {
     flex: 1,
-    gap: 2,
+    gap: 1,
   },
-  nameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  name: {
-    fontSize: typography.label.fontSize,
-    fontWeight: fontWeights.semibold,
+  headerTitle: {
+    ...typography.h2,
     color: colors.text.primary,
-    flexShrink: 1,
   },
-  onlineBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(36, 214, 181, 0.14)',
-    borderRadius: radii.full,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-  },
-  onlineDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.status.live,
-  },
-  onlineText: {
-    fontSize: 10,
-    fontWeight: fontWeights.bold,
-    color: colors.status.live,
-  },
-  handle: {
-    fontSize: typography.caption.fontSize,
+  headerSub: {
+    ...typography.caption,
     color: colors.text.secondary,
+  },
+  searchWrap: {
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingBottom: spacing.compact,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border.subtle,
+    backgroundColor: colors.bg.canvas,
+  },
+  bannerWrap: {
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing.compact,
+  },
+  statePad: {
+    padding: layoutTokens.mobile.screenGutter,
+  },
+  listContent: {
+    padding: layoutTokens.mobile.screenGutter,
+    gap: spacing.compact,
+  },
+  card: {
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    borderRadius: radii.xl,
+    paddingHorizontal: spacing.compact,
+    paddingVertical: 4,
+    ...shadows.card,
   },
   actions: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
   },
-  iconBtn: {
-    width: 44,
-    height: 44,
+  actionOrb: {
+    width: 38,
+    height: 38,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: 1,
+  },
+  dmOrb: {
+    backgroundColor: brandColors.secondaryBg,
+    borderColor: brandColors.secondaryBorder,
+  },
+  removeOrb: {
+    backgroundColor: colors.bg.subtle,
+    borderColor: colors.border.subtle,
   },
   iconBtnDisabled: {
     opacity: 0.45,
@@ -387,5 +431,8 @@ const styles = StyleSheet.create({
   emptyGrow: {
     flexGrow: 1,
     justifyContent: 'center',
+  },
+  pressed: {
+    opacity: motion.pressFeedback.opacity,
   },
 });

@@ -1,9 +1,13 @@
+/**
+ * Strict 4-point spacing system (4, 8, 12, 16, 20, 24, 32...) and radii tokens.
+ */
 export const spacing = {
-  0: 0,
   xs: 4,
   1: 8,
+  sm: 8,
   compact: 12,
   2: 16,
+  md: 20,
   3: 24,
   4: 32,
   5: 40,
@@ -12,10 +16,10 @@ export const spacing = {
 } as const;
 
 export const radii = {
-  none: 0,
-  sm: 8,
-  md: 12,
-  lg: 18,
+  xs: 8,
+  sm: 12,
+  md: 16,
+  lg: 20,
   xl: 24,
   sheet: 28,
   full: 9999,

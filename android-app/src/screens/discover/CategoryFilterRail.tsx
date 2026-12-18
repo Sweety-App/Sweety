@@ -3,7 +3,6 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   Coffee,
   Compass,
-  Cpu,
   Flame,
   Gamepad2,
   HeartHandshake,
@@ -55,7 +54,7 @@ const CATEGORY_LABELS: Record<RoomCategory | 'all', string> = {
 };
 
 function renderCategoryIcon(category: RoomCategory | 'all', active: boolean, accent: string) {
-  const color = active ? colors.text.primary : accent;
+  const color = active ? colors.brand.onPrimary : accent;
   const size = 14;
   switch (category) {
     case 'general':
@@ -116,12 +115,12 @@ export function CategoryFilterRail({
                 styles.categoryPill,
                 isSelected
                   ? {
-                    backgroundColor: palette?.accent ?? colors.accent.primary,
-                    borderColor: 'rgba(255, 255, 255, 0.35)',
+                    backgroundColor: palette?.accent ?? colors.brand.primary,
+                    borderColor: palette?.accent ?? colors.brand.primary,
                   }
                   : {
-                    backgroundColor: palette?.tint ?? colors.bg.surface,
-                    borderColor: palette?.border ?? colors.border.subtle,
+                    backgroundColor: colors.bg.surface,
+                    borderColor: colors.border.subtle,
                   },
                 pressed && styles.pressed,
               ]}
@@ -189,7 +188,7 @@ export function CategoryFilterRail({
           <Users
             size={14}
             strokeWidth={iconTokens.strokeWidth}
-            color={friendsActiveOnly ? colors.text.primary : colors.accent.secondary}
+            color={friendsActiveOnly ? colors.brand.onPrimary : colors.brand.secondaryText}
           />
           <Text style={[styles.friendsText, friendsActiveOnly && styles.friendsTextActive]}>
             Friends
@@ -215,7 +214,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1,
   },
   categoryText: {
@@ -225,23 +224,23 @@ const styles = StyleSheet.create({
   },
   categoryTextSelected: {
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   countChip: {
-    backgroundColor: 'rgba(11, 7, 21, 0.45)',
-    borderRadius: radii.full,
+    backgroundColor: colors.bg.subtle,
+    borderRadius: radii.md,
     paddingHorizontal: 6,
     paddingVertical: 1,
   },
   countChipSelected: {
-    backgroundColor: 'rgba(11, 7, 21, 0.35)',
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
   },
   countText: {
     ...typography.micro,
     color: colors.text.secondary,
   },
   countTextSelected: {
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   controlsRow: {
     flexDirection: 'row',
@@ -254,26 +253,26 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.bg.elevated,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     padding: 3,
     gap: 3,
   },
   sortTab: {
     flex: 1,
-    minHeight: 34,
-    borderRadius: radii.full,
+    minHeight: 36,
+    borderRadius: radii.md,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
   },
   sortTabActive: {
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: colors.bg.surface,
     borderWidth: 1,
-    borderColor: colors.accent.border,
+    borderColor: colors.brand.secondaryBorder,
   },
   sortText: {
     ...typography.caption,
@@ -282,7 +281,7 @@ const styles = StyleSheet.create({
   },
   sortTextActive: {
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.primary,
   },
   friendsPill: {
     minHeight: 40,
@@ -290,22 +289,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.secondarySubtle,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.secondaryBg,
     borderWidth: 1,
-    borderColor: colors.accent.secondaryBorder,
+    borderColor: colors.brand.secondaryBorder,
   },
   friendsPillActive: {
-    backgroundColor: colors.accent.secondary,
-    borderColor: 'rgba(255, 255, 255, 0.35)',
+    backgroundColor: colors.brand.secondary,
+    borderColor: colors.brand.secondary,
   },
   friendsText: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.accent.secondary,
+    color: colors.brand.secondaryText,
   },
   friendsTextActive: {
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

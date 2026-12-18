@@ -192,13 +192,13 @@ export function DmMessageActionSheet({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(6, 3, 12, 0.78)',
+    backgroundColor: colors.bg.overlay,
     justifyContent: 'flex-end',
     padding: layoutTokens.mobile.screenGutter,
   },
   sheet: {
     backgroundColor: colors.bg.surface,
-    borderRadius: radii.xl,
+    borderRadius: radii.sheet,
     borderWidth: 1,
     borderColor: colors.border.glass,
     padding: spacing[2],
@@ -227,7 +227,7 @@ const styles = StyleSheet.create({
   closeBtn: {
     width: 36,
     height: 36,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     alignItems: 'center',
     justifyContent: 'center',
@@ -253,7 +253,7 @@ const styles = StyleSheet.create({
   iconOrb: {
     width: 36,
     height: 36,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.subtle,
     alignItems: 'center',
     justifyContent: 'center',
@@ -285,7 +285,7 @@ const styles = StyleSheet.create({
   cancelBtn: {
     flex: 1,
     minHeight: 46,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     borderWidth: 1,
     borderColor: colors.border.default,
@@ -300,7 +300,7 @@ const styles = StyleSheet.create({
   dangerConfirmBtn: {
     flex: 1,
     minHeight: 46,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.status.danger,
     alignItems: 'center',
     justifyContent: 'center',
@@ -308,7 +308,7 @@ const styles = StyleSheet.create({
   dangerConfirmText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

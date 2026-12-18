@@ -1,28 +1,42 @@
 import React, { useState } from 'react';
-import { FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Mail } from 'lucide-react-native';
-import { colors, fontWeights, iconTokens, radii, spacing, typography } from '@/constants/theme';
-import { type RoomInvitationItem } from '@/types/api';
-import { api, getErrorMessage } from '@/services/api';
-import { useSession } from '@/context/session';
+import { ArrowLeft, Mail, Users } from 'lucide-react-native';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import {
-  AppButton,
-  Avatar,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-  ScreenHeader,
-  ScreenShell,
-  StatusBanner,
-} from '@/components/ui';
+  AvatarWithPresence,
+  PrimaryButton,
+  SecondaryButton,
+  StateView,
+  Toast,
+} from '@/components/tweo';
+import { useSession } from '@/context/session';
+import { api, getErrorMessage } from '@/services/api';
+import {
+  brandColors,
+  colors,
+  fontWeights,
+  iconTokens,
+  layoutTokens,
+  motion,
+  radii,
+  shadows,
+  spacing,
+  typography,
+} from '@/theme';
+import { type RoomInvitationItem } from '@/types/api';
 
 export default function InvitationsScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { setActiveRoom } = useSession();
   const [actionError, setActionError] = useState<string | null>(null);
+  const [busyInvite, setBusyInvite] = useState<{
+    id: string;
+    kind: 'join' | 'dismiss';
+  } | null>(null);
 
   const invitationsQuery = useQuery({
     queryKey: ['invitations'],
@@ -30,8 +44,13 @@ export default function InvitationsScreen() {
   });
 
   const joinMutation = useMutation({
-    mutationFn: (roomId: string) => api.joinRoom(roomId),
+    mutationFn: async (item: RoomInvitationItem) => {
+      setBusyInvite({ id: item.id, kind: 'join' });
+      return api.joinRoom(item.roomId);
+    },
     onSuccess: ({ room }) => {
+      setBusyInvite(null);
+      setActionError(null);
       setActiveRoom({
         id: room.id,
         title: room.title,
@@ -41,50 +60,77 @@ export default function InvitationsScreen() {
       void queryClient.invalidateQueries({ queryKey: ['invitations'] });
       router.replace({ pathname: '/room/[id]', params: { id: room.id } });
     },
-    onError: (e) => setActionError(getErrorMessage(e)),
+    onError: (e) => {
+      setBusyInvite(null);
+      setActionError(getErrorMessage(e));
+    },
   });
 
   const dismissMutation = useMutation({
-    mutationFn: (id: string) => api.dismissInvitation(id),
+    mutationFn: async (id: string) => {
+      setBusyInvite({ id, kind: 'dismiss' });
+      return api.dismissInvitation(id);
+    },
     onSuccess: () => {
+      setBusyInvite(null);
+      setActionError(null);
       void queryClient.invalidateQueries({ queryKey: ['invitations'] });
     },
-    onError: (e) => setActionError(getErrorMessage(e)),
+    onError: (e) => {
+      setBusyInvite(null);
+      setActionError(getErrorMessage(e));
+    },
   });
 
   const invitations = invitationsQuery.data?.invitations ?? [];
 
   const renderItem = ({ item }: { item: RoomInvitationItem }) => {
     const isEnded = item.roomStatus === 'ended';
+    const isRowBusy = busyInvite?.id === item.id;
+    const isJoining = isRowBusy && busyInvite?.kind === 'join';
+    const isDismissing = isRowBusy && busyInvite?.kind === 'dismiss';
+
     return (
       <View style={styles.card}>
         <View style={styles.inviterRow}>
-          <Avatar name={item.inviter.displayName} avatarId={item.inviter.avatarId} size={32} />
+          <AvatarWithPresence
+            name={item.inviter.displayName}
+            avatarId={item.inviter.avatarId}
+            size="sm"
+          />
           <Text style={styles.inviterText}>
             <Text style={styles.bold}>{item.inviter.displayName}</Text> invited you to join
           </Text>
+          <View style={[styles.catBadge, isEnded && styles.catBadgeEnded]}>
+            <Text style={[styles.catBadgeText, isEnded && styles.catBadgeTextEnded]}>
+              {isEnded ? 'ENDED' : item.roomCategory.toUpperCase()}
+            </Text>
+          </View>
         </View>
+
         <Text style={styles.roomTitle}>{item.roomTitle}</Text>
-        <Text style={styles.roomMeta}>
-          {item.roomCategory.toUpperCase()} ·{' '}
-          {isEnded ? 'Ended' : `${item.participantCount} in room`}
-        </Text>
+        <View style={styles.metaRow}>
+          <Users size={13} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
+          <Text style={styles.roomMeta}>
+            {isEnded ? 'Room has ended' : `${item.participantCount} in room right now`}
+          </Text>
+        </View>
+
         <View style={styles.actions}>
-          <AppButton
+          <SecondaryButton
             label="Dismiss"
-            variant="secondary"
             size="sm"
-            loading={dismissMutation.isPending}
+            disabled={isRowBusy}
+            loading={isDismissing}
             onPress={() => dismissMutation.mutate(item.id)}
             style={styles.flexBtn}
           />
-          <AppButton
+          <PrimaryButton
             label={isEnded ? 'Room Ended' : 'Join Room'}
-            variant="primary"
             size="sm"
-            disabled={isEnded}
-            loading={joinMutation.isPending}
-            onPress={() => joinMutation.mutate(item.roomId)}
+            disabled={isEnded || isRowBusy}
+            loading={isJoining}
+            onPress={() => joinMutation.mutate(item)}
             style={styles.flexBtn}
           />
         </View>
@@ -93,60 +139,125 @@ export default function InvitationsScreen() {
   };
 
   return (
-    <ScreenShell>
-      <ScreenHeader title="Room Invitations" fallbackRoute="/(tabs)/activity" />
+    <StudioBackdrop>
+      <StatusBar style="dark" />
+      <View style={styles.header}>
+        <Pressable
+          onPress={() =>
+            router.canGoBack() ? router.back() : router.replace('/(tabs)/activity')
+          }
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
+        >
+          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+        </Pressable>
+        <View style={styles.headerCopy}>
+          <Text style={styles.headerTitle}>Room Invitations</Text>
+          <Text style={styles.headerSub}>Invites from hosts and friends</Text>
+        </View>
+      </View>
 
       {actionError ? (
         <View style={styles.bannerWrap}>
-          <StatusBanner tone="danger" message={actionError} />
+          <Toast tone="error" message={actionError} onDismiss={() => setActionError(null)} />
         </View>
       ) : null}
 
       {invitationsQuery.isPending ? (
-        <LoadingState rows={4} />
+        <View style={styles.statePad}>
+          <StateView kind="loading" rows={4} />
+        </View>
       ) : invitationsQuery.isError ? (
-        <ErrorState
-          title="Could not load invitations"
-          message={getErrorMessage(invitationsQuery.error)}
-          onRetry={() => void invitationsQuery.refetch()}
-        />
+        <View style={styles.statePad}>
+          <StateView
+            kind="error"
+            title="Could not load invitations"
+            body={getErrorMessage(invitationsQuery.error)}
+            actionLabel="Retry"
+            onAction={() => void invitationsQuery.refetch()}
+          />
+        </View>
       ) : (
         <FlatList
           data={invitations}
           keyExtractor={(item) => item.id}
           renderItem={renderItem}
+          showsVerticalScrollIndicator={false}
           contentContainerStyle={invitations.length === 0 ? styles.emptyGrow : styles.listContent}
           refreshControl={
             <RefreshControl
               refreshing={invitationsQuery.isRefetching}
               onRefresh={() => void invitationsQuery.refetch()}
-              tintColor={colors.accent.primary}
+              tintColor={brandColors.primary}
+              colors={[brandColors.primary, brandColors.accent]}
+              progressBackgroundColor={colors.bg.surface}
             />
           }
           ListEmptyComponent={
-            <EmptyState
-              icon={
-                <Mail size={24} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
-              }
-              title="No room invitations"
-              body="When friends invite you into an active voice room, those invitations appear here."
-              actionLabel="Browse Live Rooms"
-              onAction={() => router.replace('/(tabs)/discover')}
-            />
+            <View style={styles.statePad}>
+              <StateView
+                kind="empty"
+                icon={
+                  <Mail size={26} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />
+                }
+                title="No room invitations"
+                body="When friends invite you into an active voice room, those invitations appear here."
+                actionLabel="Browse Live Rooms"
+                onAction={() => router.replace('/(tabs)/discover')}
+              />
+            </View>
           }
         />
       )}
-    </ScreenShell>
+    </StudioBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.compact,
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing[1],
+    paddingBottom: spacing.compact,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border.subtle,
+    backgroundColor: colors.bg.canvas,
+  },
+  backBtn: {
+    width: layoutTokens.mobile.minTouchTarget,
+    height: layoutTokens.mobile.minTouchTarget,
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.card,
+  },
+  headerCopy: {
+    flex: 1,
+    gap: 1,
+  },
+  headerTitle: {
+    ...typography.h2,
+    color: colors.text.primary,
+  },
+  headerSub: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
   bannerWrap: {
-    padding: spacing[2],
-    paddingBottom: 0,
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing.compact,
+  },
+  statePad: {
+    padding: layoutTokens.mobile.screenGutter,
   },
   listContent: {
-    padding: spacing[2],
+    padding: layoutTokens.mobile.screenGutter,
     gap: spacing.compact,
   },
   emptyGrow: {
@@ -157,9 +268,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.lg,
+    borderRadius: radii.xl,
     padding: spacing[2],
     gap: spacing[1],
+    ...shadows.card,
   },
   inviterRow: {
     flexDirection: 'row',
@@ -168,20 +280,41 @@ const styles = StyleSheet.create({
   },
   inviterText: {
     flex: 1,
-    fontSize: typography.caption.fontSize,
+    ...typography.caption,
     color: colors.text.secondary,
   },
   bold: {
-    fontWeight: fontWeights.semibold,
+    fontWeight: fontWeights.bold,
     color: colors.text.primary,
+  },
+  catBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.md,
+    backgroundColor: brandColors.secondaryBg,
+  },
+  catBadgeEnded: {
+    backgroundColor: colors.bg.subtle,
+  },
+  catBadgeText: {
+    ...typography.micro,
+    color: brandColors.secondaryText,
+  },
+  catBadgeTextEnded: {
+    color: colors.text.muted,
   },
   roomTitle: {
-    fontSize: typography.h3.fontSize,
-    fontWeight: fontWeights.semibold,
+    ...typography.h3,
     color: colors.text.primary,
+    marginTop: 2,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
   },
   roomMeta: {
-    fontSize: typography.caption.fontSize,
+    ...typography.caption,
     color: colors.text.muted,
   },
   actions: {
@@ -191,5 +324,8 @@ const styles = StyleSheet.create({
   },
   flexBtn: {
     flex: 1,
+  },
+  pressed: {
+    opacity: motion.pressFeedback.opacity,
   },
 });

@@ -3,7 +3,6 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   Clock,
   Coffee,
-  Cpu,
   Gamepad2,
   HeartHandshake,
   Languages,
@@ -43,19 +42,19 @@ const FEATURED_TILES: readonly {
       category: 'music',
       title: 'Music & Jam',
       tagline: 'Late-night sessions',
-      gradientColors: ['#341463', '#190E33'],
+      gradientColors: ['#4A1942', '#2A0B1B'],
     },
     {
       category: 'friendship',
       title: 'Friendship',
       tagline: 'Meet warm voices',
-      gradientColors: ['#4B123F', '#1B0E2E'],
+      gradientColors: ['#B80D48', '#8F0736'],
     },
     {
       category: 'gaming',
       title: 'Gaming Squad',
       tagline: 'Co-op & comms',
-      gradientColors: ['#4D1437', '#1C0D2C'],
+      gradientColors: ['#6E1D4B', '#32102B'],
     },
   ];
 
@@ -151,7 +150,6 @@ export function PopularTopicsSection({
         <Text style={styles.sectionEyebrow}>POPULAR TOPIC TILES</Text>
         <View style={styles.tileGrid}>
           {FEATURED_TILES.map((tile) => {
-            const palette = categoryPalette[tile.category];
             return (
               <Pressable
                 key={tile.category}
@@ -165,19 +163,14 @@ export function PopularTopicsSection({
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 1 }}
                   borderRadius={radii.lg}
-                  style={[styles.topicTile, { borderColor: palette.border }]}
+                  style={styles.topicTile}
                 >
                   <Svg width={68} height={68} style={styles.tileBackdropArt} pointerEvents="none">
-                    <Circle cx="52" cy="18" r="28" fill={palette.tint} />
-                    <Circle cx="52" cy="18" r="16" stroke={palette.accent} strokeOpacity="0.4" strokeWidth="1.5" fill="none" />
+                    <Circle cx="52" cy="18" r="28" fill="rgba(255, 255, 255, 0.10)" />
+                    <Circle cx="52" cy="18" r="16" stroke="#FFFFFF" strokeOpacity="0.24" strokeWidth="1.5" fill="none" />
                   </Svg>
-                  <View
-                    style={[
-                      styles.tileIconOrb,
-                      { backgroundColor: palette.tint, borderColor: palette.border },
-                    ]}
-                  >
-                    {renderTopicIcon(tile.category, palette.accent, 20)}
+                  <View style={styles.tileIconOrb}>
+                    {renderTopicIcon(tile.category, '#FFF9FB', 20)}
                   </View>
                   <View style={styles.tileTextGroup}>
                     <Text style={styles.tileTitle}>{tile.title}</Text>
@@ -261,7 +254,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 6,
     maxWidth: '100%',
@@ -278,16 +271,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border.subtle,
     padding: spacing[2],
-  },
-  emptyOrb: {
-    width: 42,
-    height: 42,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.highlightSubtle,
-    borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   emptyCopy: {
     flex: 1,
@@ -313,6 +296,7 @@ const styles = StyleSheet.create({
   topicTile: {
     minHeight: 118,
     borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
     padding: spacing.compact,
     justifyContent: 'space-between',
     overflow: 'hidden',
@@ -327,6 +311,8 @@ const styles = StyleSheet.create({
     height: 38,
     borderRadius: radii.md,
     borderWidth: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    borderColor: 'rgba(255, 255, 255, 0.24)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -335,11 +321,12 @@ const styles = StyleSheet.create({
   },
   tileTitle: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
+    fontWeight: fontWeights.bold,
   },
   tileTagline: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   chipsWrap: {
     flexDirection: 'row',
@@ -352,7 +339,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     borderWidth: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 7,
   },

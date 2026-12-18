@@ -8,9 +8,9 @@ import { colors, fontWeights, gradients, iconTokens, motion, radii, spacing, typ
 export function SpeakerRequestsEmptyIllustration() {
   return (
     <SoftGradientSurface
-      colors={gradients.studioSurface.colors}
-      start={gradients.studioSurface.start}
-      end={gradients.studioSurface.end}
+      colors={gradients.stagePlum.colors}
+      start={gradients.stagePlum.start}
+      end={gradients.stagePlum.end}
       borderRadius={radii.xl}
       style={styles.emptyCard}
     >
@@ -18,15 +18,15 @@ export function SpeakerRequestsEmptyIllustration() {
         <Svg width={104} height={104} viewBox="0 0 104 104" style={StyleSheet.absoluteFill}>
           <Defs>
             <RadialGradient id="reqHalo" cx="50%" cy="50%" r="50%">
-              <Stop offset="0%" stopColor={colors.accent.primary} stopOpacity="0.35" />
-              <Stop offset="100%" stopColor={colors.bg.surface} stopOpacity="0" />
+              <Stop offset="0%" stopColor={colors.brand.primary} stopOpacity="0.42" />
+              <Stop offset="100%" stopColor={colors.stage.elevated} stopOpacity="0" />
             </RadialGradient>
           </Defs>
           <Circle cx="52" cy="52" r="50" fill="url(#reqHalo)" />
-          <Circle cx="52" cy="52" r="36" stroke={colors.accent.border} strokeWidth="1.5" strokeDasharray="4 4" fill="none" />
+          <Circle cx="52" cy="52" r="36" stroke="rgba(232, 106, 74, 0.45)" strokeWidth="1.5" strokeDasharray="4 4" fill="none" />
         </Svg>
         <View style={styles.handOrb}>
-          <Hand size={28} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+          <Hand size={28} strokeWidth={iconTokens.strokeWidth} color={colors.brand.accent} />
         </View>
       </View>
 
@@ -48,7 +48,7 @@ export function SpeakerRequestsErrorCard({
   return (
     <View style={styles.errorCard}>
       <View style={styles.errorOrb}>
-        <WifiOff size={24} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
+        <WifiOff size={24} strokeWidth={iconTokens.strokeWidth} color="#FCA5A5" />
       </View>
       <Text style={styles.title}>Could not load speaker requests</Text>
       <Text style={styles.body}>{message}</Text>
@@ -57,7 +57,7 @@ export function SpeakerRequestsErrorCard({
         accessibilityRole="button"
         style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
       >
-        <RefreshCw size={15} strokeWidth={2} color={colors.text.primary} />
+        <RefreshCw size={15} strokeWidth={2} color={colors.brand.onPrimary} />
         <Text style={styles.retryText}>Retry</Text>
       </Pressable>
     </View>
@@ -67,7 +67,7 @@ export function SpeakerRequestsErrorCard({
 const styles = StyleSheet.create({
   emptyCard: {
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.stage.border,
     padding: spacing[3],
     alignItems: 'center',
     gap: spacing.compact,
@@ -81,17 +81,17 @@ const styles = StyleSheet.create({
   handOrb: {
     width: 58,
     height: 58,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.subtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(184, 13, 72, 0.24)',
     borderWidth: 1.5,
-    borderColor: colors.accent.border,
+    borderColor: 'rgba(232, 106, 74, 0.45)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   errorCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.38)',
     borderRadius: radii.xl,
     padding: spacing[3],
     alignItems: 'center',
@@ -100,21 +100,21 @@ const styles = StyleSheet.create({
   errorOrb: {
     width: 56,
     height: 56,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.dangerSubtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.38)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   title: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
     textAlign: 'center',
   },
   body: {
     ...typography.body,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
     textAlign: 'center',
   },
   retryBtn: {
@@ -123,13 +123,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   retryText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

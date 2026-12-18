@@ -89,20 +89,20 @@ export function DmThreadComposer({
             colors={
               isDisabled
                 ? [colors.bg.elevated, colors.bg.elevated]
-                : gradients.brandPulse.colors
+                : gradients.heroBerry.colors
             }
-            start={gradients.brandPulse.start}
-            end={gradients.brandPulse.end}
-            borderRadius={radii.full}
+            start={gradients.heroBerry.start}
+            end={gradients.heroBerry.end}
+            borderRadius={radii.md}
             style={styles.sendBtn}
           >
             {sending ? (
-              <ActivityIndicator size="small" color={colors.text.primary} />
+              <ActivityIndicator size="small" color={colors.brand.onPrimary} />
             ) : (
               <ArrowUp
                 size={20}
                 strokeWidth={2.4}
-                color={isDisabled ? colors.text.muted : colors.text.primary}
+                color={isDisabled ? colors.text.muted : colors.brand.onPrimary}
               />
             )}
           </SoftGradientSurface>

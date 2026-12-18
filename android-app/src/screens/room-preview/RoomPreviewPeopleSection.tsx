@@ -19,23 +19,23 @@ function roleLabel(role: RoomRole): { text: string; bg: string; border: string; 
     case 'host':
       return {
         text: 'HOST',
-        bg: colors.accent.highlightSubtle,
-        border: colors.accent.highlightBorder,
-        fg: colors.accent.highlight,
+        bg: colors.status.warningBg,
+        border: colors.status.warningBorder,
+        fg: colors.status.warning,
       };
     case 'moderator':
       return {
         text: 'MOD',
         bg: colors.status.liveSubtle,
         border: colors.status.liveBorder,
-        fg: colors.status.live,
+        fg: colors.brand.accent,
       };
     case 'speaker':
       return {
         text: 'SPEAKER',
-        bg: colors.accent.subtle,
-        border: colors.accent.border,
-        fg: colors.accent.primaryText,
+        bg: colors.brand.secondaryBg,
+        border: colors.brand.secondaryBorder,
+        fg: colors.brand.secondaryText,
       };
     case 'listener':
     default:
@@ -215,7 +215,7 @@ const styles = StyleSheet.create({
   hostAvatar: {
     width: 50,
     height: 50,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 2,
     borderColor: colors.accent.highlight,
     backgroundColor: colors.bg.elevated,
@@ -226,7 +226,7 @@ const styles = StyleSheet.create({
     right: -2,
     width: 20,
     height: 20,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.highlight,
     borderWidth: 2,
     borderColor: colors.bg.surface,
@@ -244,28 +244,28 @@ const styles = StyleSheet.create({
   },
   hostEyebrow: {
     ...typography.overline,
-    color: colors.accent.highlight,
+    color: colors.brand.primary,
   },
   onlinePill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: colors.status.liveSubtle,
+    backgroundColor: colors.status.successBg,
     borderWidth: 1,
-    borderColor: colors.status.liveBorder,
-    borderRadius: radii.full,
+    borderColor: colors.status.successBorder,
+    borderRadius: radii.md,
     paddingHorizontal: 7,
     paddingVertical: 1,
   },
   onlineDot: {
     width: 6,
     height: 6,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.live,
+    borderRadius: radii.md,
+    backgroundColor: colors.status.success,
   },
   onlineText: {
     ...typography.micro,
-    color: colors.status.live,
+    color: colors.status.success,
   },
   hostName: {
     ...typography.label,
@@ -284,7 +284,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg.elevated,
     borderWidth: 1,
     borderColor: colors.border.default,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
   },
   profilePillText: {
@@ -320,20 +320,20 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   stackedAvatarWrap: {
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 2,
     borderColor: colors.bg.surface,
   },
   stackedAvatar: {
     width: 36,
     height: 36,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
   },
   overflowBadge: {
     minWidth: 36,
     height: 36,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     borderWidth: 2,
     borderColor: colors.bg.surface,
@@ -367,7 +367,7 @@ const styles = StyleSheet.create({
   speakerAvatar: {
     width: 38,
     height: 38,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1.5,
     borderColor: colors.accent.border,
     backgroundColor: colors.bg.canvas,
@@ -388,7 +388,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     borderWidth: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: 8,
     paddingVertical: 3,
   },

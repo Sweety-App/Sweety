@@ -99,13 +99,13 @@ export function SearchInputHero({
           style={({ pressed }) => [pressed && styles.pressed]}
         >
           <SoftGradientSurface
-            colors={gradients.brandPulse.colors}
-            start={gradients.brandPulse.start}
-            end={gradients.brandPulse.end}
+            colors={gradients.heroBerry.colors}
+            start={gradients.heroBerry.start}
+            end={gradients.heroBerry.end}
             borderRadius={radii.md}
             style={styles.goBtn}
           >
-            <ArrowRight size={18} strokeWidth={2.2} color={colors.text.primary} />
+            <ArrowRight size={18} strokeWidth={2.2} color={colors.brand.onPrimary} />
           </SoftGradientSurface>
         </Pressable>
       </View>
@@ -138,7 +138,7 @@ const styles = StyleSheet.create({
   backBtn: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
@@ -148,10 +148,6 @@ const styles = StyleSheet.create({
   headerCopy: {
     flex: 1,
     gap: 2,
-  },
-  eyebrow: {
-    ...typography.overline,
-    color: colors.accent.secondary,
   },
   title: {
     ...typography.h2,
@@ -163,7 +159,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: colors.bg.surface,
     borderWidth: 1.5,
-    borderColor: colors.accent.border,
+    borderColor: colors.brand.secondaryBorder,
     borderRadius: radii.xl,
     paddingLeft: spacing.compact,
     paddingRight: 8,
@@ -193,7 +189,7 @@ const styles = StyleSheet.create({
   clearInner: {
     width: 28,
     height: 28,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     borderWidth: 1,
     borderColor: colors.border.default,

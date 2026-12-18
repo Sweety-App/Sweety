@@ -1,9 +1,24 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation } from '@tanstack/react-query';
-import { ShieldCheck } from 'lucide-react-native';
-import { colors, fontWeights, iconTokens, radii, spacing, typography } from '@/constants/theme';
+import { ArrowLeft, ShieldCheck } from 'lucide-react-native';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import { InputField, PrimaryButton, StateView, Toast } from '@/components/tweo';
+import { api, getErrorMessage } from '@/services/api';
+import {
+  brandColors,
+  colors,
+  fontWeights,
+  iconTokens,
+  layoutTokens,
+  motion,
+  radii,
+  shadows,
+  spacing,
+  typography,
+} from '@/theme';
 import {
   REPORT_REASONS,
   REPORT_TARGET_TYPES,
@@ -11,15 +26,6 @@ import {
   type ReportTargetType,
   submitReportSchema,
 } from '@/types/api';
-import { api, getErrorMessage } from '@/services/api';
-import {
-  AppButton,
-  AppInput,
-  EmptyState,
-  ScreenHeader,
-  ScreenShell,
-  StatusBanner,
-} from '@/components/ui';
 
 const REASON_LABELS: Record<ReportReason, string> = {
   harassment: 'Harassment',
@@ -77,17 +83,36 @@ export default function ReportScreen() {
       }),
   });
 
+  const renderHeader = (title: string) => (
+    <View style={styles.header}>
+      <Pressable
+        onPress={() => (router.canGoBack() ? router.back() : router.replace('/settings'))}
+        accessibilityRole="button"
+        accessibilityLabel="Back"
+        style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
+      >
+        <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+      </Pressable>
+      <View style={styles.headerCopy}>
+        <Text style={styles.headerTitle}>{title}</Text>
+        <Text style={styles.headerSub}>Confidential trust & safety review</Text>
+      </View>
+    </View>
+  );
+
   if (submitMutation.isSuccess) {
     return (
-      <ScreenShell>
-        <ScreenHeader title="Report Submitted" fallbackRoute="/settings" />
+      <StudioBackdrop>
+        <StatusBar style="dark" />
+        {renderHeader('Report Submitted')}
         <View style={styles.submittedWrap}>
-          <EmptyState
+          <StateView
+            kind="empty"
             icon={
               <ShieldCheck
-                size={24}
+                size={26}
                 strokeWidth={iconTokens.strokeWidth}
-                color={colors.status.live}
+                color={colors.status.success}
               />
             }
             title="Thank you for reporting"
@@ -96,40 +121,76 @@ export default function ReportScreen() {
             onAction={() => router.back()}
           />
         </View>
-      </ScreenShell>
+      </StudioBackdrop>
     );
   }
 
   return (
-    <ScreenShell>
-      <ScreenHeader title="Report Issue" fallbackRoute="/settings" />
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        {submitMutation.isError ? (
-          <StatusBanner tone="danger" message={getErrorMessage(submitMutation.error)} />
-        ) : null}
+    <StudioBackdrop>
+      <StatusBar style="dark" />
+      {renderHeader('Report Issue')}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.flex}
+      >
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+          {submitMutation.isError ? (
+            <Toast tone="error" message={getErrorMessage(submitMutation.error)} />
+          ) : null}
 
-        {params.targetLabel ? (
-          <View style={styles.contextBox}>
-            <Text style={styles.contextLabel}>
-              REPORTING {TARGET_LABELS[targetType].toUpperCase()}
-            </Text>
-            <Text style={styles.contextValue}>{params.targetLabel}</Text>
-          </View>
-        ) : (
-          <>
+          {params.targetLabel ? (
+            <View style={styles.contextBox}>
+              <Text style={styles.contextLabel}>
+                REPORTING {TARGET_LABELS[targetType].toUpperCase()}
+              </Text>
+              <Text style={styles.contextValue}>{params.targetLabel}</Text>
+            </View>
+          ) : (
+            <View style={styles.card}>
+              <View style={styles.fieldBlock}>
+                <Text style={styles.fieldLabel}>What are you reporting?</Text>
+                <View style={styles.chipRow}>
+                  {REPORT_TARGET_TYPES.map((type) => {
+                    const selected = type === targetType;
+                    return (
+                      <Pressable
+                        key={type}
+                        onPress={() => setTargetType(type)}
+                        style={[styles.chip, selected && styles.chipSelected]}
+                      >
+                        <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                          {TARGET_LABELS[type]}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <InputField
+                label="Target username or ID"
+                value={targetId}
+                onChangeText={setTargetId}
+                placeholder="Enter @username, room ID, or message ID"
+                autoCapitalize="none"
+              />
+            </View>
+          )}
+
+          <View style={styles.card}>
             <View style={styles.fieldBlock}>
-              <Text style={styles.fieldLabel}>What are you reporting?</Text>
+              <Text style={styles.fieldLabel}>Reason for report</Text>
               <View style={styles.chipRow}>
-                {REPORT_TARGET_TYPES.map((type) => {
-                  const selected = type === targetType;
+                {REPORT_REASONS.map((item) => {
+                  const selected = item === reason;
                   return (
                     <Pressable
-                      key={type}
-                      onPress={() => setTargetType(type)}
+                      key={item}
+                      onPress={() => setReason(item)}
                       style={[styles.chip, selected && styles.chipSelected]}
                     >
                       <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                        {TARGET_LABELS[type]}
+                        {REASON_LABELS[item]}
                       </Text>
                     </Pressable>
                   );
@@ -137,109 +198,127 @@ export default function ReportScreen() {
               </View>
             </View>
 
-            <AppInput
-              label="Target username or ID"
-              value={targetId}
-              onChangeText={setTargetId}
-              placeholder="Enter @username, room ID, or message ID"
-              autoCapitalize="none"
+            <InputField
+              label="Additional context (optional)"
+              value={details}
+              onChangeText={setDetails}
+              placeholder="Describe what happened so moderators can act quickly..."
+              multiline
+              maxLength={500}
             />
-          </>
-        )}
-
-        <View style={styles.fieldBlock}>
-          <Text style={styles.fieldLabel}>Reason for report</Text>
-          <View style={styles.chipRow}>
-            {REPORT_REASONS.map((item) => {
-              const selected = item === reason;
-              return (
-                <Pressable
-                  key={item}
-                  onPress={() => setReason(item)}
-                  style={[styles.chip, selected && styles.chipSelected]}
-                >
-                  <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                    {REASON_LABELS[item]}
-                  </Text>
-                </Pressable>
-              );
-            })}
           </View>
-        </View>
 
-        <AppInput
-          label="Additional context (optional)"
-          value={details}
-          onChangeText={setDetails}
-          placeholder="Describe what happened so moderators can act quickly..."
-          multiline
-          maxLength={500}
-        />
-
-        {canShowBlockToggle ? (
-          <View style={styles.blockToggle}>
-            <View style={styles.blockCopy}>
-              <Text style={styles.fieldLabel}>Also block this user</Text>
-              <Text style={styles.helperText}>
-                Immediately prevent them from messaging or interacting with you.
-              </Text>
+          {canShowBlockToggle ? (
+            <View style={styles.blockToggle}>
+              <View style={styles.blockCopy}>
+                <Text style={styles.fieldLabel}>Also block this user</Text>
+                <Text style={styles.helperText}>
+                  Immediately prevent them from messaging or interacting with you.
+                </Text>
+              </View>
+              <Switch
+                value={alsoBlockUser}
+                onValueChange={setAlsoBlockUser}
+                trackColor={{ false: colors.border.default, true: brandColors.primary }}
+                thumbColor={brandColors.onPrimary}
+              />
             </View>
-            <Switch
-              value={alsoBlockUser}
-              onValueChange={setAlsoBlockUser}
-              trackColor={{ false: colors.border.default, true: colors.accent.primary }}
-              thumbColor={colors.bg.surface}
-            />
-          </View>
-        ) : null}
+          ) : null}
 
-        <AppButton
-          label="Submit Report"
-          variant="destructive"
-          size="lg"
-          disabled={!parsed.success || !reason}
-          loading={submitMutation.isPending}
-          onPress={() => submitMutation.mutate()}
-        />
-      </ScrollView>
-    </ScreenShell>
+          <PrimaryButton
+            label="Submit Report"
+            tone="danger"
+            size="lg"
+            disabled={!parsed.success || !reason}
+            loading={submitMutation.isPending}
+            onPress={() => submitMutation.mutate()}
+          />
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </StudioBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: {
+    flex: 1,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.compact,
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing[1],
+    paddingBottom: spacing.compact,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border.subtle,
+    backgroundColor: colors.bg.canvas,
+  },
+  backBtn: {
+    width: layoutTokens.mobile.minTouchTarget,
+    height: layoutTokens.mobile.minTouchTarget,
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.card,
+  },
+  headerCopy: {
+    flex: 1,
+    gap: 1,
+  },
+  headerTitle: {
+    ...typography.h2,
+    color: colors.text.primary,
+  },
+  headerSub: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
   submittedWrap: {
     flex: 1,
     justifyContent: 'center',
+    padding: layoutTokens.mobile.screenGutter,
   },
   scroll: {
-    padding: spacing[2],
-    gap: spacing[3],
+    padding: layoutTokens.mobile.screenGutter,
+    gap: spacing[2],
     paddingBottom: spacing[6],
+  },
+  card: {
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    borderRadius: radii.xl,
+    padding: spacing[2],
+    gap: spacing[2],
+    ...shadows.card,
   },
   contextBox: {
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.md,
+    borderRadius: radii.xl,
     padding: spacing[2],
     gap: 2,
+    ...shadows.card,
   },
   contextLabel: {
-    fontSize: typography.overline.fontSize,
-    fontWeight: fontWeights.semibold,
+    ...typography.overline,
     color: colors.text.muted,
   },
   contextValue: {
-    fontSize: typography.label.fontSize,
-    fontWeight: fontWeights.semibold,
+    ...typography.label,
+    fontWeight: fontWeights.bold,
     color: colors.text.primary,
   },
   fieldBlock: {
     gap: spacing[1],
   },
   fieldLabel: {
-    fontSize: typography.label.fontSize,
-    fontWeight: fontWeights.medium,
+    ...typography.label,
     color: colors.text.primary,
   },
   chipRow: {
@@ -249,40 +328,45 @@ const styles = StyleSheet.create({
   },
   chip: {
     paddingHorizontal: spacing.compact,
-    paddingVertical: spacing[1],
+    paddingVertical: 8,
     borderRadius: radii.md,
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.bg.subtle,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.border.subtle,
   },
   chipSelected: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.primary,
+    backgroundColor: brandColors.primary,
+    borderColor: brandColors.primary,
   },
   chipText: {
-    fontSize: typography.body.fontSize,
+    ...typography.caption,
     color: colors.text.secondary,
-    fontWeight: fontWeights.medium,
+    fontWeight: fontWeights.semibold,
   },
   chipTextSelected: {
-    color: colors.accent.primary,
+    color: brandColors.onPrimary,
+    fontWeight: fontWeights.bold,
   },
   blockToggle: {
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.md,
+    borderRadius: radii.xl,
     padding: spacing[2],
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing[2],
+    ...shadows.card,
   },
   blockCopy: {
     flex: 1,
     gap: 2,
   },
   helperText: {
-    fontSize: typography.caption.fontSize,
+    ...typography.caption,
     color: colors.text.secondary,
+  },
+  pressed: {
+    opacity: motion.pressFeedback.opacity,
   },
 });

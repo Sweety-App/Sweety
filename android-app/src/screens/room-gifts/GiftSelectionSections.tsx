@@ -63,7 +63,7 @@ export function GiftsHeader({
         accessibilityLabel="Back to live room"
         style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
       >
-        <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+        <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
       </Pressable>
 
       <View style={styles.headerCopy}>
@@ -77,7 +77,7 @@ export function GiftsHeader({
         accessibilityLabel={`Wallet balance ${balance} demo coins`}
         style={({ pressed }) => [styles.balanceChip, pressed && styles.pressed]}
       >
-        <Coins size={15} strokeWidth={2.1} color={colors.accent.highlight} />
+        <Coins size={15} strokeWidth={2.1} color="#FCD34D" />
         <Text style={[styles.balanceText, tabularNums]}>{balance.toLocaleString()}</Text>
       </Pressable>
     </View>
@@ -96,7 +96,7 @@ export function RecipientCarousel({
   if (recipients.length === 0) {
     return (
       <View style={styles.emptyBox}>
-        <Gift size={22} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
+        <Gift size={22} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textMuted} />
         <Text style={styles.emptyTitle}>No eligible recipients</Text>
         <Text style={styles.emptyBody}>
           Another participant must be in the room to receive a virtual gift.
@@ -132,12 +132,12 @@ export function RecipientCarousel({
                 source={avatar.image}
                 style={[
                   styles.recipientAvatar,
-                  active && { borderColor: colors.accent.secondary },
+                  active && { borderColor: colors.brand.accent },
                 ]}
               />
               {active ? (
                 <View style={styles.recipientCheck}>
-                  <Check size={10} strokeWidth={2.5} color={colors.text.primary} />
+                  <Check size={10} strokeWidth={2.5} color={colors.brand.onPrimary} />
                 </View>
               ) : null}
             </View>
@@ -225,7 +225,7 @@ export function GiftCatalogGrid({
   if (gifts.length === 0) {
     return (
       <View style={styles.emptyBox}>
-        <Gift size={22} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
+        <Gift size={22} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textMuted} />
         <Text style={styles.emptyTitle}>No gifts available</Text>
         <Text style={styles.emptyBody}>No active virtual gifts are currently configured.</Text>
       </View>
@@ -253,7 +253,7 @@ export function GiftCatalogGrid({
           >
             {featured ? (
               <View style={styles.featuredBadge}>
-                <Sparkles size={10} color={colors.accent.highlight} />
+                <Sparkles size={10} color="#FCD34D" />
                 <Text style={styles.featuredText}>FEATURED</Text>
               </View>
             ) : null}
@@ -272,7 +272,7 @@ export function GiftCatalogGrid({
             </View>
 
             <View style={styles.costPill}>
-              <Coins size={12} strokeWidth={2.1} color={colors.accent.highlight} />
+              <Coins size={12} strokeWidth={2.1} color="#FCD34D" />
               <Text style={[styles.costText, tabularNums]}>{gift.coinCost} coins</Text>
             </View>
           </Pressable>
@@ -338,7 +338,7 @@ export function GiftSendControls({
       {insufficient ? (
         <View style={styles.insufficientBox}>
           <View style={styles.insufficientTop}>
-            <AlertCircle size={16} color={colors.accent.highlight} />
+            <AlertCircle size={16} color="#FCD34D" />
             <Text style={styles.insufficientText}>
               Need {totalCost} demo coins, but you have {balance}.
             </Text>
@@ -348,7 +348,7 @@ export function GiftSendControls({
             accessibilityRole="button"
             style={({ pressed }) => [styles.refillBtn, pressed && styles.pressed]}
           >
-            <Wallet size={15} color={colors.text.primary} />
+            <Wallet size={15} color={colors.stage.textPrimary} />
             <Text style={styles.refillText}>Open Demo Wallet to Refill</Text>
           </Pressable>
         </View>
@@ -368,20 +368,26 @@ export function GiftSendControls({
         <SoftGradientSurface
           colors={
             disabled
-              ? [colors.bg.elevated, colors.bg.surface]
-              : gradients.brandPulse.colors
+              ? [colors.stage.chip, colors.stage.elevated]
+              : gradients.heroBerry.colors
           }
-          start={gradients.brandPulse.start}
-          end={gradients.brandPulse.end}
-          borderRadius={radii.full}
+          start={gradients.heroBerry.start}
+          end={gradients.heroBerry.end}
+          borderRadius={radii.md}
           style={[styles.sendCta, !disabled && styles.sendCtaGlow]}
         >
           {sending ? (
-            <ActivityIndicator size="small" color={colors.text.primary} />
+            <ActivityIndicator size="small" color={colors.brand.onPrimary} />
           ) : (
             <>
-              <Gift size={18} strokeWidth={2.2} color={colors.text.primary} />
-              <Text style={styles.sendCtaText}>{ctaLabel}</Text>
+              <Gift
+                size={18}
+                strokeWidth={2.2}
+                color={disabled ? colors.stage.textMuted : colors.brand.onPrimary}
+              />
+              <Text style={[styles.sendCtaText, disabled && { color: colors.stage.textMuted }]}>
+                {ctaLabel}
+              </Text>
             </>
           )}
         </SoftGradientSurface>
@@ -425,7 +431,7 @@ export function GiftConfirmationModal({
         <View style={styles.confirmCard}>
           <View style={styles.confirmHeader}>
             <View style={styles.confirmTitleRow}>
-              <ShieldCheck size={18} color={colors.accent.highlight} />
+              <ShieldCheck size={18} color="#FCD34D" />
               <Text style={styles.confirmTitle}>Confirm Virtual Gift</Text>
             </View>
             <Pressable
@@ -436,7 +442,7 @@ export function GiftConfirmationModal({
               accessibilityLabel="Cancel confirmation"
               style={styles.confirmCloseBtn}
             >
-              <X size={17} color={colors.text.secondary} />
+              <X size={17} color={colors.stage.textSecondary} />
             </Pressable>
           </View>
 
@@ -492,7 +498,7 @@ export function GiftConfirmationModal({
 
           {errorMessage ? (
             <View style={styles.confirmErrorBox}>
-              <AlertCircle size={15} color={colors.status.danger} />
+              <AlertCircle size={15} color="#FCA5A5" />
               <Text style={styles.confirmErrorText}>{errorMessage}</Text>
             </View>
           ) : null}
@@ -515,14 +521,14 @@ export function GiftConfirmationModal({
               style={({ pressed }) => [styles.confirmPrimaryWrap, pressed && !sending && styles.pressed]}
             >
               <SoftGradientSurface
-                colors={gradients.brandPulse.colors}
-                start={gradients.brandPulse.start}
-                end={gradients.brandPulse.end}
-                borderRadius={radii.full}
+                colors={gradients.heroBerry.colors}
+                start={gradients.heroBerry.start}
+                end={gradients.heroBerry.end}
+                borderRadius={radii.md}
                 style={styles.confirmPrimaryBtn}
               >
                 {sending ? (
-                  <ActivityIndicator size="small" color={colors.text.primary} />
+                  <ActivityIndicator size="small" color={colors.brand.onPrimary} />
                 ) : (
                   <Text style={styles.confirmPrimaryText}>Confirm & Send</Text>
                 )}
@@ -554,7 +560,7 @@ export function RoomGiftFeedSection({
 
       {isPending ? (
         <View style={styles.feedEmptyBox}>
-          <ActivityIndicator size="small" color={colors.accent.primaryText} />
+          <ActivityIndicator size="small" color={colors.brand.accent} />
         </View>
       ) : isError ? (
         <View style={styles.feedErrorBox}>
@@ -562,7 +568,7 @@ export function RoomGiftFeedSection({
             {errorMessage || 'Unable to load recent gifts.'}
           </Text>
           <Pressable onPress={onRetry} style={styles.retryFeedBtn}>
-            <RefreshCw size={13} color={colors.text.primary} />
+            <RefreshCw size={13} color={colors.stage.textPrimary} />
             <Text style={styles.retryFeedText}>Retry</Text>
           </Pressable>
         </View>
@@ -612,10 +618,10 @@ const styles = StyleSheet.create({
   backBtn: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -625,11 +631,11 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     ...typography.h2,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   headerSubtitle: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   balanceChip: {
     minHeight: 40,
@@ -637,24 +643,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.highlightSubtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
+    borderColor: 'rgba(252, 211, 77, 0.42)',
   },
   balanceText: {
     ...typography.label,
     fontWeight: fontWeights.extrabold,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
   },
   sectionLabel: {
     ...typography.overline,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   emptyBox: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     borderRadius: radii.lg,
     padding: spacing[2],
     alignItems: 'center',
@@ -662,11 +668,11 @@ const styles = StyleSheet.create({
   },
   emptyTitle: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   emptyBody: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
     textAlign: 'center',
   },
   recipientRow: {
@@ -675,17 +681,17 @@ const styles = StyleSheet.create({
   },
   recipientCard: {
     width: 92,
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     borderRadius: radii.lg,
     padding: 10,
     alignItems: 'center',
     gap: 4,
   },
   recipientCardActive: {
-    backgroundColor: colors.accent.secondarySubtle,
-    borderColor: colors.accent.secondaryBorder,
+    backgroundColor: 'rgba(184, 13, 72, 0.24)',
+    borderColor: 'rgba(232, 106, 74, 0.6)',
   },
   recipientAvatarWrap: {
     position: 'relative',
@@ -693,10 +699,10 @@ const styles = StyleSheet.create({
   recipientAvatar: {
     width: 44,
     height: 44,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 2,
-    borderColor: colors.border.default,
-    backgroundColor: colors.bg.elevated,
+    borderColor: colors.stage.border,
+    backgroundColor: colors.stage.chip,
   },
   recipientCheck: {
     position: 'absolute',
@@ -704,23 +710,23 @@ const styles = StyleSheet.create({
     right: -2,
     width: 18,
     height: 18,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.secondary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
     borderWidth: 1.5,
-    borderColor: colors.bg.surface,
+    borderColor: colors.stage.elevated,
     alignItems: 'center',
     justifyContent: 'center',
   },
   recipientName: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   recipientRole: {
     fontSize: 9,
     lineHeight: 12,
     fontWeight: fontWeights.bold,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   catalogGrid: {
     flexDirection: 'row',
@@ -730,9 +736,9 @@ const styles = StyleSheet.create({
   },
   giftCard: {
     width: '48%',
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     borderRadius: radii.lg,
     padding: spacing.compact,
     alignItems: 'center',
@@ -740,11 +746,11 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   giftCardFeatured: {
-    borderColor: colors.accent.highlightBorder,
+    borderColor: 'rgba(252, 211, 77, 0.4)',
   },
   giftCardSelected: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.primary,
+    backgroundColor: 'rgba(184, 13, 72, 0.24)',
+    borderColor: colors.brand.accent,
     borderWidth: 1.5,
   },
   featuredBadge: {
@@ -754,8 +760,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    backgroundColor: colors.accent.highlightSubtle,
-    borderRadius: radii.full,
+    backgroundColor: 'rgba(245, 158, 11, 0.18)',
+    borderRadius: radii.md,
     paddingHorizontal: 6,
     paddingVertical: 1.5,
   },
@@ -763,7 +769,7 @@ const styles = StyleSheet.create({
     fontSize: 8,
     lineHeight: 11,
     fontWeight: fontWeights.extrabold,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
   },
   giftInfo: {
     alignItems: 'center',
@@ -771,29 +777,29 @@ const styles = StyleSheet.create({
   },
   giftName: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
     textAlign: 'center',
   },
   giftDesc: {
     ...typography.caption,
     fontSize: 11,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
     textAlign: 'center',
   },
   costPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: colors.bg.elevated,
-    borderRadius: radii.full,
+    backgroundColor: colors.stage.chip,
+    borderRadius: radii.md,
     paddingHorizontal: 9,
     paddingVertical: 3,
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
+    borderColor: 'rgba(252, 211, 77, 0.4)',
   },
   costText: {
     ...typography.micro,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
   },
   sendPanel: {
     gap: spacing.compact,
@@ -805,29 +811,29 @@ const styles = StyleSheet.create({
   qtyBtn: {
     flex: 1,
     minHeight: 44,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   qtyBtnActive: {
-    backgroundColor: colors.accent.primary,
-    borderColor: 'rgba(255, 255, 255, 0.35)',
+    backgroundColor: colors.brand.primary,
+    borderColor: 'rgba(255, 255, 255, 0.3)',
   },
   qtyText: {
     ...typography.label,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   qtyTextActive: {
     fontWeight: fontWeights.extrabold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   insufficientBox: {
-    backgroundColor: colors.status.warningSubtle,
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
     borderWidth: 1,
-    borderColor: colors.status.warningBorder,
+    borderColor: 'rgba(252, 211, 77, 0.4)',
     borderRadius: radii.lg,
     padding: spacing.compact,
     gap: 8,
@@ -841,14 +847,14 @@ const styles = StyleSheet.create({
     flex: 1,
     ...typography.caption,
     fontWeight: fontWeights.semibold,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
   },
   refillBtn: {
     minHeight: 40,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
+    borderColor: 'rgba(252, 211, 77, 0.4)',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -857,7 +863,7 @@ const styles = StyleSheet.create({
   refillText: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   sendCta: {
     minHeight: 54,
@@ -868,37 +874,37 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing[3],
   },
   sendCtaGlow: {
-    shadowColor: shadows.glowPink.shadowColor,
-    shadowOffset: shadows.glowPink.shadowOffset,
-    shadowOpacity: shadows.glowPink.shadowOpacity,
-    shadowRadius: shadows.glowPink.shadowRadius,
-    elevation: shadows.glowPink.androidElevation,
+    shadowColor: shadows.glowBerry.shadowColor,
+    shadowOffset: shadows.glowBerry.shadowOffset,
+    shadowOpacity: shadows.glowBerry.shadowOpacity,
+    shadowRadius: shadows.glowBerry.shadowRadius,
+    elevation: shadows.glowBerry.androidElevation,
   },
   sendCtaText: {
     ...typography.label,
     fontSize: 16,
     fontWeight: fontWeights.extrabold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   feedSection: {
     gap: spacing[1],
   },
   feedEmptyBox: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     borderRadius: radii.md,
     padding: spacing[2],
     alignItems: 'center',
   },
   feedEmptyText: {
     ...typography.caption,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   feedErrorBox: {
-    backgroundColor: colors.status.dangerSubtle,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.38)',
     borderRadius: radii.md,
     padding: spacing.compact,
     flexDirection: 'row',
@@ -909,7 +915,7 @@ const styles = StyleSheet.create({
   feedErrorText: {
     flex: 1,
     ...typography.caption,
-    color: colors.status.danger,
+    color: '#FCA5A5',
   },
   retryFeedBtn: {
     flexDirection: 'row',
@@ -917,12 +923,12 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
   },
   retryFeedText: {
     ...typography.micro,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   feedList: {
     gap: spacing[1],
@@ -931,17 +937,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.compact,
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     borderRadius: radii.md,
     padding: spacing.compact,
   },
   feedAvatar: {
     width: 34,
     height: 34,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
   },
   feedCopy: {
     flex: 1,
@@ -950,12 +956,12 @@ const styles = StyleSheet.create({
   feedTitle: {
     ...typography.caption,
     fontWeight: fontWeights.semibold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   feedMeta: {
     ...typography.caption,
     fontSize: 11,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,
@@ -970,37 +976,37 @@ const styles = StyleSheet.create({
   categoryPill: {
     minHeight: 36,
     paddingHorizontal: 14,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   categoryPillActive: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.primary,
+    backgroundColor: colors.brand.primary,
+    borderColor: colors.brand.primary,
   },
   categoryPillText: {
     ...typography.caption,
     fontWeight: fontWeights.semibold,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   categoryPillTextActive: {
-    color: colors.accent.primaryText,
+    color: colors.brand.onPrimary,
     fontWeight: fontWeights.bold,
   },
   confirmOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(6, 3, 14, 0.78)',
+    backgroundColor: 'rgba(10, 4, 8, 0.80)',
     justifyContent: 'center',
     paddingHorizontal: layoutTokens.mobile.screenGutter,
   },
   confirmCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderRadius: radii.xl,
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.stage.border,
     padding: spacing[2],
     gap: spacing.compact,
     ...shadows.sheet,
@@ -1017,13 +1023,13 @@ const styles = StyleSheet.create({
   },
   confirmTitle: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   confirmCloseBtn: {
     width: 34,
     height: 34,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1031,11 +1037,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.compact,
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: colors.stage.chip,
     borderRadius: radii.lg,
     padding: spacing.compact,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
   },
   confirmGiftCopy: {
     flex: 1,
@@ -1044,27 +1050,27 @@ const styles = StyleSheet.create({
   confirmGiftName: {
     ...typography.label,
     fontSize: 16,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   confirmGiftMeta: {
     ...typography.caption,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
   },
   confirmRecipientRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: colors.stage.chip,
     borderRadius: radii.lg,
     padding: spacing.compact,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
   },
   confirmRecipientAvatar: {
     width: 38,
     height: 38,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.elevated,
   },
   confirmRecipientCopy: {
     flex: 1,
@@ -1072,27 +1078,29 @@ const styles = StyleSheet.create({
   },
   confirmRecipientLabel: {
     ...typography.micro,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   confirmRecipientName: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   confirmRoleChip: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.subtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(184, 13, 72, 0.24)',
+    borderWidth: 1,
+    borderColor: 'rgba(232, 106, 74, 0.45)',
   },
   confirmRoleText: {
     ...typography.micro,
-    color: colors.accent.primaryText,
+    color: '#FDE68A',
   },
   confirmLedgerBox: {
-    backgroundColor: colors.bg.canvas,
+    backgroundColor: 'rgba(20, 11, 18, 0.72)',
     borderRadius: radii.lg,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     padding: spacing.compact,
     gap: 6,
   },
@@ -1103,52 +1111,52 @@ const styles = StyleSheet.create({
   },
   confirmLedgerLabel: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   confirmLedgerVal: {
     ...typography.caption,
     fontWeight: fontWeights.semibold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   confirmLedgerDebit: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.accent.secondary,
+    color: colors.brand.accent,
   },
   confirmLedgerTotalRow: {
     marginTop: 4,
     paddingTop: 6,
     borderTopWidth: 1,
-    borderTopColor: colors.border.subtle,
+    borderTopColor: colors.stage.border,
   },
   confirmLedgerTotalLabel: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   confirmLedgerTotalVal: {
     ...typography.label,
-    color: colors.status.live,
+    color: '#6EE7B7',
   },
   confirmLedgerNote: {
     ...typography.caption,
     fontSize: 11,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
     marginTop: 2,
   },
   confirmErrorBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: colors.status.dangerSubtle,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.38)',
     borderRadius: radii.md,
     padding: 10,
   },
   confirmErrorText: {
     flex: 1,
     ...typography.caption,
-    color: colors.status.danger,
+    color: '#FCA5A5',
   },
   confirmActions: {
     flexDirection: 'row',
@@ -1158,16 +1166,16 @@ const styles = StyleSheet.create({
   cancelConfirmBtn: {
     flex: 1,
     minHeight: 48,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   cancelConfirmText: {
     ...typography.label,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   confirmPrimaryWrap: {
     flex: 1.5,
@@ -1181,6 +1189,6 @@ const styles = StyleSheet.create({
   confirmPrimaryText: {
     ...typography.label,
     fontWeight: fontWeights.extrabold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
 });

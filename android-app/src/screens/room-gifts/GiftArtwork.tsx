@@ -94,7 +94,7 @@ export function GiftArtwork({
 
 const styles = StyleSheet.create({
   wrap: {
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.bg.elevated,

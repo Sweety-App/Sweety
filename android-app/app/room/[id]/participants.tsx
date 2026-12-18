@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, RefreshCw, Users, WifiOff } from 'lucide-react-native';
@@ -124,7 +125,8 @@ export default function RoomParticipantsScreen() {
   });
 
   return (
-    <StudioBackdrop>
+    <StudioBackdrop variant="stage">
+      <StatusBar style="light" />
       <ParticipantsHeaderFilter
         totalCount={speakers.length + listeners.length}
         speakersCount={speakers.length}
@@ -143,20 +145,20 @@ export default function RoomParticipantsScreen() {
 
       {actionError ? (
         <View style={styles.errorBanner}>
-          <AlertCircle size={15} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
+          <AlertCircle size={15} strokeWidth={iconTokens.strokeWidth} color="#FCA5A5" />
           <Text style={styles.errorBannerText}>{actionError}</Text>
         </View>
       ) : null}
 
       {participantsQuery.isPending ? (
         <View style={styles.centerBox}>
-          <ActivityIndicator size="large" color={colors.accent.primaryText} />
+          <ActivityIndicator size="large" color={colors.brand.accent} />
           <Text style={styles.loadingHint}>Loading stage & audience...</Text>
         </View>
       ) : participantsQuery.isError ? (
         <View style={styles.stateWrap}>
           <View style={styles.errorCard}>
-            <WifiOff size={24} color={colors.status.danger} />
+            <WifiOff size={24} color="#FCA5A5" />
             <Text style={styles.stateTitle}>Could not load participants</Text>
             <Text style={styles.stateBody}>{getErrorMessage(participantsQuery.error)}</Text>
             <Pressable
@@ -164,7 +166,7 @@ export default function RoomParticipantsScreen() {
               accessibilityRole="button"
               style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
             >
-              <RefreshCw size={15} color={colors.text.primary} />
+              <RefreshCw size={15} color={colors.brand.onPrimary} />
               <Text style={styles.retryBtnText}>Retry</Text>
             </Pressable>
           </View>
@@ -192,15 +194,15 @@ export default function RoomParticipantsScreen() {
             <RefreshControl
               refreshing={participantsQuery.isRefetching}
               onRefresh={invalidateAll}
-              tintColor={colors.accent.primaryText}
-              colors={[colors.accent.primary, colors.accent.secondary]}
-              progressBackgroundColor={colors.bg.elevated}
+              tintColor={colors.brand.accent}
+              colors={[colors.brand.primary, colors.brand.accent]}
+              progressBackgroundColor={colors.stage.elevated}
             />
           }
           ListEmptyComponent={
             <View style={styles.emptyCard}>
               <View style={styles.emptyOrb}>
-                <Users size={24} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+                <Users size={24} strokeWidth={iconTokens.strokeWidth} color={colors.brand.accent} />
               </View>
               <Text style={styles.stateTitle}>No participants found</Text>
               <Text style={styles.stateBody}>
@@ -276,9 +278,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: colors.status.dangerSubtle,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.38)',
     borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 9,
@@ -286,7 +288,7 @@ const styles = StyleSheet.create({
   errorBannerText: {
     flex: 1,
     ...typography.caption,
-    color: colors.status.danger,
+    color: '#FCA5A5',
   },
   centerBox: {
     flex: 1,
@@ -296,7 +298,7 @@ const styles = StyleSheet.create({
   },
   loadingHint: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   listContent: {
     paddingHorizontal: layoutTokens.mobile.screenGutter,
@@ -312,18 +314,18 @@ const styles = StyleSheet.create({
     paddingTop: spacing[3],
   },
   errorCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.38)',
     borderRadius: radii.xl,
     padding: spacing[3],
     alignItems: 'center',
     gap: spacing.compact,
   },
   emptyCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     borderRadius: radii.xl,
     padding: spacing[3],
     alignItems: 'center',
@@ -332,34 +334,34 @@ const styles = StyleSheet.create({
   emptyOrb: {
     width: 56,
     height: 56,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.subtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(184, 13, 72, 0.22)',
     borderWidth: 1,
-    borderColor: colors.accent.border,
+    borderColor: 'rgba(232, 106, 74, 0.42)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   stateTitle: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   stateBody: {
     ...typography.body,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
     textAlign: 'center',
   },
   clearFilterBtn: {
     minHeight: 42,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.stage.border,
     justifyContent: 'center',
   },
   clearFilterText: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   retryBtn: {
     minHeight: 44,
@@ -367,13 +369,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   retryBtnText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

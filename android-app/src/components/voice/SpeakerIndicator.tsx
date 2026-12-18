@@ -44,9 +44,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 5,
     paddingVertical: 2,
-    borderRadius: radii.full,
-    backgroundColor: 'rgba(11, 7, 21, 0.85)',
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(20, 11, 18, 0.88)',
     borderWidth: 1,
-    borderColor: colors.status.liveBorder,
+    borderColor: 'rgba(232, 106, 74, 0.45)',
   },
 });

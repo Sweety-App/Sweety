@@ -55,7 +55,7 @@ export function ParticipantsHeaderFilter({
           accessibilityLabel="Back to live room"
           style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
         >
-          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
         </Pressable>
 
         <View style={styles.titleBlock}>
@@ -64,18 +64,18 @@ export function ParticipantsHeaderFilter({
         </View>
 
         <View style={styles.countPill}>
-          <Users size={14} strokeWidth={iconTokens.strokeWidth} color={colors.status.live} />
+          <Users size={14} strokeWidth={iconTokens.strokeWidth} color={colors.brand.accent} />
           <Text style={[styles.countText, tabularNums]}>{totalCount}</Text>
         </View>
       </View>
 
       <View style={styles.searchShell}>
-        <Search size={17} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+        <Search size={17} strokeWidth={iconTokens.strokeWidth} color={colors.brand.accent} />
         <TextInput
           value={searchQuery}
           onChangeText={onChangeSearch}
           placeholder="Search members by name or @handle..."
-          placeholderTextColor={colors.text.muted}
+          placeholderTextColor={colors.stage.textMuted}
           autoCapitalize="none"
           autoCorrect={false}
           style={styles.searchInput}
@@ -89,7 +89,7 @@ export function ParticipantsHeaderFilter({
             style={({ pressed }) => [styles.clearHit, pressed && styles.pressed]}
           >
             <View style={styles.clearDot}>
-              <X size={13} strokeWidth={2.2} color={colors.text.primary} />
+              <X size={13} strokeWidth={2.2} color={colors.stage.textPrimary} />
             </View>
           </Pressable>
         ) : null}
@@ -108,9 +108,9 @@ export function ParticipantsHeaderFilter({
             >
               {active ? (
                 <SoftGradientSurface
-                  colors={gradients.brandPulse.colors}
-                  start={gradients.brandPulse.start}
-                  end={gradients.brandPulse.end}
+                  colors={gradients.heroBerry.colors}
+                  start={gradients.heroBerry.start}
+                  end={gradients.heroBerry.end}
                   borderRadius={radii.md}
                   style={styles.tabActive}
                 >
@@ -148,10 +148,10 @@ const styles = StyleSheet.create({
   backBtn: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -161,11 +161,11 @@ const styles = StyleSheet.create({
   },
   title: {
     ...typography.h2,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   subtitle: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   countPill: {
     minHeight: 34,
@@ -173,24 +173,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.liveSubtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(232, 106, 74, 0.16)',
     borderWidth: 1,
-    borderColor: colors.status.liveBorder,
+    borderColor: 'rgba(232, 106, 74, 0.42)',
   },
   countText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.status.live,
+    color: colors.brand.accent,
   },
   searchShell: {
     minHeight: layoutTokens.mobile.minTouchTarget,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1.5,
-    borderColor: colors.border.default,
+    borderColor: colors.stage.border,
     borderRadius: radii.lg,
     paddingLeft: spacing.compact,
     paddingRight: 4,
@@ -199,7 +199,7 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 44,
     ...typography.body,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   clearHit: {
     width: 44,
@@ -210,16 +210,16 @@ const styles = StyleSheet.create({
   clearDot: {
     width: 26,
     height: 26,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     alignItems: 'center',
     justifyContent: 'center',
   },
   tabRail: {
     flexDirection: 'row',
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     borderRadius: radii.lg,
     padding: 4,
     gap: 4,
@@ -243,12 +243,12 @@ const styles = StyleSheet.create({
   tabLabelActive: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   tabLabelIdle: {
     ...typography.caption,
     fontWeight: fontWeights.semibold,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

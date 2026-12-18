@@ -37,7 +37,7 @@ export function RoomChatHeader({
           accessibilityLabel="Back to live room"
           style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
         >
-          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
         </Pressable>
 
         <View style={styles.copyCol}>
@@ -58,18 +58,18 @@ export function RoomChatHeader({
                   height={10}
                   barWidth={2}
                   gap={1.5}
-                  activeColor={colors.status.live}
+                  activeColor="#6EE7B7"
                 />
               ) : isConnecting ? (
-                <Wifi size={11} color={colors.accent.highlight} />
+                <Wifi size={11} color="#FCD34D" />
               ) : (
-                <WifiOff size={11} color={colors.status.danger} />
+                <WifiOff size={11} color="#FCA5A5" />
               )}
               <Text
                 style={[
                   styles.liveText,
                   !isLive && {
-                    color: isConnecting ? colors.accent.highlight : colors.status.danger,
+                    color: isConnecting ? '#FCD34D' : '#FCA5A5',
                   },
                 ]}
               >
@@ -83,7 +83,7 @@ export function RoomChatHeader({
         </View>
 
         <View style={styles.countPill}>
-          <MessageSquare size={13} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+          <MessageSquare size={13} strokeWidth={iconTokens.strokeWidth} color={colors.brand.accent} />
           <Text style={[styles.countText, tabularNums]}>{messageCount}</Text>
         </View>
       </View>
@@ -97,8 +97,8 @@ const styles = StyleSheet.create({
     paddingTop: spacing[1],
     paddingBottom: spacing.compact,
     borderBottomWidth: 1,
-    borderBottomColor: colors.border.subtle,
-    backgroundColor: colors.bg.surface,
+    borderBottomColor: colors.stage.border,
+    backgroundColor: colors.stage.elevated,
   },
   row: {
     flexDirection: 'row',
@@ -108,10 +108,10 @@ const styles = StyleSheet.create({
   backBtn: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -126,7 +126,7 @@ const styles = StyleSheet.create({
   },
   title: {
     ...typography.h2,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   liveChip: {
     flexDirection: 'row',
@@ -134,22 +134,22 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.liveSubtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(21, 128, 61, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.liveBorder,
+    borderColor: 'rgba(110, 231, 183, 0.4)',
   },
   offlineChip: {
-    backgroundColor: colors.bg.elevated,
-    borderColor: colors.border.default,
+    backgroundColor: colors.stage.chip,
+    borderColor: colors.stage.border,
   },
   liveText: {
     ...typography.micro,
-    color: colors.status.live,
+    color: '#6EE7B7',
   },
   subtitle: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   countPill: {
     minHeight: 32,
@@ -157,14 +157,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.subtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(184, 13, 72, 0.24)',
     borderWidth: 1,
-    borderColor: colors.accent.border,
+    borderColor: 'rgba(232, 106, 74, 0.45)',
   },
   countText: {
     ...typography.micro,
-    color: colors.accent.primaryText,
+    color: '#FDE68A',
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

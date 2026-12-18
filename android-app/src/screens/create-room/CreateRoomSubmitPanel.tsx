@@ -83,10 +83,10 @@ export function CreateRoomSubmitPanel({
           style={styles.primaryBtn}
         >
           {submittingMode === 'live' ? (
-            <ActivityIndicator size="small" color={colors.text.primary} />
+            <ActivityIndicator size="small" color={colors.brand.onPrimary} />
           ) : (
             <>
-              <Radio size={18} strokeWidth={2.2} color={colors.text.primary} />
+              <Radio size={18} strokeWidth={2.2} color={colors.brand.onPrimary} />
               <Text style={styles.primaryBtnText}>Create Room & Go Live</Text>
             </>
           )}
@@ -138,7 +138,7 @@ const styles = StyleSheet.create({
   warningTitle: {
     ...typography.label,
     fontSize: 13,
-    color: colors.accent.highlight,
+    color: colors.status.warning,
   },
   warningBody: {
     ...typography.caption,
@@ -147,16 +147,16 @@ const styles = StyleSheet.create({
   returnBtn: {
     minHeight: 36,
     paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.surface,
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
+    borderColor: colors.status.warningBorder,
     justifyContent: 'center',
   },
   returnBtnText: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.accent.highlight,
+    color: colors.status.warning,
   },
   errorCard: {
     flexDirection: 'row',
@@ -180,17 +180,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     paddingHorizontal: spacing[3],
-    shadowColor: shadows.glowPurple.shadowColor,
-    shadowOffset: shadows.glowPurple.shadowOffset,
-    shadowOpacity: shadows.glowPurple.shadowOpacity,
-    shadowRadius: shadows.glowPurple.shadowRadius,
-    elevation: shadows.glowPurple.androidElevation,
+    shadowColor: shadows.glowBerry.shadowColor,
+    shadowOffset: shadows.glowBerry.shadowOffset,
+    shadowOpacity: shadows.glowBerry.shadowOpacity,
+    shadowRadius: shadows.glowBerry.shadowRadius,
+    elevation: shadows.glowBerry.androidElevation,
   },
   primaryBtnText: {
     ...typography.label,
     fontSize: 16,
     fontWeight: fontWeights.extrabold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   draftBtn: {
     minHeight: layoutTokens.mobile.minTouchTarget,
@@ -201,7 +201,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.default,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: spacing[2],
   },
   draftBtnText: {

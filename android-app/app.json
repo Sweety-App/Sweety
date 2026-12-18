@@ -1,17 +1,17 @@
 {
   "expo": {
     "name": "Tweo",
-    "slug": "tweo-voice",
+    "slug": "sweety-voice",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/tweo-icon.png",
     "scheme": "tweo",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "light",
     "android": {
       "package": "com.tweovoice.app",
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
-        "backgroundColor": "#161028",
+        "backgroundColor": "#B80D48",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -62,9 +62,9 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#161028",
+          "backgroundColor": "#B80D48",
           "image": "./assets/images/tweo-icon.png",
-          "imageWidth": 300
+          "imageWidth": 250
         }
       ],
       [

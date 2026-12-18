@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -19,7 +20,6 @@ import {
   Gift,
   History,
   RefreshCw,
-  Sparkles,
   WifiOff,
 } from 'lucide-react-native';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
@@ -74,6 +74,7 @@ export default function DemoWalletScreen() {
 
   return (
     <StudioBackdrop>
+      <StatusBar style="dark" />
       <View style={styles.header}>
         <Pressable
           onPress={() =>
@@ -110,7 +111,7 @@ export default function DemoWalletScreen() {
               accessibilityRole="button"
               style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
             >
-              <RefreshCw size={15} color={colors.text.primary} />
+              <RefreshCw size={15} color={colors.brand.onPrimary} />
               <Text style={styles.retryText}>Retry</Text>
             </Pressable>
           </View>
@@ -126,9 +127,9 @@ export default function DemoWalletScreen() {
                 void walletQuery.refetch();
                 void historyPreviewQuery.refetch();
               }}
-              tintColor={colors.accent.primaryText}
-              colors={[colors.accent.primary, colors.accent.secondary]}
-              progressBackgroundColor={colors.bg.elevated}
+              tintColor={colors.brand.primary}
+              colors={[colors.brand.primary, colors.brand.accent]}
+              progressBackgroundColor={colors.bg.surface}
             />
           }
         >
@@ -149,19 +150,18 @@ export default function DemoWalletScreen() {
           ) : null}
 
           <SoftGradientSurface
-            colors={gradients.stageAurora.colors}
-            start={gradients.stageAurora.start}
-            end={gradients.stageAurora.end}
+            colors={gradients.heroBerry.colors}
+            start={gradients.heroBerry.start}
+            end={gradients.heroBerry.end}
             borderRadius={radii.xl}
             style={styles.heroCard}
           >
             <View style={styles.heroTopRow}>
               <View style={styles.balanceTag}>
-                <Coins size={15} color={colors.accent.highlight} />
+                <Coins size={15} color="#FDE68A" />
                 <Text style={styles.balanceTagText}>DEMO COIN BALANCE</Text>
               </View>
               <View style={styles.mvpPill}>
-                <Sparkles size={11} color={colors.status.live} />
                 <Text style={styles.mvpPillText}>DEMO ONLY</Text>
               </View>
             </View>
@@ -188,18 +188,26 @@ export default function DemoWalletScreen() {
               <SoftGradientSurface
                 colors={
                   wallet.canClaimDemoRefill
-                    ? gradients.brandPulse.colors
-                    : [colors.bg.elevated, colors.bg.surface]
+                    ? ['#FFFFFF', '#FAF7F8']
+                    : ['rgba(255, 255, 255, 0.22)', 'rgba(255, 255, 255, 0.14)']
                 }
-                start={gradients.brandPulse.start}
-                end={gradients.brandPulse.end}
-                borderRadius={radii.full}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                borderRadius={radii.md}
                 style={styles.refillCta}
               >
                 {topupMutation.isPending ? (
-                  <ActivityIndicator size="small" color={colors.text.primary} />
+                  <ActivityIndicator
+                    size="small"
+                    color={wallet.canClaimDemoRefill ? colors.brand.primary : colors.brand.onPrimary}
+                  />
                 ) : (
-                  <Text style={styles.refillCtaText}>
+                  <Text
+                    style={[
+                      styles.refillCtaText,
+                      !wallet.canClaimDemoRefill && styles.refillCtaTextMuted,
+                    ]}
+                  >
                     {wallet.canClaimDemoRefill
                       ? `Claim Free Refill (+${wallet.refillAmount} coins)`
                       : 'Demo Refill Cooldown Active'}
@@ -315,7 +323,7 @@ const styles = StyleSheet.create({
   backBtn: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
@@ -372,13 +380,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   retryText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   scroll: {
     paddingHorizontal: layoutTokens.mobile.screenGutter,
@@ -420,9 +428,9 @@ const styles = StyleSheet.create({
   heroCard: {
     padding: spacing[3],
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
     gap: spacing.compact,
-    ...shadows.glowPurple,
+    ...shadows.glowBerry,
   },
   heroTopRow: {
     flexDirection: 'row',
@@ -436,7 +444,7 @@ const styles = StyleSheet.create({
   },
   balanceTagText: {
     ...typography.overline,
-    color: colors.accent.highlight,
+    color: '#FDE68A',
   },
   mvpPill: {
     flexDirection: 'row',
@@ -444,24 +452,24 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 9,
     paddingVertical: 3,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.liveSubtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
     borderWidth: 1,
-    borderColor: colors.status.liveBorder,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
   },
   mvpPillText: {
     ...typography.micro,
-    color: colors.status.live,
+    color: colors.brand.onPrimary,
   },
   balanceAmount: {
     fontSize: 40,
     lineHeight: 46,
     fontWeight: fontWeights.extrabold,
-    color: colors.text.primary,
+    color: '#fff',
   },
   disclaimer: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: 'rgba(255, 255, 255, 0.88)',
   },
   refillCta: {
     minHeight: 50,
@@ -472,11 +480,14 @@ const styles = StyleSheet.create({
   refillCtaText: {
     ...typography.label,
     fontWeight: fontWeights.extrabold,
-    color: colors.text.primary,
+    color: colors.brand.primary,
+  },
+  refillCtaTextMuted: {
+    color: colors.brand.onPrimary,
   },
   cooldownNote: {
     ...typography.caption,
-    color: colors.text.muted,
+    color: 'rgba(255, 255, 255, 0.82)',
     textAlign: 'center',
   },
   shortcutGrid: {
@@ -491,11 +502,12 @@ const styles = StyleSheet.create({
     borderRadius: radii.xl,
     padding: spacing[2],
     gap: 6,
+    ...shadows.card,
   },
   shortcutIconOrb: {
     width: 36,
     height: 36,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 2,
@@ -515,6 +527,7 @@ const styles = StyleSheet.create({
     borderRadius: radii.xl,
     padding: spacing[2],
     gap: spacing[1],
+    ...shadows.card,
   },
   recentHeader: {
     flexDirection: 'row',

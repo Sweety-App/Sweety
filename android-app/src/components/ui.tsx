@@ -145,7 +145,7 @@ export function AppButton({
           borderRadius: size === 'sm' ? radii.sm : radii.md,
           backgroundColor: pressed && !isBlocked ? palette.bgPressed : palette.bg,
           borderColor: palette.border,
-          borderWidth: palette.border === 'transparent' ? 0 : 1,
+          borderWidth: (palette.border as string) === 'transparent' ? 0 : 1,
           opacity: isBlocked ? 0.48 : 1,
         },
         style,
@@ -313,7 +313,7 @@ export function Avatar({
         {
           width: size + (isSpeaking ? 6 : 0),
           height: size + (isSpeaking ? 6 : 0),
-          borderRadius: radii.full,
+          borderRadius: radii.md,
           borderWidth: isSpeaking ? 2 : 0,
           borderColor: isSpeaking ? colors.status.live : 'transparent',
         },
@@ -325,7 +325,7 @@ export function Avatar({
           {
             width: size,
             height: size,
-            borderRadius: radii.full,
+            borderRadius: radii.md,
             backgroundColor: colors.bg.subtle,
             overflow: 'hidden',
           },
@@ -335,7 +335,7 @@ export function Avatar({
           source={preset.image}
           resizeMode="cover"
           accessibilityLabel={`${name} avatar`}
-          style={{ width: size, height: size, borderRadius: radii.full }}
+          style={{ width: size, height: size, borderRadius: radii.md }}
         />
       </View>
       {isMuted ? (
@@ -603,7 +603,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg.canvas,
   },
   header: {
-    height: layoutTokens.mobile.topBarHeight,
+    height: layoutTokens.mobile.headerHeight,
     backgroundColor: colors.bg.surface,
     borderBottomWidth: 1,
     borderBottomColor: colors.border.subtle,
@@ -730,7 +730,7 @@ const styles = StyleSheet.create({
     right: -2,
     width: 18,
     height: 18,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.status.danger,
     alignItems: 'center',
     justifyContent: 'center',
@@ -782,7 +782,7 @@ const styles = StyleSheet.create({
   emptyIconCircle: {
     width: spacing[6],
     height: spacing[6],
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.subtle,
     alignItems: 'center',
     justifyContent: 'center',
@@ -847,13 +847,13 @@ const styles = StyleSheet.create({
   modalCard: {
     width: '100%',
     maxWidth: 360,
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: colors.bg.surface,
     borderRadius: radii.lg,
     padding: spacing[3],
     gap: spacing[2],
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    ...shadows.md,
+    ...shadows.elevated,
   },
   modalTitle: {
     fontSize: typography.h3.fontSize,
@@ -889,7 +889,7 @@ const styles = StyleSheet.create({
   avatarPreviewRing: {
     width: 82,
     height: 82,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 2,
     borderColor: colors.accent.primary,
     padding: 3,
@@ -900,12 +900,12 @@ const styles = StyleSheet.create({
   avatarPreviewImg: {
     width: 72,
     height: 72,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   avatarPreviewPlaceholder: {
     width: 78,
     height: 78,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1.5,
     borderStyle: 'dashed',
     borderColor: colors.border.strong,
@@ -934,7 +934,7 @@ const styles = StyleSheet.create({
     position: 'relative',
     width: 56,
     height: 56,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 2,
     borderColor: colors.border.subtle,
     backgroundColor: colors.bg.subtle,
@@ -949,7 +949,7 @@ const styles = StyleSheet.create({
   avatarOptionImage: {
     width: '100%',
     height: '100%',
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   avatarCheckBadge: {
     position: 'absolute',
@@ -957,7 +957,7 @@ const styles = StyleSheet.create({
     right: -2,
     width: 20,
     height: 20,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.primary,
     borderWidth: 2,
     borderColor: colors.bg.surface,

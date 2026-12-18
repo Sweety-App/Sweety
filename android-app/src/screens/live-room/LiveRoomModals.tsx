@@ -76,7 +76,7 @@ function SheetActionButton({
           style={styles.sheetBtn}
         >
           {loading ? (
-            <ActivityIndicator size="small" color={colors.text.primary} />
+            <ActivityIndicator size="small" color={colors.brand.onPrimary} />
           ) : (
             <>
               {icon}
@@ -108,7 +108,7 @@ function SheetActionButton({
       {loading ? (
         <ActivityIndicator
           size="small"
-          color={tone === 'danger' ? colors.status.danger : colors.text.primary}
+          color={tone === 'danger' ? '#FCA5A5' : colors.stage.textPrimary}
         />
       ) : (
         <>
@@ -116,7 +116,7 @@ function SheetActionButton({
           <Text
             style={[
               styles.sheetBtnText,
-              tone === 'danger' && { color: colors.status.danger },
+              tone === 'danger' && { color: '#FCA5A5' },
             ]}
           >
             {label}
@@ -216,7 +216,7 @@ export function ParticipantActionSheet({
                   accessibilityLabel="Close participant actions"
                   style={({ pressed }) => [styles.closeOrb, pressed && styles.pressed]}
                 >
-                  <X size={19} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+                  <X size={19} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
                 </Pressable>
               </View>
 
@@ -226,7 +226,7 @@ export function ParticipantActionSheet({
               >
                 <SheetActionButton
                   label="View Profile"
-                  icon={<User size={16} color={colors.accent.primaryText} />}
+                  icon={<User size={16} color={colors.brand.accent} />}
                   onPress={() => onViewProfile(participant.userId)}
                 />
 
@@ -235,7 +235,7 @@ export function ParticipantActionSheet({
                     label="Send Virtual Gift"
                     tone="accent"
                     disabled={roomEnded}
-                    icon={<Gift size={16} color={colors.accent.highlight} />}
+                    icon={<Gift size={16} color={colors.status.coins} />}
                     onPress={() => onSendGift(participant.userId)}
                   />
                 ) : null}
@@ -252,7 +252,7 @@ export function ParticipantActionSheet({
                           label="Approve Speaker Request"
                           tone="primary"
                           loading={approving}
-                          icon={<Check size={16} color={colors.text.primary} />}
+                          icon={<Check size={16} color={colors.brand.onPrimary} />}
                           onPress={() =>
                             onApproveSpeakerRequest(participant.pendingSpeakerRequestId!)
                           }
@@ -270,7 +270,7 @@ export function ParticipantActionSheet({
                         label="Promote to Speaker"
                         tone="primary"
                         loading={moderating}
-                        icon={<Mic size={16} color={colors.text.primary} />}
+                        icon={<Mic size={16} color={colors.brand.onPrimary} />}
                         onPress={() => onPromoteSpeaker(participant.userId)}
                       />
                     ) : (
@@ -280,9 +280,9 @@ export function ParticipantActionSheet({
                           loading={moderating}
                           icon={
                             participant.isMuted ? (
-                              <Mic size={16} color={colors.status.live} />
+                              <Mic size={16} color={colors.brand.accent} />
                             ) : (
-                              <MicOff size={16} color={colors.accent.highlight} />
+                              <MicOff size={16} color={colors.status.coins} />
                             )
                           }
                           onPress={() =>
@@ -292,7 +292,7 @@ export function ParticipantActionSheet({
                         <SheetActionButton
                           label="Move to Audience"
                           loading={moderating}
-                          icon={<UserMinus size={16} color={colors.text.secondary} />}
+                          icon={<UserMinus size={16} color={colors.stage.textSecondary} />}
                           onPress={() => onDemoteListener(participant.userId)}
                         />
                       </>
@@ -307,7 +307,7 @@ export function ParticipantActionSheet({
                               : 'Make Moderator'
                           }
                           loading={moderating}
-                          icon={<Shield size={16} color={colors.status.live} />}
+                          icon={<Shield size={16} color={colors.brand.accent} />}
                           onPress={() =>
                             onToggleModerator(
                               participant.userId,
@@ -319,7 +319,7 @@ export function ParticipantActionSheet({
                           label="Transfer Host Ownership"
                           tone="accent"
                           loading={confirmingMod}
-                          icon={<Crown size={16} color={colors.accent.highlight} />}
+                          icon={<Crown size={16} color={colors.status.coins} />}
                           onPress={() => onRequestConfirmAction('transferHost', participant)}
                         />
                       </>
@@ -406,7 +406,7 @@ export function InviteBackstageSheet({
               accessibilityLabel="Close invite sheet"
               style={({ pressed }) => [styles.closeOrb, pressed && styles.pressed]}
             >
-              <X size={19} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+              <X size={19} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
             </Pressable>
           </View>
 
@@ -423,7 +423,7 @@ export function InviteBackstageSheet({
                       onPress={() => void handleNativeShare()}
                       style={({ pressed }) => [styles.smallPillBtn, pressed && styles.pressed]}
                     >
-                      <Share2 size={13} color={colors.accent.primaryText} />
+                      <Share2 size={13} color={colors.brand.accent} />
                       <Text style={styles.smallPillText}>Share</Text>
                     </Pressable>
                     <Pressable
@@ -435,7 +435,7 @@ export function InviteBackstageSheet({
                       ]}
                     >
                       {creatingLink ? (
-                        <ActivityIndicator size="small" color={colors.text.primary} />
+                        <ActivityIndicator size="small" color={colors.brand.onPrimary} />
                       ) : (
                         <Text style={styles.smallPillPrimaryText}>New Link</Text>
                       )}
@@ -474,7 +474,7 @@ export function InviteBackstageSheet({
 
             {friendsPending ? (
               <View style={styles.centerBox}>
-                <ActivityIndicator size="small" color={colors.accent.primaryText} />
+                <ActivityIndicator size="small" color={colors.brand.accent} />
               </View>
             ) : friendsError ? (
               <View style={styles.inlineErrorBox}>
@@ -485,7 +485,7 @@ export function InviteBackstageSheet({
               </View>
             ) : friends.length === 0 ? (
               <View style={styles.emptyFriendsBox}>
-                <Users size={22} color={colors.text.muted} />
+                <Users size={22} color={colors.stage.textMuted} />
                 <Text style={styles.emptyTitle}>No friends to invite</Text>
                 <Text style={styles.emptyBody}>
                   Add friends first to send direct room invitations.
@@ -569,25 +569,25 @@ export function RoomMenuSheet({
               accessibilityLabel="Close room menu"
               style={({ pressed }) => [styles.closeOrb, pressed && styles.pressed]}
             >
-              <X size={19} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+              <X size={19} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
             </Pressable>
           </View>
 
           <View style={styles.actionsScroll}>
             <SheetActionButton
               label="Share Invite & Invite Friends"
-              icon={<Link2 size={16} color={colors.accent.primaryText} />}
+              icon={<Link2 size={16} color={colors.brand.accent} />}
               onPress={onOpenInvite}
             />
             <SheetActionButton
               label={`Manage Participants (${participantCount})`}
-              icon={<Users size={16} color={colors.text.primary} />}
+              icon={<Users size={16} color={colors.stage.textPrimary} />}
               onPress={onOpenParticipants}
             />
             {canModerate ? (
               <SheetActionButton
                 label={`Speaker Requests (${pendingSpeakerRequestCount})`}
-                icon={<Hand size={16} color={colors.accent.primaryText} />}
+                icon={<Hand size={16} color={colors.brand.accent} />}
                 onPress={onOpenRequests}
               />
             ) : null}
@@ -595,18 +595,18 @@ export function RoomMenuSheet({
               label="Send Virtual Gift"
               tone="accent"
               disabled={roomEnded}
-              icon={<Gift size={16} color={colors.accent.highlight} />}
+              icon={<Gift size={16} color={colors.status.coins} />}
               onPress={onOpenGifts}
             />
             <SheetActionButton
               label="Report Room"
-              icon={<Flag size={16} color={colors.text.secondary} />}
+              icon={<Flag size={16} color={colors.stage.textSecondary} />}
               onPress={onReportRoom}
             />
             <SheetActionButton
               label={isHost ? 'End Room for Everyone' : 'Leave Room'}
               tone="danger"
-              icon={<LogOut size={16} color={colors.status.danger} />}
+              icon={<LogOut size={16} color="#FCA5A5" />}
               onPress={onLeaveOrEnd}
             />
           </View>
@@ -659,7 +659,7 @@ export function RoomConfirmModal({
               ]}
             >
               {loading ? (
-                <ActivityIndicator size="small" color={colors.text.primary} />
+                <ActivityIndicator size="small" color={colors.brand.onPrimary} />
               ) : (
                 <Text style={styles.confirmGoText}>{confirmLabel}</Text>
               )}
@@ -674,15 +674,15 @@ export function RoomConfirmModal({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: colors.bg.overlay,
+    backgroundColor: colors.stage.overlay,
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderTopLeftRadius: radii.sheet,
     borderTopRightRadius: radii.sheet,
     borderTopWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.stage.border,
     paddingHorizontal: spacing[2],
     paddingTop: spacing[1],
     paddingBottom: spacing[4],
@@ -692,8 +692,8 @@ const styles = StyleSheet.create({
   handleBar: {
     width: 40,
     height: 4,
-    borderRadius: radii.full,
-    backgroundColor: colors.border.default,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.border,
     alignSelf: 'center',
     marginBottom: 4,
   },
@@ -712,29 +712,29 @@ const styles = StyleSheet.create({
   sheetAvatar: {
     width: 44,
     height: 44,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1.5,
-    borderColor: colors.accent.border,
-    backgroundColor: colors.bg.elevated,
+    borderColor: colors.brand.primary,
+    backgroundColor: colors.stage.chip,
   },
   userCopy: {
     flex: 1,
   },
   sheetTitle: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   sheetSubtitle: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   closeOrb: {
     width: 40,
     height: 40,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -746,12 +746,12 @@ const styles = StyleSheet.create({
     marginTop: 4,
     paddingTop: spacing.compact,
     borderTopWidth: 1,
-    borderTopColor: colors.border.subtle,
+    borderTopColor: colors.stage.border,
     gap: 8,
   },
   groupEyebrow: {
     ...typography.overline,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   sheetBtn: {
     minHeight: layoutTokens.mobile.minTouchTarget,
@@ -763,37 +763,37 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing[2],
   },
   sheetBtnDefault: {
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.stage.border,
   },
   sheetBtnAccent: {
-    backgroundColor: colors.accent.highlightSubtle,
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
+    borderColor: 'rgba(245, 158, 11, 0.36)',
   },
   sheetBtnDanger: {
-    backgroundColor: colors.status.dangerSubtle,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.42)',
   },
   sheetBtnText: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   sheetBtnTextPrimary: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   inviteScroll: {
     gap: spacing.compact,
     paddingBottom: spacing[2],
   },
   linkPanel: {
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     borderRadius: radii.lg,
     padding: spacing.compact,
     gap: 8,
@@ -814,39 +814,39 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.stage.border,
   },
   smallPillText: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   smallPillPrimary: {
     minHeight: 34,
     paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
     justifyContent: 'center',
     alignItems: 'center',
   },
   smallPillPrimaryText: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   createdLinkCard: {
-    backgroundColor: colors.accent.subtle,
+    backgroundColor: 'rgba(184, 13, 72, 0.22)',
     borderWidth: 1,
-    borderColor: colors.accent.border,
+    borderColor: 'rgba(217, 56, 90, 0.44)',
     borderRadius: radii.md,
     padding: spacing.compact,
   },
   createdLinkText: {
     ...typography.caption,
-    color: colors.accent.primaryText,
+    color: '#FFF9FB',
   },
   inviteLinkRow: {
     flexDirection: 'row',
@@ -856,26 +856,26 @@ const styles = StyleSheet.create({
   },
   inviteMeta: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   revokePill: {
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.dangerSubtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.42)',
   },
   revokeText: {
     ...typography.micro,
-    color: colors.status.danger,
+    color: '#FCA5A5',
   },
   centerBox: {
     paddingVertical: spacing[3],
     alignItems: 'center',
   },
   inlineErrorBox: {
-    backgroundColor: colors.status.dangerSubtle,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderRadius: radii.md,
     padding: spacing.compact,
     gap: 8,
@@ -883,7 +883,7 @@ const styles = StyleSheet.create({
   },
   inlineErrorText: {
     ...typography.caption,
-    color: colors.status.danger,
+    color: '#FCA5A5',
   },
   emptyFriendsBox: {
     alignItems: 'center',
@@ -892,11 +892,11 @@ const styles = StyleSheet.create({
   },
   emptyTitle: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   emptyBody: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
     textAlign: 'center',
   },
   friendInviteRow: {
@@ -908,38 +908,38 @@ const styles = StyleSheet.create({
   friendAvatar: {
     width: 38,
     height: 38,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
   },
   friendName: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   friendHandle: {
     ...typography.caption,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   confirmOverlay: {
     flex: 1,
-    backgroundColor: colors.bg.overlay,
+    backgroundColor: colors.stage.overlay,
     justifyContent: 'center',
     padding: spacing[3],
   },
   confirmCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.stage.border,
     borderRadius: radii.xl,
     padding: spacing[3],
     gap: spacing.compact,
   },
   confirmTitle: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   confirmBody: {
     ...typography.body,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   confirmActions: {
     flexDirection: 'row',
@@ -949,21 +949,21 @@ const styles = StyleSheet.create({
   confirmCancelBtn: {
     flex: 1,
     minHeight: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   confirmCancelText: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   confirmGoBtn: {
     flex: 1,
     minHeight: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -971,12 +971,12 @@ const styles = StyleSheet.create({
     backgroundColor: colors.status.danger,
   },
   confirmGoPurple: {
-    backgroundColor: colors.accent.primary,
+    backgroundColor: colors.brand.primary,
   },
   confirmGoText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

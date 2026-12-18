@@ -115,13 +115,13 @@ export function SearchResultsHeader({
         >
           {activeTab === 'rooms' ? (
             <SoftGradientSurface
-              colors={gradients.brandPulse.colors}
-              start={gradients.brandPulse.start}
-              end={gradients.brandPulse.end}
+              colors={gradients.heroBerry.colors}
+              start={gradients.heroBerry.start}
+              end={gradients.heroBerry.end}
               borderRadius={radii.md}
               style={styles.tabBtnActive}
             >
-              <Radio size={15} strokeWidth={2.1} color={colors.text.primary} />
+              <Radio size={15} strokeWidth={2.1} color={colors.brand.onPrimary} />
               <Text style={styles.tabLabelActive}>Rooms</Text>
               {roomsLoaded ? (
                 <View style={styles.countBadgeActive}>
@@ -151,13 +151,13 @@ export function SearchResultsHeader({
         >
           {activeTab === 'people' ? (
             <SoftGradientSurface
-              colors={gradients.brandPulse.colors}
-              start={gradients.brandPulse.start}
-              end={gradients.brandPulse.end}
+              colors={gradients.heroBerry.colors}
+              start={gradients.heroBerry.start}
+              end={gradients.heroBerry.end}
               borderRadius={radii.md}
               style={styles.tabBtnActive}
             >
-              <Users size={15} strokeWidth={2.1} color={colors.text.primary} />
+              <Users size={15} strokeWidth={2.1} color={colors.brand.onPrimary} />
               <Text style={styles.tabLabelActive}>People</Text>
               {peopleLoaded ? (
                 <View style={styles.countBadgeActive}>
@@ -197,7 +197,7 @@ const styles = StyleSheet.create({
   backBtn: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
@@ -235,19 +235,19 @@ const styles = StyleSheet.create({
   clearDot: {
     width: 26,
     height: 26,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     alignItems: 'center',
     justifyContent: 'center',
   },
   validationText: {
     ...typography.caption,
-    color: colors.accent.highlight,
+    color: colors.status.warning,
     paddingHorizontal: 4,
   },
   tabRail: {
     flexDirection: 'row',
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.bg.elevated,
     borderWidth: 1,
     borderColor: colors.border.subtle,
     borderRadius: radii.lg,
@@ -277,27 +277,27 @@ const styles = StyleSheet.create({
   tabLabelActive: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   tabLabelIdle: {
     ...typography.label,
-    color: colors.text.muted,
+    color: colors.text.secondary,
   },
   countBadgeActive: {
-    backgroundColor: 'rgba(11, 7, 21, 0.42)',
-    borderRadius: radii.full,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    borderRadius: radii.md,
     paddingHorizontal: 7,
     paddingVertical: 1,
   },
   countBadgeIdle: {
-    backgroundColor: colors.bg.elevated,
-    borderRadius: radii.full,
+    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
     paddingHorizontal: 7,
     paddingVertical: 1,
   },
   countTextActive: {
     ...typography.micro,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   countTextIdle: {
     ...typography.micro,

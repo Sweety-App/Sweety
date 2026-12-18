@@ -123,7 +123,7 @@ export const VoiceControlBar = React.memo(function VoiceControlBar({
                 colors={gradients.mintLive.colors}
                 start={gradients.mintLive.start}
                 end={gradients.mintLive.end}
-                borderRadius={radii.full}
+                borderRadius={radii.md}
                 style={styles.heroPill}
               >
                 <Mic size={18} strokeWidth={2.2} color={colors.text.inverse} />
@@ -139,7 +139,7 @@ export const VoiceControlBar = React.memo(function VoiceControlBar({
               </SoftGradientSurface>
             ) : (
               <View style={[styles.heroPill, styles.micMutedPill]}>
-                <MicOff size={18} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
+                <MicOff size={18} strokeWidth={iconTokens.strokeWidth} color="#FCA5A5" />
                 <Text style={styles.heroText}>Unmute</Text>
               </View>
             )}
@@ -160,20 +160,20 @@ export const VoiceControlBar = React.memo(function VoiceControlBar({
           >
             {hasPendingSpeakerRequest ? (
               <View style={[styles.heroPill, styles.handRaisedPill]}>
-                <Hand size={17} strokeWidth={2.1} color={colors.accent.primaryText} />
-                <Text style={[styles.heroText, { color: colors.accent.primaryText }]}>
+                <Hand size={17} strokeWidth={2.1} color="#FDE68A" />
+                <Text style={[styles.heroText, { color: '#FDE68A' }]}>
                   Lower Hand
                 </Text>
               </View>
             ) : (
               <SoftGradientSurface
-                colors={gradients.brandPulse.colors}
-                start={gradients.brandPulse.start}
-                end={gradients.brandPulse.end}
-                borderRadius={radii.full}
+                colors={gradients.heroBerry.colors}
+                start={gradients.heroBerry.start}
+                end={gradients.heroBerry.end}
+                borderRadius={radii.md}
                 style={styles.heroPill}
               >
-                <Hand size={17} strokeWidth={2.1} color={colors.text.primary} />
+                <Hand size={17} strokeWidth={2.1} color={colors.brand.onPrimary} />
                 <Text style={styles.heroText}>Raise Hand</Text>
               </SoftGradientSurface>
             )}
@@ -186,7 +186,7 @@ export const VoiceControlBar = React.memo(function VoiceControlBar({
           accessibilityRole="button"
           accessibilityLabel="Open room chat"
         >
-          <MessageSquare size={18} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+          <MessageSquare size={18} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
           <Text style={styles.toolLabel}>Chat</Text>
         </Pressable>
 
@@ -203,8 +203,8 @@ export const VoiceControlBar = React.memo(function VoiceControlBar({
             accessibilityRole="button"
             accessibilityLabel="Send gift"
           >
-            <Gift size={18} strokeWidth={iconTokens.strokeWidth} color={colors.accent.highlight} />
-            <Text style={[styles.toolLabel, { color: colors.accent.highlight }]}>Gifts</Text>
+            <Gift size={18} strokeWidth={iconTokens.strokeWidth} color={colors.status.coins} />
+            <Text style={[styles.toolLabel, { color: '#FCD34D' }]}>Gifts</Text>
           </Pressable>
         ) : null}
 
@@ -224,8 +224,8 @@ export const VoiceControlBar = React.memo(function VoiceControlBar({
               strokeWidth={iconTokens.strokeWidth}
               color={
                 pendingSpeakerRequestCount > 0
-                  ? colors.accent.primaryText
-                  : colors.text.primary
+                  ? '#FDE68A'
+                  : colors.stage.textPrimary
               }
             />
             <Text style={[styles.toolLabel, tabularNums]}>
@@ -242,7 +242,7 @@ export const VoiceControlBar = React.memo(function VoiceControlBar({
           accessibilityRole="button"
           accessibilityLabel="Manage room participants"
         >
-          <Users size={18} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+          <Users size={18} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
           <Text style={styles.toolLabel}>People</Text>
         </Pressable>
       </View>
@@ -261,7 +261,7 @@ export const VoiceControlBar = React.memo(function VoiceControlBar({
               accessibilityRole="button"
               accessibilityLabel="Step down to listener"
             >
-              <ArrowDownLeft size={14} strokeWidth={iconTokens.strokeWidth} color={colors.text.secondary} />
+              <ArrowDownLeft size={14} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textSecondary} />
               <Text style={styles.utilityChipText}>Step Down to Audience</Text>
             </Pressable>
           ) : (
@@ -279,8 +279,8 @@ export const VoiceControlBar = React.memo(function VoiceControlBar({
               accessibilityRole="button"
               accessibilityLabel={isHost ? 'End voice room' : 'Leave voice room'}
             >
-              <LogOut size={13} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
-              <Text style={[styles.utilityChipText, { color: colors.status.danger }]}>
+              <LogOut size={13} strokeWidth={iconTokens.strokeWidth} color="#FCA5A5" />
+              <Text style={[styles.utilityChipText, { color: '#FCA5A5' }]}>
                 {isHost ? 'End Room' : 'Leave Room'}
               </Text>
             </Pressable>
@@ -294,8 +294,8 @@ export const VoiceControlBar = React.memo(function VoiceControlBar({
 const styles = StyleSheet.create({
   container: {
     borderTopWidth: 1,
-    borderTopColor: colors.border.glass,
-    backgroundColor: colors.bg.surface,
+    borderTopColor: colors.stage.border,
+    backgroundColor: colors.stage.elevated,
     paddingHorizontal: layoutTokens.mobile.screenGutter,
     paddingTop: spacing.compact,
     gap: 8,
@@ -310,9 +310,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing[1],
-    backgroundColor: colors.status.warningSubtle,
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
     borderWidth: 1,
-    borderColor: colors.status.warningBorder,
+    borderColor: 'rgba(245, 158, 11, 0.36)',
     borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 8,
@@ -320,22 +320,22 @@ const styles = StyleSheet.create({
   permissionWarning: {
     flex: 1,
     ...typography.caption,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
     fontWeight: fontWeights.semibold,
   },
   permissionActionBtn: {
     minHeight: 34,
     paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
+    borderColor: 'rgba(245, 158, 11, 0.42)',
     justifyContent: 'center',
   },
   permissionActionText: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
   },
   primaryDockRow: {
     flexDirection: 'row',
@@ -347,7 +347,7 @@ const styles = StyleSheet.create({
   },
   heroPill: {
     minHeight: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -355,43 +355,43 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.compact,
   },
   micMutedPill: {
-    backgroundColor: colors.status.dangerSubtle,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1.5,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.44)',
   },
   handRaisedPill: {
-    backgroundColor: colors.accent.subtle,
+    backgroundColor: 'rgba(184, 13, 72, 0.22)',
     borderWidth: 1.5,
-    borderColor: colors.accent.border,
+    borderColor: 'rgba(217, 56, 90, 0.46)',
   },
   heroText: {
     ...typography.label,
     fontWeight: fontWeights.extrabold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   toolOrb: {
     minWidth: 52,
     minHeight: layoutTokens.mobile.minTouchTarget,
     borderRadius: radii.md,
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 8,
     gap: 2,
   },
   giftOrb: {
-    backgroundColor: colors.accent.highlightSubtle,
-    borderColor: colors.accent.highlightBorder,
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
+    borderColor: 'rgba(245, 158, 11, 0.36)',
   },
   requestsHotOrb: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.border,
+    backgroundColor: 'rgba(184, 13, 72, 0.24)',
+    borderColor: 'rgba(217, 56, 90, 0.48)',
   },
   toolLabel: {
     ...typography.micro,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   utilityStrip: {
     flexDirection: 'row',
@@ -405,19 +405,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
   },
   leaveChip: {
-    backgroundColor: colors.status.dangerSubtle,
-    borderColor: colors.status.dangerBorder,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
+    borderColor: 'rgba(248, 113, 113, 0.42)',
   },
   utilityChipText: {
     ...typography.caption,
     fontWeight: fontWeights.semibold,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

@@ -53,7 +53,7 @@ export function LiveRoomLoadingView({ onBack }: { onBack: () => void }) {
           accessibilityLabel="Go back"
           style={({ pressed }) => [styles.backOrb, pressed && styles.pressed]}
         >
-          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
         </Pressable>
         <Text style={styles.loadingTitle}>Joining Live Stage...</Text>
       </View>
@@ -91,7 +91,7 @@ export function LiveRoomUnavailableView({
           accessibilityLabel="Back to Discover"
           style={({ pressed }) => [styles.backOrb, pressed && styles.pressed]}
         >
-          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
         </Pressable>
         <Text style={styles.loadingTitle}>Room Unavailable</Text>
       </View>
@@ -99,7 +99,7 @@ export function LiveRoomUnavailableView({
       <View style={styles.errorCenter}>
         <View style={styles.errorCard}>
           <View style={styles.errorOrb}>
-            <Radio size={26} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
+            <Radio size={26} strokeWidth={iconTokens.strokeWidth} color="#FCA5A5" />
           </View>
           <Text style={styles.errorHeadline}>Room unavailable</Text>
           <Text style={styles.errorBody}>{message}</Text>
@@ -116,7 +116,7 @@ export function LiveRoomUnavailableView({
               accessibilityRole="button"
               style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
             >
-              <RefreshCw size={15} strokeWidth={2} color={colors.text.primary} />
+              <RefreshCw size={15} strokeWidth={2} color={colors.brand.onPrimary} />
               <Text style={styles.primaryBtnText}>Retry</Text>
             </Pressable>
           </View>
@@ -142,21 +142,21 @@ export function LiveRoomNoticeBanner({
   const palette =
     tone === 'danger'
       ? {
-          bg: colors.status.dangerSubtle,
-          border: colors.status.dangerBorder,
-          fg: colors.status.danger,
-        }
+        bg: 'rgba(185, 28, 28, 0.24)',
+        border: 'rgba(248, 113, 113, 0.42)',
+        fg: '#FCA5A5',
+      }
       : tone === 'warning'
         ? {
-            bg: colors.status.warningSubtle,
-            border: colors.status.warningBorder,
-            fg: colors.accent.highlight,
-          }
+          bg: 'rgba(245, 158, 11, 0.16)',
+          border: 'rgba(245, 158, 11, 0.36)',
+          fg: '#FCD34D',
+        }
         : {
-            bg: colors.accent.subtle,
-            border: colors.accent.border,
-            fg: colors.accent.primaryText,
-          };
+          bg: 'rgba(184, 13, 72, 0.22)',
+          border: 'rgba(217, 56, 90, 0.44)',
+          fg: '#FFF9FB',
+        };
 
   return (
     <View style={[styles.banner, { backgroundColor: palette.bg, borderColor: palette.border }]}>
@@ -206,9 +206,9 @@ export function LiveRoomEndedOverlayCard({
 }) {
   return (
     <SoftGradientSurface
-      colors={gradients.studioSurface.colors}
-      start={gradients.studioSurface.start}
-      end={gradients.studioSurface.end}
+      colors={gradients.stagePlum.colors}
+      start={gradients.stagePlum.start}
+      end={gradients.stagePlum.end}
       borderRadius={radii.lg}
       style={styles.endedCard}
     >
@@ -225,7 +225,7 @@ export function LiveRoomEndedOverlayCard({
           colors={gradients.brandPulse.colors}
           start={gradients.brandPulse.start}
           end={gradients.brandPulse.end}
-          borderRadius={radii.full}
+          borderRadius={radii.md}
           style={styles.endedBtn}
         >
           <Text style={styles.endedBtnText}>Return to Discover</Text>
@@ -250,16 +250,16 @@ const styles = StyleSheet.create({
   backOrb: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   loadingTitle: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   skeletonBody: {
     gap: spacing.compact,
@@ -267,9 +267,9 @@ const styles = StyleSheet.create({
   hostBone: {
     height: 150,
     borderRadius: radii.lg,
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
   },
   gridRow: {
     flexDirection: 'row',
@@ -279,17 +279,17 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 118,
     borderRadius: radii.lg,
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
   },
   errorCenter: {
     paddingTop: spacing[3],
   },
   errorCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.36)',
     borderRadius: radii.xl,
     padding: spacing[3],
     alignItems: 'center',
@@ -298,20 +298,20 @@ const styles = StyleSheet.create({
   errorOrb: {
     width: 60,
     height: 60,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.dangerSubtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.42)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   errorHeadline: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   errorBody: {
     ...typography.body,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
     textAlign: 'center',
   },
   errorActions: {
@@ -322,15 +322,15 @@ const styles = StyleSheet.create({
   secondaryBtn: {
     minHeight: 44,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.stage.border,
     justifyContent: 'center',
   },
   secondaryBtnText: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   retryBtn: {
     minHeight: 44,
@@ -338,13 +338,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   primaryBtnText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   banner: {
     flexDirection: 'row',
@@ -363,8 +363,8 @@ const styles = StyleSheet.create({
   bannerActionBtn: {
     minHeight: 30,
     paddingHorizontal: 10,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.canvas,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.background,
     borderWidth: 1,
     justifyContent: 'center',
   },
@@ -373,7 +373,7 @@ const styles = StyleSheet.create({
   },
   endedCard: {
     borderWidth: 1,
-    borderColor: colors.status.warningBorder,
+    borderColor: 'rgba(245, 158, 11, 0.36)',
     padding: spacing.compact,
     gap: spacing.compact,
   },
@@ -382,11 +382,11 @@ const styles = StyleSheet.create({
   },
   endedTitle: {
     ...typography.label,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
   },
   endedMessage: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   endedBtn: {
     minHeight: 42,
@@ -397,7 +397,7 @@ const styles = StyleSheet.create({
   endedBtnText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

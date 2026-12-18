@@ -56,7 +56,7 @@ export const SpeakerRequestCard = React.memo(function SpeakerRequestCard({
         <View style={styles.avatarAnchor}>
           <Image source={avatar.image} style={styles.avatar} />
           <View style={styles.handPin}>
-            <Hand size={10} strokeWidth={2.2} color={colors.text.primary} />
+            <Hand size={10} strokeWidth={2.2} color={colors.brand.onPrimary} />
           </View>
         </View>
 
@@ -68,7 +68,7 @@ export const SpeakerRequestCard = React.memo(function SpeakerRequestCard({
             @{item.user.username}
           </Text>
           <View style={styles.timeRow}>
-            <Clock size={11} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
+            <Clock size={11} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textMuted} />
             <Text style={[styles.timeText, tabularNums]}>
               Requested at {formatRequestTime(item)}
             </Text>
@@ -89,10 +89,10 @@ export const SpeakerRequestCard = React.memo(function SpeakerRequestCard({
           ]}
         >
           {isRejectingThis ? (
-            <ActivityIndicator size="small" color={colors.text.secondary} />
+            <ActivityIndicator size="small" color={colors.stage.textSecondary} />
           ) : (
             <>
-              <X size={15} strokeWidth={2.1} color={colors.text.secondary} />
+              <X size={15} strokeWidth={2.1} color={colors.stage.textSecondary} />
               <Text style={styles.declineText}>Decline</Text>
             </>
           )}
@@ -112,27 +112,27 @@ export const SpeakerRequestCard = React.memo(function SpeakerRequestCard({
           <SoftGradientSurface
             colors={
               approveDisabled
-                ? [colors.bg.elevated, colors.bg.elevated]
+                ? [colors.stage.chip, colors.stage.chip]
                 : gradients.mintLive.colors
             }
             start={gradients.mintLive.start}
             end={gradients.mintLive.end}
-            borderRadius={radii.full}
+            borderRadius={radii.md}
             style={styles.approveBtn}
           >
             {isApprovingThis ? (
-              <ActivityIndicator size="small" color={colors.text.inverse} />
+              <ActivityIndicator size="small" color={colors.brand.onPrimary} />
             ) : (
               <>
                 <Check
                   size={15}
                   strokeWidth={2.4}
-                  color={approveDisabled ? colors.text.muted : colors.text.inverse}
+                  color={approveDisabled ? colors.stage.textMuted : colors.brand.onPrimary}
                 />
                 <Text
                   style={[
                     styles.approveText,
-                    approveDisabled && { color: colors.text.muted },
+                    approveDisabled && { color: colors.stage.textMuted },
                   ]}
                 >
                   Approve
@@ -148,9 +148,9 @@ export const SpeakerRequestCard = React.memo(function SpeakerRequestCard({
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.stage.border,
     borderRadius: radii.lg,
     padding: spacing[2],
     gap: spacing.compact,
@@ -166,10 +166,10 @@ const styles = StyleSheet.create({
   avatar: {
     width: 48,
     height: 48,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 2,
-    borderColor: colors.accent.border,
-    backgroundColor: colors.bg.elevated,
+    borderColor: 'rgba(232, 106, 74, 0.5)',
+    backgroundColor: colors.stage.chip,
   },
   handPin: {
     position: 'absolute',
@@ -177,10 +177,10 @@ const styles = StyleSheet.create({
     right: -2,
     width: 20,
     height: 20,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
     borderWidth: 2,
-    borderColor: colors.bg.surface,
+    borderColor: colors.stage.elevated,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -191,11 +191,11 @@ const styles = StyleSheet.create({
   name: {
     ...typography.label,
     fontSize: 15,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   handle: {
     ...typography.caption,
-    color: colors.accent.primaryText,
+    color: colors.brand.accent,
   },
   timeRow: {
     flexDirection: 'row',
@@ -206,7 +206,7 @@ const styles = StyleSheet.create({
   timeText: {
     ...typography.caption,
     fontSize: 11,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   actionsRow: {
     flexDirection: 'row',
@@ -216,10 +216,10 @@ const styles = StyleSheet.create({
   declineBtn: {
     flex: 1,
     minHeight: 42,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.stage.border,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -228,7 +228,7 @@ const styles = StyleSheet.create({
   declineText: {
     ...typography.label,
     fontSize: 13,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   approveFlex: {
     flex: 1,
@@ -244,7 +244,7 @@ const styles = StyleSheet.create({
     ...typography.label,
     fontSize: 13,
     fontWeight: fontWeights.extrabold,
-    color: colors.text.inverse,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

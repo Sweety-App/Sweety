@@ -167,7 +167,7 @@ const styles = StyleSheet.create({
   unreadHeaderPill: {
     paddingHorizontal: 8,
     paddingVertical: 2,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.secondarySubtle,
     borderWidth: 1,
     borderColor: colors.accent.secondaryBorder,
@@ -184,7 +184,7 @@ const styles = StyleSheet.create({
   dot: {
     width: 7,
     height: 7,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   statusText: {
     ...typography.caption,
@@ -199,7 +199,7 @@ const styles = StyleSheet.create({
   actionBtn: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
@@ -212,8 +212,8 @@ const styles = StyleSheet.create({
     right: 4,
     minWidth: 16,
     height: 16,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.secondary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
@@ -221,7 +221,7 @@ const styles = StyleSheet.create({
   badgeText: {
     fontSize: 10,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   searchShell: {
     minHeight: 44,
@@ -229,7 +229,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 14,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
@@ -243,7 +243,7 @@ const styles = StyleSheet.create({
   clearBtn: {
     width: 24,
     height: 24,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     alignItems: 'center',
     justifyContent: 'center',

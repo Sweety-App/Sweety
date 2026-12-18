@@ -1,20 +1,30 @@
 import React, { useState } from 'react';
-import { ScrollView, StyleSheet } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { spacing } from '@/constants/theme';
-import { type AvatarId, isValidAvatarId, updateProfileSchema } from '@/types/api';
-import { ApiError, api, getErrorMessage } from '@/services/api';
-import { useSession } from '@/context/session';
+import { ArrowLeft } from 'lucide-react-native';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import {
-  AppButton,
-  AppInput,
-  AvatarSelector,
-  ErrorState,
-  ScreenHeader,
-  ScreenShell,
-  StatusBanner,
-} from '@/components/ui';
+  AvatarPickerGrid,
+  InputField,
+  PrimaryButton,
+  StateView,
+  Toast,
+} from '@/components/tweo';
+import { useSession } from '@/context/session';
+import { ApiError, api, getErrorMessage } from '@/services/api';
+import {
+  colors,
+  iconTokens,
+  layoutTokens,
+  motion,
+  radii,
+  shadows,
+  spacing,
+  typography,
+} from '@/theme';
+import { type AvatarId, isValidAvatarId, updateProfileSchema } from '@/types/api';
 
 export default function EditProfileScreen() {
   const router = useRouter();
@@ -61,16 +71,38 @@ export default function EditProfileScreen() {
     },
   });
 
+  const renderHeader = () => (
+    <View style={styles.header}>
+      <Pressable
+        onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/profile'))}
+        accessibilityRole="button"
+        accessibilityLabel="Back"
+        style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
+      >
+        <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+      </Pressable>
+      <View style={styles.headerCopy}>
+        <Text style={styles.headerTitle}>Edit Profile</Text>
+        <Text style={styles.headerSub}>Avatar, handle & public bio</Text>
+      </View>
+    </View>
+  );
+
   if (!user) {
     return (
-      <ScreenShell>
-        <ScreenHeader title="Edit Profile" fallbackRoute="/(tabs)/profile" />
-        <ErrorState
-          title="No active profile"
-          message="Sign in again to edit your profile details."
-          onRetry={() => router.replace('/(auth)')}
-        />
-      </ScreenShell>
+      <StudioBackdrop>
+        <StatusBar style="dark" />
+        {renderHeader()}
+        <View style={styles.statePad}>
+          <StateView
+            kind="error"
+            title="No active profile"
+            body="Sign in again to edit your profile details."
+            actionLabel="Sign In"
+            onAction={() => router.replace('/(auth)')}
+          />
+        </View>
+      </StudioBackdrop>
     );
   }
 
@@ -78,62 +110,123 @@ export default function EditProfileScreen() {
     saveMutation.error instanceof ApiError ? saveMutation.error.fieldErrors : undefined;
 
   return (
-    <ScreenShell>
-      <ScreenHeader title="Edit Profile" fallbackRoute="/(tabs)/profile" />
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        {saveMutation.isError && !fieldErrors ? (
-          <StatusBanner tone="danger" message={getErrorMessage(saveMutation.error)} />
-        ) : null}
+    <StudioBackdrop>
+      <StatusBar style="dark" />
+      {renderHeader()}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={styles.flex}
+      >
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+          {saveMutation.isError && !fieldErrors ? (
+            <Toast tone="error" message={getErrorMessage(saveMutation.error)} />
+          ) : null}
 
-        <AvatarSelector
-          value={avatarId}
-          onChange={setAvatarId}
-          previewName={displayName.trim() || username.trim() || 'Your profile'}
-        />
+          <AvatarPickerGrid
+            value={avatarId}
+            onChange={setAvatarId}
+            previewName={displayName.trim() || username.trim() || 'Your profile'}
+          />
 
-        <AppInput
-          label="Username"
-          value={username}
-          onChangeText={(text) => setUsername(text.replace(/[^a-zA-Z0-9_]/g, ''))}
-          autoCapitalize="none"
-          maxLength={24}
-          error={fieldErrors?.username}
-        />
+          <View style={styles.formCard}>
+            <InputField
+              label="Username"
+              value={username}
+              onChangeText={(text) => setUsername(text.replace(/[^a-zA-Z0-9_]/g, ''))}
+              autoCapitalize="none"
+              maxLength={24}
+              error={fieldErrors?.username}
+            />
 
-        <AppInput
-          label="Display name"
-          value={displayName}
-          onChangeText={setDisplayName}
-          maxLength={40}
-          error={fieldErrors?.displayName}
-        />
+            <InputField
+              label="Display name"
+              value={displayName}
+              onChangeText={setDisplayName}
+              maxLength={40}
+              error={fieldErrors?.displayName}
+            />
 
-        <AppInput
-          label="Bio"
-          value={bio}
-          onChangeText={setBio}
-          multiline
-          maxLength={240}
-          placeholder="Tell others a bit about your interests..."
-          error={fieldErrors?.bio}
-        />
+            <InputField
+              label="Bio"
+              value={bio}
+              onChangeText={setBio}
+              multiline
+              maxLength={240}
+              placeholder="Tell others a bit about your interests..."
+              error={fieldErrors?.bio}
+            />
+          </View>
 
-        <AppButton
-          label="Save Changes"
-          size="lg"
-          disabled={!parsed.success || !isDirty}
-          loading={saveMutation.isPending}
-          onPress={() => saveMutation.mutate()}
-        />
-      </ScrollView>
-    </ScreenShell>
+          <PrimaryButton
+            label="Save Changes"
+            size="lg"
+            gradient
+            disabled={!parsed.success || !isDirty}
+            loading={saveMutation.isPending}
+            onPress={() => saveMutation.mutate()}
+          />
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </StudioBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: {
+    flex: 1,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.compact,
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing[1],
+    paddingBottom: spacing.compact,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border.subtle,
+    backgroundColor: colors.bg.canvas,
+  },
+  backBtn: {
+    width: layoutTokens.mobile.minTouchTarget,
+    height: layoutTokens.mobile.minTouchTarget,
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.card,
+  },
+  headerCopy: {
+    flex: 1,
+    gap: 1,
+  },
+  headerTitle: {
+    ...typography.h2,
+    color: colors.text.primary,
+  },
+  headerSub: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
+  statePad: {
+    padding: layoutTokens.mobile.screenGutter,
+  },
   scroll: {
-    padding: spacing[2],
+    padding: layoutTokens.mobile.screenGutter,
     gap: spacing[2],
     paddingBottom: spacing[6],
+  },
+  formCard: {
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    borderRadius: radii.xl,
+    padding: spacing[2],
+    gap: spacing[2],
+    ...shadows.card,
+  },
+  pressed: {
+    opacity: motion.pressFeedback.opacity,
   },
 });

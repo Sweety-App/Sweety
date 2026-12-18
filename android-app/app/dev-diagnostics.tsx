@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
-import { Activity, AlertTriangle, CheckCircle2, WifiOff } from 'lucide-react-native';
-import { colors, fontWeights, iconTokens, radii, spacing, typography } from '@/constants/theme';
+import { Activity, AlertTriangle, ArrowLeft, CheckCircle2, WifiOff } from 'lucide-react-native';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import { GhostButton, PrimaryButton, SecondaryButton, Toast } from '@/components/tweo';
 import { type BackendConnectivityTestResult, testBackendHealth } from '@/services/api';
 import {
   clearDiagnosticLogs,
@@ -10,7 +12,17 @@ import {
   subscribeDiagnosticLogs,
   validateApiUrlConfig,
 } from '@/services/diagnostics';
-import { AppButton, ScreenHeader, ScreenShell, StatusBanner } from '@/components/ui';
+import {
+  colors,
+  fontWeights,
+  iconTokens,
+  layoutTokens,
+  motion,
+  radii,
+  shadows,
+  spacing,
+  typography,
+} from '@/theme';
 
 type DiagnosticStatus =
   | 'NOT TESTED'
@@ -68,25 +80,39 @@ export default function DevDiagnosticsScreen() {
       ? { bg: colors.status.liveSubtle, border: colors.status.liveBorder, text: colors.status.live }
       : status === 'DATABASE DISCONNECTED' || status === 'CONNECTING'
         ? {
-            bg: colors.status.warningSubtle,
-            border: colors.status.warningBorder,
-            text: colors.status.warning,
-          }
+          bg: colors.status.warningSubtle,
+          border: colors.status.warningBorder,
+          text: colors.status.warning,
+        }
         : status === 'BACKEND UNREACHABLE' || status === 'BACKEND ERROR'
           ? {
-              bg: colors.status.dangerSubtle,
-              border: colors.status.dangerBorder,
-              text: colors.status.danger,
-            }
+            bg: colors.status.dangerSubtle,
+            border: colors.status.dangerBorder,
+            text: colors.status.danger,
+          }
           : {
-              bg: colors.bg.subtle,
-              border: colors.border.default,
-              text: colors.text.secondary,
-            };
+            bg: colors.bg.subtle,
+            border: colors.border.default,
+            text: colors.text.secondary,
+          };
 
   return (
-    <ScreenShell>
-      <ScreenHeader title="Network Diagnostics (Dev)" fallbackRoute="/(auth)" />
+    <StudioBackdrop>
+      <StatusBar style="dark" />
+      <View style={styles.header}>
+        <Pressable
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/(auth)'))}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
+        >
+          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+        </Pressable>
+        <View style={styles.headerCopy}>
+          <Text style={styles.headerTitle}>Network Diagnostics (Dev)</Text>
+          <Text style={styles.headerSub}>Runtime endpoints & connectivity logs</Text>
+        </View>
+      </View>
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>ENVIRONMENT CONFIGURATION</Text>
@@ -113,9 +139,9 @@ export default function DevDiagnosticsScreen() {
         </View>
 
         {configValidation.issues.map((issue) => (
-          <StatusBanner
+          <Toast
             key={issue.code}
-            tone={issue.severity === 'error' ? 'danger' : 'warning'}
+            tone={issue.severity === 'error' ? 'error' : 'warning'}
             message={`${issue.code}: ${issue.message}`}
           />
         ))}
@@ -148,16 +174,15 @@ export default function DevDiagnosticsScreen() {
             <Text style={[styles.statusText, { color: statusTone.text }]}>{status}</Text>
           </View>
 
-          <AppButton
+          <PrimaryButton
             label="Test Backend Connection"
             size="lg"
             loading={status === 'CONNECTING'}
             onPress={() => void runHealthProbe()}
           />
 
-          <AppButton
+          <SecondaryButton
             label="Open Design System Showcase (Dev)"
-            variant="secondary"
             size="md"
             onPress={() => router.push('/design-system' as never)}
           />
@@ -205,9 +230,8 @@ export default function DevDiagnosticsScreen() {
         <View style={styles.section}>
           <View style={styles.logHeaderRow}>
             <Text style={styles.sectionTitle}>RECENT SANITIZED LOGS ({logs.length})</Text>
-            <AppButton
+            <GhostButton
               label="Clear Logs"
-              variant="ghost"
               size="sm"
               disabled={logs.length === 0}
               onPress={clearDiagnosticLogs}
@@ -236,13 +260,47 @@ export default function DevDiagnosticsScreen() {
           )}
         </View>
       </ScrollView>
-    </ScreenShell>
+    </StudioBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.compact,
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing[1],
+    paddingBottom: spacing.compact,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border.subtle,
+    backgroundColor: colors.bg.canvas,
+  },
+  backBtn: {
+    width: layoutTokens.mobile.minTouchTarget,
+    height: layoutTokens.mobile.minTouchTarget,
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.card,
+  },
+  headerCopy: {
+    flex: 1,
+    gap: 1,
+  },
+  headerTitle: {
+    ...typography.h2,
+    color: colors.text.primary,
+  },
+  headerSub: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
   scroll: {
-    padding: spacing[2],
+    padding: layoutTokens.mobile.screenGutter,
     gap: spacing[2],
     paddingBottom: spacing[6],
   },
@@ -250,9 +308,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.lg,
+    borderRadius: radii.xl,
     padding: spacing[2],
     gap: spacing.compact,
+    ...shadows.card,
   },
   sectionTitle: {
     fontSize: typography.overline.fontSize,
@@ -344,5 +403,8 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
     color: colors.text.primary,
+  },
+  pressed: {
+    opacity: motion.pressFeedback.opacity,
   },
 });

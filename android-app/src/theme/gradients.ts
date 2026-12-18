@@ -1,45 +1,53 @@
 export interface GradientPreset {
-  id: string;
   colors: readonly [string, string, ...string[]];
   start: { x: number; y: number };
   end: { x: number; y: number };
 }
 
 export const gradients = {
+  heroBerry: {
+    colors: ['#B80D48', '#D9385A'] as const,
+    start: { x: 0, y: 0 },
+    end: { x: 1, y: 1 },
+  },
   brandPulse: {
-    id: 'brandPulse',
-    colors: ['#9333FF', '#FF3B9D'],
+    colors: ['#B80D48', '#D9385A'] as const,
     start: { x: 0, y: 0 },
     end: { x: 1, y: 1 },
   },
   studioSurface: {
-    id: 'studioSurface',
-    colors: ['#21143B', '#160D2B'],
+    colors: ['#FFFFFF', '#FAF7F8'] as const,
     start: { x: 0, y: 0 },
     end: { x: 0, y: 1 },
   },
+  stagePlum: {
+    colors: ['#2A0B1B', '#140B12'] as const,
+    start: { x: 0.5, y: 0 },
+    end: { x: 0.5, y: 1 },
+  },
   stageAurora: {
-    id: 'stageAurora',
-    colors: ['#2D1259', '#160D2B', '#0B0715'],
+    colors: ['#2A0B1B', '#140B12'] as const,
+    start: { x: 0.5, y: 0 },
+    end: { x: 0.5, y: 1 },
+  },
+  miniPlum: {
+    colors: ['#3E1535', '#22131E'] as const,
     start: { x: 0, y: 0 },
     end: { x: 1, y: 1 },
   },
   mintLive: {
-    id: 'mintLive',
-    colors: ['#24D6B5', '#159E9A'],
+    colors: ['#E86A4A', '#D9385A'] as const,
     start: { x: 0, y: 0 },
-    end: { x: 1, y: 0.8 },
+    end: { x: 1, y: 0.5 },
   },
   coinGold: {
-    id: 'coinGold',
-    colors: ['#FFD84D', '#FF7A45'],
+    colors: ['#F59E0B', '#D97706'] as const,
     start: { x: 0, y: 0 },
     end: { x: 1, y: 1 },
   },
   partyAura: {
-    id: 'partyAura',
-    colors: ['#9333FF', '#FF3B9D', '#FFD84D'],
-    start: { x: 0, y: 0.2 },
-    end: { x: 1, y: 0.9 },
+    colors: ['#4A1942', '#B80D48'] as const,
+    start: { x: 0, y: 0 },
+    end: { x: 1, y: 1 },
   },
 } as const satisfies Record<string, GradientPreset>;

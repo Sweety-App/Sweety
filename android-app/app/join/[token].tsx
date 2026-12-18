@@ -1,23 +1,28 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Headphones, Lock, Mic, ShieldCheck } from 'lucide-react-native';
+import { ArrowLeft, Headphones, Lock, Mic, ShieldCheck } from 'lucide-react-native';
+import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import { AvatarWithPresence, PrimaryButton, StateView, Toast } from '@/components/tweo';
 import { getPresetRoomCover } from '@/constants/covers';
-import { colors, fontWeights, iconTokens, radii, spacing, typography } from '@/constants/theme';
-import { getRoomAvailability } from '@/types/api';
-import { ApiError, api, getErrorMessage } from '@/services/api';
 import { useSession } from '@/context/session';
+import { ApiError, api, getErrorMessage } from '@/services/api';
 import {
-  AppButton,
-  Avatar,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-  ScreenHeader,
-  ScreenShell,
-  StatusBanner,
-} from '@/components/ui';
+  brandColors,
+  colors,
+  fontWeights,
+  gradients,
+  iconTokens,
+  radii,
+  shadows,
+  spacing,
+  stageColors,
+  tabularNums,
+  typography,
+} from '@/theme';
+import { getRoomAvailability } from '@/types/api';
 
 export default function ResolveRoomInvitationScreen() {
   const router = useRouter();
@@ -57,85 +62,116 @@ export default function ResolveRoomInvitationScreen() {
   const cover = room ? getPresetRoomCover(room.coverImageId) : null;
   const errorCode = inviteQuery.error instanceof ApiError ? inviteQuery.error.code : undefined;
 
+  const renderTopBar = (titleText: string, fallback: '/(tabs)/discover' | '/(auth)') => (
+    <View style={styles.topBar}>
+      <Pressable
+        onPress={() => (router.canGoBack() ? router.back() : router.replace(fallback))}
+        accessibilityRole="button"
+        accessibilityLabel="Go back"
+        style={styles.backBtn}
+      >
+        <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+      </Pressable>
+      <Text style={styles.headerTitle}>{titleText}</Text>
+    </View>
+  );
+
   if (!isHydrated) {
     return (
-      <ScreenShell>
-        <ScreenHeader title="Room Invitation" fallbackRoute="/(tabs)/discover" />
-        <LoadingState rows={3} />
-      </ScreenShell>
+      <StudioBackdrop>
+        {renderTopBar('Room Invitation', '/(tabs)/discover')}
+        <View style={styles.padded}>
+          <StateView kind="loading" rows={3} />
+        </View>
+      </StudioBackdrop>
     );
   }
 
   if (!isAuthenticated) {
     return (
-      <ScreenShell>
-        <ScreenHeader title="Private Room Invite" fallbackRoute="/(auth)" />
-        <EmptyState
-          icon={<Lock size={24} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />}
-          title="Sign in to accept invitation"
-          body="Sign in with your account to verify your invitation and join this voice room."
-          actionLabel="Sign In"
-          onAction={() => router.replace('/(auth)')}
-        />
-      </ScreenShell>
+      <StudioBackdrop>
+        {renderTopBar('Private Room Invite', '/(auth)')}
+        <View style={styles.padded}>
+          <StateView
+            kind="empty"
+            icon={<Lock size={24} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />}
+            title="Sign in to accept invitation"
+            body="Sign in with your account to verify your invitation and join this voice room."
+            actionLabel="Sign In"
+            onAction={() => router.replace('/(auth)')}
+          />
+        </View>
+      </StudioBackdrop>
     );
   }
 
   return (
-    <ScreenShell>
-      <ScreenHeader title="Private Room Invite" fallbackRoute="/(tabs)/discover" />
+    <StudioBackdrop>
+      {renderTopBar('Private Room Invite', '/(tabs)/discover')}
 
       {inviteQuery.isPending ? (
-        <LoadingState rows={4} />
+        <View style={styles.padded}>
+          <StateView kind="loading" rows={4} />
+        </View>
       ) : inviteQuery.isError ? (
-        <EmptyState
-          icon={<Lock size={24} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />}
-          title={
-            errorCode === 'INVITATION_REVOKED'
-              ? 'Invitation Revoked'
-              : errorCode === 'INVITATION_EXPIRED'
-                ? 'Invitation Expired'
-                : errorCode === 'INVITATION_EXHAUSTED'
-                  ? 'Invitation Limit Reached'
-                  : errorCode === 'ROOM_BANNED'
-                    ? 'Access Denied'
-                    : errorCode === 'ROOM_ENDED' || errorCode === 'ROOM_EXPIRED'
-                      ? 'Room Unavailable'
-                      : 'Invalid Invitation'
-          }
-          body={getErrorMessage(inviteQuery.error)}
-          actionLabel="Back to Discover"
-          onAction={() => router.replace('/(tabs)/discover')}
-        />
+        <View style={styles.padded}>
+          <StateView
+            kind="error"
+            icon={<Lock size={24} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />}
+            title={
+              errorCode === 'INVITATION_REVOKED'
+                ? 'Invitation Revoked'
+                : errorCode === 'INVITATION_EXPIRED'
+                  ? 'Invitation Expired'
+                  : errorCode === 'INVITATION_EXHAUSTED'
+                    ? 'Invitation Limit Reached'
+                    : errorCode === 'ROOM_BANNED'
+                      ? 'Access Denied'
+                      : errorCode === 'ROOM_ENDED' || errorCode === 'ROOM_EXPIRED'
+                        ? 'Room Unavailable'
+                        : 'Invalid Invitation'
+            }
+            body={getErrorMessage(inviteQuery.error)}
+            actionLabel="Back to Discover"
+            onAction={() => router.replace('/(tabs)/discover')}
+          />
+        </View>
       ) : !room || !invitation ? (
-        <ErrorState
-          title="Invitation unavailable"
-          message="Could not resolve room invitation details."
-          onRetry={() => void inviteQuery.refetch()}
-        />
+        <View style={styles.padded}>
+          <StateView
+            kind="error"
+            title="Invitation unavailable"
+            body="Could not resolve room invitation details."
+            actionLabel="Try Again"
+            onAction={() => void inviteQuery.refetch()}
+          />
+        </View>
       ) : (
-        <ScrollView contentContainerStyle={styles.scroll}>
-          {cover ? (
-            <View style={[styles.coverCard, { backgroundColor: cover.bgColor }]}>
-              <Text style={[styles.coverEyebrow, { color: cover.accentColor }]}>
-                PRIVATE INVITATION VERIFIED
-              </Text>
-              <Text style={[styles.coverTitle, { color: cover.textColor }]}>{room.title}</Text>
+        <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+          <SoftGradientSurface
+            colors={cover?.gradient ?? gradients.heroBerry.colors}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            borderRadius={radii.lg}
+            style={styles.coverCard}
+          >
+            <View style={styles.coverPill}>
+              <ShieldCheck size={14} strokeWidth={2.1} color="#A7F3D0" />
+              <Text style={styles.coverEyebrow}>PRIVATE INVITATION VERIFIED</Text>
             </View>
-          ) : (
-            <StatusBanner
-              tone="info"
-              message={`Verified invitation · ${invitation.remainingUses} of ${invitation.maxUses} uses remaining.`}
-            />
-          )}
+            <Text style={styles.coverTitle}>{room.title}</Text>
+            <Text style={[styles.coverMeta, tabularNums]}>
+              {invitation.remainingUses} of {invitation.maxUses} invite uses remaining
+            </Text>
+          </SoftGradientSurface>
 
           {joinMutation.isError ? (
-            <StatusBanner tone="danger" message={getErrorMessage(joinMutation.error)} />
+            <Toast tone="error" message={getErrorMessage(joinMutation.error)} />
           ) : null}
 
           <View style={styles.card}>
             <View style={styles.badgeRow}>
-              <ShieldCheck size={16} strokeWidth={iconTokens.strokeWidth} color={colors.status.live} />
+              <ShieldCheck size={16} strokeWidth={iconTokens.strokeWidth} color={brandColors.accent} />
               <Text style={styles.category}>{room.category.toUpperCase()} · PRIVATE</Text>
             </View>
             <Text style={styles.title}>{room.title}</Text>
@@ -143,18 +179,14 @@ export default function ResolveRoomInvitationScreen() {
 
             <View style={styles.statsRow}>
               <View style={styles.statItem}>
-                <Mic size={16} strokeWidth={iconTokens.strokeWidth} color={colors.text.secondary} />
-                <Text style={styles.statText}>
+                <Mic size={16} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />
+                <Text style={[styles.statText, tabularNums]}>
                   {room.speakerCount}/{room.maxSpeakers} speakers
                 </Text>
               </View>
               <View style={styles.statItem}>
-                <Headphones
-                  size={16}
-                  strokeWidth={iconTokens.strokeWidth}
-                  color={colors.text.secondary}
-                />
-                <Text style={styles.statText}>
+                <Headphones size={16} strokeWidth={iconTokens.strokeWidth} color={brandColors.accent} />
+                <Text style={[styles.statText, tabularNums]}>
                   {room.participantCount}/{room.maxParticipants} capacity
                 </Text>
               </View>
@@ -162,7 +194,7 @@ export default function ResolveRoomInvitationScreen() {
           </View>
 
           <View style={styles.hostCard}>
-            <Avatar name={room.host.displayName} avatarId={room.host.avatarId} size={44} />
+            <AvatarWithPresence name={room.host.displayName} avatarId={room.host.avatarId} size="md" />
             <View style={styles.hostCopy}>
               <Text style={styles.hostLabel}>HOST</Text>
               <Text style={styles.hostName}>{room.host.displayName}</Text>
@@ -170,7 +202,7 @@ export default function ResolveRoomInvitationScreen() {
             </View>
           </View>
 
-          <AppButton
+          <PrimaryButton
             label={
               room.status !== 'live'
                 ? room.status === 'created'
@@ -182,6 +214,7 @@ export default function ResolveRoomInvitationScreen() {
                     ? 'Enter Private Room'
                     : 'Accept & Join Room'
             }
+            gradient
             size="lg"
             disabled={
               room.status !== 'live' ||
@@ -194,36 +227,72 @@ export default function ResolveRoomInvitationScreen() {
           />
         </ScrollView>
       )}
-    </ScreenShell>
+    </StudioBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: spacing[2],
+    paddingVertical: spacing.compact,
+    backgroundColor: colors.bg.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border.subtle,
+    gap: spacing.compact,
+  },
+  backBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerTitle: {
+    ...typography.h2,
+    fontWeight: fontWeights.bold,
+    color: colors.text.primary,
+  },
+  padded: {
+    padding: spacing[2],
+  },
   scroll: {
     padding: spacing[2],
-    gap: spacing[2],
+    gap: spacing.compact,
   },
   coverCard: {
-    borderRadius: radii.lg,
     padding: spacing[2],
-    gap: 4,
+    gap: 6,
+    ...shadows.elevated,
+  },
+  coverPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   coverEyebrow: {
-    fontSize: typography.overline.fontSize,
-    fontWeight: fontWeights.semibold,
-    letterSpacing: typography.overline.letterSpacing,
+    ...typography.overline,
+    color: '#A7F3D0',
   },
   coverTitle: {
-    fontSize: typography.h3.fontSize,
+    ...typography.h2,
+    color: stageColors.textPrimary,
     fontWeight: fontWeights.bold,
+  },
+  coverMeta: {
+    ...typography.caption,
+    color: 'rgba(255, 249, 251, 0.85)',
   },
   card: {
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.lg,
+    borderRadius: radii.md,
     padding: spacing[2],
     gap: spacing[1],
+    ...shadows.card,
   },
   badgeRow: {
     flexDirection: 'row',
@@ -231,17 +300,16 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   category: {
-    fontSize: typography.overline.fontSize,
-    fontWeight: fontWeights.semibold,
-    color: colors.status.live,
+    ...typography.overline,
+    color: brandColors.accent,
   },
   title: {
-    fontSize: typography.h2.fontSize,
+    ...typography.h2,
     fontWeight: fontWeights.bold,
     color: colors.text.primary,
   },
   description: {
-    fontSize: typography.body.fontSize,
+    ...typography.body,
     color: colors.text.secondary,
   },
   statsRow: {
@@ -255,34 +323,34 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   statText: {
-    fontSize: typography.caption.fontSize,
+    ...typography.caption,
     color: colors.text.secondary,
   },
   hostCard: {
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.lg,
+    borderRadius: radii.md,
     padding: spacing[2],
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.compact,
+    ...shadows.card,
   },
   hostCopy: {
     flex: 1,
   },
   hostLabel: {
-    fontSize: typography.overline.fontSize,
-    fontWeight: fontWeights.semibold,
+    ...typography.overline,
     color: colors.text.muted,
   },
   hostName: {
-    fontSize: typography.label.fontSize,
+    ...typography.label,
     fontWeight: fontWeights.semibold,
     color: colors.text.primary,
   },
   hostHandle: {
-    fontSize: typography.caption.fontSize,
+    ...typography.caption,
     color: colors.text.secondary,
   },
 });

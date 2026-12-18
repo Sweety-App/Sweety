@@ -7,7 +7,6 @@ import { getPresetAvatar } from '@/constants/avatars';
 import { getPresetRoomCover } from '@/constants/covers';
 import { getRoomAvailability, type RoomListItem } from '@/types/api';
 import {
-  categoryPalette,
   colors,
   fontWeights,
   gradients,
@@ -32,16 +31,15 @@ export interface FeaturedRoomCardProps {
  */
 export function FeaturedRoomCard({ room, onPress }: FeaturedRoomCardProps) {
   const cover = getPresetRoomCover(room.coverImageId);
-  const palette = categoryPalette[room.category];
   const availability = getRoomAvailability(room);
-  const heroColors = cover?.gradient ?? gradients.stageAurora.colors;
+  const heroColors = cover?.gradient ?? gradients.heroBerry.colors;
   const hostAvatar = getPresetAvatar(room.host.avatarId);
 
   return (
     <View style={styles.section}>
       <View style={styles.sectionHeader}>
         <View style={styles.spotlightTitleRow}>
-          <Sparkles size={14} strokeWidth={2.1} color={colors.accent.highlight} />
+          <Sparkles size={14} strokeWidth={2.1} color={colors.brand.primary} />
           <Text style={styles.sectionEyebrow}>FEATURED STAGE RIGHT NOW</Text>
         </View>
       </View>
@@ -70,25 +68,18 @@ export function FeaturedRoomCard({ room, onPress }: FeaturedRoomCardProps) {
                 height={14}
                 barWidth={2.5}
                 gap={2}
-                activeColor={colors.status.live}
+                activeColor={colors.brand.accent}
               />
               <Text style={styles.liveChipText}>LIVE STAGE</Text>
             </View>
 
-            <View
-              style={[
-                styles.categoryBadge,
-                { backgroundColor: palette.tint, borderColor: palette.border },
-              ]}
-            >
-              <Text style={[styles.categoryText, { color: palette.accent }]}>
-                {room.category.toUpperCase()}
-              </Text>
+            <View style={styles.categoryBadge}>
+              <Text style={styles.categoryText}>{room.category.toUpperCase()}</Text>
             </View>
 
             {room.language ? (
               <View style={styles.languagePill}>
-                <Globe size={11} strokeWidth={iconTokens.strokeWidth} color={colors.text.secondary} />
+                <Globe size={11} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textSecondary} />
                 <Text style={styles.languageText}>{room.language}</Text>
               </View>
             ) : null}
@@ -114,7 +105,7 @@ export function FeaturedRoomCard({ room, onPress }: FeaturedRoomCardProps) {
 
             {(room.friendCountInRoom ?? 0) > 0 ? (
               <View style={styles.friendBadge}>
-                <Users size={12} strokeWidth={2} color={colors.accent.highlight} />
+                <Users size={12} strokeWidth={2} color="#FDE68A" />
                 <Text style={[styles.friendBadgeText, tabularNums]}>
                   {room.friendCountInRoom} {room.friendCountInRoom === 1 ? 'friend' : 'friends'}
                 </Text>
@@ -125,13 +116,13 @@ export function FeaturedRoomCard({ room, onPress }: FeaturedRoomCardProps) {
           <View style={styles.bottomBar}>
             <View style={styles.metricsWrap}>
               <View style={styles.metricPill}>
-                <Headphones size={14} strokeWidth={iconTokens.strokeWidth} color={colors.status.live} />
+                <Headphones size={14} strokeWidth={iconTokens.strokeWidth} color={colors.brand.accent} />
                 <Text style={[styles.metricValue, tabularNums]}>
                   {room.participantCount}/{room.maxParticipants}
                 </Text>
               </View>
               <View style={styles.metricPill}>
-                <Mic size={14} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+                <Mic size={14} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
                 <Text style={[styles.metricValue, tabularNums]}>
                   {room.speakerCount}/{room.maxSpeakers}
                 </Text>
@@ -147,18 +138,12 @@ export function FeaturedRoomCard({ room, onPress }: FeaturedRoomCardProps) {
               </Text>
             </View>
 
-            <SoftGradientSurface
-              colors={gradients.brandPulse.colors}
-              start={gradients.brandPulse.start}
-              end={gradients.brandPulse.end}
-              borderRadius={radii.full}
-              style={styles.ctaPill}
-            >
+            <View style={styles.ctaPill}>
               <Text style={styles.ctaText}>
                 {availability.isRoomFull ? 'Preview' : 'Tune In'}
               </Text>
-              <ArrowRight size={15} strokeWidth={2.2} color={colors.text.primary} />
-            </SoftGradientSurface>
+              <ArrowRight size={15} strokeWidth={2.2} color={colors.brand.primary} />
+            </View>
           </View>
         </SoftGradientSurface>
       </Pressable>
@@ -184,17 +169,13 @@ const styles = StyleSheet.create({
   },
   sectionEyebrow: {
     ...typography.overline,
-    color: colors.accent.highlight,
+    color: colors.brand.primary,
   },
   card: {
     borderWidth: 1,
     padding: spacing[2],
     gap: spacing.compact,
-    shadowColor: shadows.glowPurple.shadowColor,
-    shadowOffset: shadows.glowPurple.shadowOffset,
-    shadowOpacity: shadows.glowPurple.shadowOpacity,
-    shadowRadius: shadows.glowPurple.shadowRadius,
-    elevation: shadows.glowPurple.androidElevation,
+    ...shadows.elevated,
   },
   topRow: {
     flexDirection: 'row',
@@ -206,42 +187,45 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(11, 7, 21, 0.56)',
+    backgroundColor: 'rgba(20, 11, 18, 0.45)',
     borderWidth: 1,
-    borderColor: colors.status.liveBorder,
-    borderRadius: radii.full,
+    borderColor: 'rgba(232, 106, 74, 0.48)',
+    borderRadius: radii.md,
     paddingHorizontal: 9,
     paddingVertical: 4,
   },
   liveChipText: {
     ...typography.micro,
-    color: colors.status.live,
+    color: '#FFF9FB',
   },
   categoryBadge: {
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderColor: 'rgba(255, 255, 255, 0.24)',
     paddingHorizontal: 9,
     paddingVertical: 4,
   },
   categoryText: {
     ...typography.micro,
+    color: colors.stage.textPrimary,
   },
   languagePill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: radii.full,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderRadius: radii.md,
     paddingHorizontal: 8,
     paddingVertical: 4,
   },
   languageText: {
     ...typography.micro,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   roomTitle: {
     ...typography.h1,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   hostRow: {
     flexDirection: 'row',
@@ -258,10 +242,10 @@ const styles = StyleSheet.create({
   hostAvatar: {
     width: 44,
     height: 44,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 2,
-    borderColor: colors.accent.highlight,
-    backgroundColor: colors.bg.elevated,
+    borderColor: 'rgba(255, 249, 251, 0.72)',
+    backgroundColor: colors.stage.elevated,
   },
   hostCopy: {
     flex: 1,
@@ -272,30 +256,30 @@ const styles = StyleSheet.create({
     lineHeight: 12,
     fontWeight: fontWeights.extrabold,
     letterSpacing: 0.7,
-    color: colors.accent.highlight,
+    color: '#FDE68A',
   },
   hostName: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   hostHandle: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   friendBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: colors.accent.highlightSubtle,
+    backgroundColor: 'rgba(245, 158, 11, 0.18)',
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
-    borderRadius: radii.full,
+    borderColor: 'rgba(253, 230, 138, 0.42)',
+    borderRadius: radii.md,
     paddingHorizontal: 9,
     paddingVertical: 5,
   },
   friendBadgeText: {
     ...typography.micro,
-    color: colors.accent.highlight,
+    color: '#FEF3C7',
   },
   bottomBar: {
     flexDirection: 'row',
@@ -304,7 +288,7 @@ const styles = StyleSheet.create({
     gap: spacing.compact,
     paddingTop: spacing[1],
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255, 255, 255, 0.12)',
+    borderTopColor: 'rgba(255, 255, 255, 0.16)',
   },
   metricsWrap: {
     flex: 1,
@@ -318,15 +302,15 @@ const styles = StyleSheet.create({
   metricValue: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   availabilityCopy: {
     ...typography.caption,
-    color: colors.status.live,
+    color: '#A7F3D0',
     fontWeight: fontWeights.semibold,
   },
   availabilityFull: {
-    color: colors.accent.highlight,
+    color: '#FDE68A',
   },
   ctaPill: {
     minHeight: 42,
@@ -334,12 +318,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
+    borderRadius: radii.md,
+    backgroundColor: '#FFFFFF',
   },
   ctaText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.primary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

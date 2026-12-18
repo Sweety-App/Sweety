@@ -25,21 +25,21 @@ export function RoomPreviewNotice({
   const palette =
     tone === 'danger'
       ? {
-          bg: colors.status.dangerSubtle,
-          border: colors.status.dangerBorder,
-          fg: colors.status.danger,
-        }
+        bg: colors.status.dangerSubtle,
+        border: colors.status.dangerBorder,
+        fg: colors.status.danger,
+      }
       : tone === 'warning'
         ? {
-            bg: colors.status.warningSubtle,
-            border: colors.status.warningBorder,
-            fg: colors.status.warning,
-          }
+          bg: colors.status.warningSubtle,
+          border: colors.status.warningBorder,
+          fg: colors.status.warning,
+        }
         : {
-            bg: colors.status.infoSubtle,
-            border: colors.status.infoBorder,
-            fg: colors.accent.primaryText,
-          };
+          bg: colors.status.infoSubtle,
+          border: colors.status.infoBorder,
+          fg: colors.accent.primaryText,
+        };
 
   return (
     <View style={[styles.noticeCard, { backgroundColor: palette.bg, borderColor: palette.border }]}>
@@ -120,7 +120,7 @@ export function RoomPreviewFooterCta({
               colors={gradients.mintLive.colors}
               start={gradients.mintLive.start}
               end={gradients.mintLive.end}
-              borderRadius={radii.full}
+              borderRadius={radii.md}
               style={styles.primaryCta}
             >
               {activating ? (
@@ -178,18 +178,32 @@ export function RoomPreviewFooterCta({
               }
               start={gradients.brandPulse.start}
               end={gradients.brandPulse.end}
-              borderRadius={radii.full}
+              borderRadius={radii.md}
               style={[
                 styles.primaryCta,
                 !joinDisabled && styles.primaryGlow,
               ]}
             >
               {joining ? (
-                <ActivityIndicator size="small" color={colors.text.primary} />
+                <ActivityIndicator
+                  size="small"
+                  color={joinDisabled ? colors.text.muted : colors.brand.onPrimary}
+                />
               ) : (
                 <>
-                  <Radio size={18} strokeWidth={2.2} color={colors.text.primary} />
-                  <Text style={styles.primaryCtaText}>{joinLabel}</Text>
+                  <Radio
+                    size={18}
+                    strokeWidth={2.2}
+                    color={joinDisabled ? colors.text.muted : colors.brand.onPrimary}
+                  />
+                  <Text
+                    style={[
+                      styles.primaryCtaText,
+                      joinDisabled && { color: colors.text.muted },
+                    ]}
+                  >
+                    {joinLabel}
+                  </Text>
                 </>
               )}
             </SoftGradientSurface>
@@ -243,7 +257,7 @@ export function ConfirmEndDraftModal({
               style={({ pressed }) => [styles.modalConfirmBtn, pressed && styles.pressed]}
             >
               {loading ? (
-                <ActivityIndicator size="small" color={colors.text.primary} />
+                <ActivityIndicator size="small" color={colors.brand.onPrimary} />
               ) : (
                 <Text style={styles.modalConfirmText}>End Draft</Text>
               )}
@@ -293,7 +307,7 @@ const styles = StyleSheet.create({
     ...typography.label,
     fontSize: 16,
     fontWeight: fontWeights.extrabold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   dangerBtn: {
     minHeight: layoutTokens.mobile.minTouchTarget,
@@ -304,7 +318,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.status.dangerSubtle,
     borderWidth: 1,
     borderColor: colors.status.dangerBorder,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   dangerBtnText: {
     ...typography.label,
@@ -353,7 +367,7 @@ const styles = StyleSheet.create({
   modalCancelBtn: {
     flex: 1,
     minHeight: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     borderWidth: 1,
     borderColor: colors.border.default,
@@ -367,7 +381,7 @@ const styles = StyleSheet.create({
   modalConfirmBtn: {
     flex: 1,
     minHeight: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.status.danger,
     alignItems: 'center',
     justifyContent: 'center',
@@ -375,6 +389,6 @@ const styles = StyleSheet.create({
   modalConfirmText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
 });

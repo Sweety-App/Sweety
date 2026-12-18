@@ -49,7 +49,7 @@ export function RoomMessageActionSheet({
               accessibilityLabel="Close message actions"
               style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
             >
-              <X size={18} strokeWidth={iconTokens.strokeWidth} color={colors.text.secondary} />
+              <X size={18} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textSecondary} />
             </Pressable>
           </View>
 
@@ -61,7 +61,7 @@ export function RoomMessageActionSheet({
                 style={({ pressed }) => [styles.actionRow, pressed && styles.pressed]}
               >
                 <View style={styles.iconOrb}>
-                  <User size={18} color={colors.accent.primaryText} />
+                  <User size={18} color={colors.brand.accent} />
                 </View>
                 <View style={styles.actionCopy}>
                   <Text style={styles.actionTitle}>View Profile</Text>
@@ -75,7 +75,7 @@ export function RoomMessageActionSheet({
                 style={({ pressed }) => [styles.actionRow, pressed && styles.pressed]}
               >
                 <View style={[styles.iconOrb, styles.warnOrb]}>
-                  <Flag size={18} color={colors.accent.highlight} />
+                  <Flag size={18} color="#FCD34D" />
                 </View>
                 <View style={styles.actionCopy}>
                   <Text style={styles.actionTitle}>Report Message</Text>
@@ -94,10 +94,10 @@ export function RoomMessageActionSheet({
                 ]}
               >
                 <View style={[styles.iconOrb, styles.dangerOrb]}>
-                  <ShieldBan size={18} color={colors.status.danger} />
+                  <ShieldBan size={18} color="#FCA5A5" />
                 </View>
                 <View style={styles.actionCopy}>
-                  <Text style={[styles.actionTitle, { color: colors.status.danger }]}>
+                  <Text style={[styles.actionTitle, { color: '#FCA5A5' }]}>
                     {blocking ? 'Blocking...' : `Block @${message.sender.username}`}
                   </Text>
                   <Text style={styles.actionDesc}>
@@ -116,15 +116,15 @@ export function RoomMessageActionSheet({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(6, 3, 12, 0.78)',
+    backgroundColor: 'rgba(10, 4, 8, 0.80)',
     justifyContent: 'flex-end',
     padding: layoutTokens.mobile.screenGutter,
   },
   sheet: {
-    backgroundColor: colors.bg.surface,
-    borderRadius: radii.xl,
+    backgroundColor: colors.stage.elevated,
+    borderRadius: radii.sheet,
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.stage.border,
     padding: spacing[2],
     gap: spacing.compact,
   },
@@ -134,7 +134,7 @@ const styles = StyleSheet.create({
     gap: spacing.compact,
     paddingBottom: spacing[1],
     borderBottomWidth: 1,
-    borderBottomColor: colors.border.subtle,
+    borderBottomColor: colors.stage.border,
   },
   headerCopy: {
     flex: 1,
@@ -142,17 +142,17 @@ const styles = StyleSheet.create({
   },
   title: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   preview: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   closeBtn: {
     width: 36,
     height: 36,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -166,27 +166,27 @@ const styles = StyleSheet.create({
     gap: spacing.compact,
     padding: spacing.compact,
     borderRadius: radii.lg,
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
   },
   dangerRow: {
-    backgroundColor: colors.status.dangerSubtle,
-    borderColor: colors.status.dangerBorder,
+    backgroundColor: 'rgba(185, 28, 28, 0.22)',
+    borderColor: 'rgba(248, 113, 113, 0.38)',
   },
   iconOrb: {
     width: 36,
     height: 36,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.subtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(184, 13, 72, 0.24)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   warnOrb: {
-    backgroundColor: colors.accent.highlightSubtle,
+    backgroundColor: 'rgba(245, 158, 11, 0.18)',
   },
   dangerOrb: {
-    backgroundColor: 'rgba(255, 79, 109, 0.16)',
+    backgroundColor: 'rgba(248, 113, 113, 0.2)',
   },
   actionCopy: {
     flex: 1,
@@ -195,11 +195,11 @@ const styles = StyleSheet.create({
   actionTitle: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   actionDesc: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

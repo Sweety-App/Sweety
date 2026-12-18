@@ -147,7 +147,7 @@ export function DiscoverEmptyState({
               borderRadius={radii.md}
               style={styles.primaryBtn}
             >
-              <Mic size={16} strokeWidth={2.1} color={colors.text.primary} />
+              <Mic size={16} strokeWidth={2.1} color={colors.brand.onPrimary} />
               <Text style={styles.primaryBtnText}>Create Room</Text>
             </SoftGradientSurface>
           </Pressable>
@@ -176,7 +176,7 @@ export function DiscoverErrorState({ message, onRetry }: DiscoverErrorStateProps
           accessibilityRole="button"
           style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
         >
-          <RefreshCw size={15} strokeWidth={2} color={colors.text.primary} />
+          <RefreshCw size={15} strokeWidth={2} color={colors.brand.onPrimary} />
           <Text style={styles.retryBtnText}>Try Again</Text>
         </Pressable>
       </View>
@@ -265,7 +265,7 @@ const styles = StyleSheet.create({
   boneChip: {
     width: 92,
     height: 20,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   boneTitle: {
     width: '78%',
@@ -284,13 +284,13 @@ const styles = StyleSheet.create({
   boneAvatar: {
     width: 42,
     height: 42,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
   },
   boneAvatarSm: {
     width: 34,
     height: 34,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
   },
   boneHost: {
@@ -320,7 +320,7 @@ const styles = StyleSheet.create({
   emptyOrb: {
     width: 58,
     height: 58,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.subtle,
     borderWidth: 1,
     borderColor: colors.accent.border,
@@ -330,7 +330,7 @@ const styles = StyleSheet.create({
   errorOrb: {
     width: 58,
     height: 58,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.status.dangerSubtle,
     borderWidth: 1,
     borderColor: colors.status.dangerBorder,
@@ -360,25 +360,25 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   primaryBtnText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   secondaryBtn: {
     minHeight: 44,
     justifyContent: 'center',
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.secondaryBg,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.brand.secondaryBorder,
   },
   secondaryBtnText: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.brand.secondaryText,
   },
   retryBtn: {
     minHeight: 44,
@@ -386,12 +386,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   retryBtnText: {
     ...typography.label,
-    color: colors.text.primary,
+    fontWeight: fontWeights.bold,
+    color: colors.brand.onPrimary,
   },
   footerWrap: {
     paddingVertical: spacing[2],
@@ -426,7 +427,7 @@ const styles = StyleSheet.create({
   footerRetryBtn: {
     minHeight: 34,
     paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     justifyContent: 'center',
   },

@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
@@ -27,7 +28,7 @@ import type { DmThreadSummary } from '@/types/api';
 
 export default function MessagesInboxScreen() {
   const router = useRouter();
-  const { isAuthenticated } = useSession();
+  const { activeRoom, isAuthenticated } = useSession();
   const { connectionState, reconnectRealtime } = useMessaging();
 
   const [filter, setFilter] = useState('');
@@ -100,6 +101,7 @@ export default function MessagesInboxScreen() {
 
   return (
     <StudioBackdrop>
+      <StatusBar style="dark" />
       <MessagesInboxHeader
         totalUnread={totalUnread}
         pendingRequestsCount={pendingIncomingCount}
@@ -128,11 +130,17 @@ export default function MessagesInboxScreen() {
             <RefreshControl
               refreshing={threadsQuery.isRefetching}
               onRefresh={() => void handleRefresh()}
-              tintColor={colors.accent.primaryText}
+              tintColor={colors.brand.primary}
+              colors={[colors.brand.primary, colors.brand.accent]}
             />
           }
           contentContainerStyle={[
             styles.listContent,
+            {
+              paddingBottom: activeRoom
+                ? layoutTokens.mobile.tabScrollWithMiniBarClearance
+                : layoutTokens.mobile.tabScrollBottomClearance,
+            },
             filteredThreads.length === 0 && styles.emptyGrow,
           ]}
           ListHeaderComponent={
@@ -186,7 +194,6 @@ const styles = StyleSheet.create({
   listContent: {
     paddingHorizontal: layoutTokens.mobile.screenGutter,
     paddingTop: spacing.compact,
-    paddingBottom: spacing[6],
     gap: spacing.compact,
   },
   emptyGrow: {
@@ -200,7 +207,7 @@ const styles = StyleSheet.create({
   loadMoreBtn: {
     minHeight: 40,
     paddingHorizontal: spacing[3],
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.accent.border,

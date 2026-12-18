@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Flag, Gift, Headphones, MessageSquare } from 'lucide-react-native';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
@@ -315,7 +316,7 @@ export default function LiveVoiceRoomScreen() {
       if (closeAll) {
         await api.closeRoom(id);
       } else {
-        await api.leaveRoom(id).catch(() => {});
+        await api.leaveRoom(id).catch(() => { });
       }
     },
     onSuccess: () => {
@@ -332,14 +333,14 @@ export default function LiveVoiceRoomScreen() {
     const micOn = await voice.toggleMicrophone();
     updateActiveRoomMute(!micOn);
     if (user?.id) {
-      void api.setParticipantMute(id, user.id, !micOn).then(refreshRoom).catch(() => {});
+      void api.setParticipantMute(id, user.id, !micOn).then(refreshRoom).catch(() => { });
     }
   }, [id, refreshRoom, updateActiveRoomMute, user?.id, voice]);
 
   const handleRequestMicPermission = useCallback(async () => {
     setActionError(null);
     if (voice.micPermission === 'blocked') {
-      await Linking.openSettings().catch(() => {});
+      await Linking.openSettings().catch(() => { });
       return;
     }
     const perm = await voice.requestMicrophoneAccess();
@@ -497,7 +498,8 @@ export default function LiveVoiceRoomScreen() {
 
   if (roomQuery.isPending) {
     return (
-      <StudioBackdrop>
+      <StudioBackdrop variant="stage">
+        <StatusBar style="light" />
         <LiveRoomLoadingView onBack={() => router.back()} />
       </StudioBackdrop>
     );
@@ -505,7 +507,8 @@ export default function LiveVoiceRoomScreen() {
 
   if (roomQuery.isError || !room) {
     return (
-      <StudioBackdrop>
+      <StudioBackdrop variant="stage">
+        <StatusBar style="light" />
         <LiveRoomUnavailableView
           message={
             roomQuery.error ? getErrorMessage(roomQuery.error) : 'This room could not be found.'
@@ -524,7 +527,8 @@ export default function LiveVoiceRoomScreen() {
   const activeGiftAlert = (roomGiftAlerts[id] ?? [])[0] ?? null;
 
   return (
-    <StudioBackdrop>
+    <StudioBackdrop variant="stage">
+      <StatusBar style="light" />
       <VoiceRoomHeader
         title={room.title}
         category={room.category}
@@ -630,7 +634,7 @@ export default function LiveVoiceRoomScreen() {
                   <Headphones
                     size={15}
                     strokeWidth={iconTokens.strokeWidth}
-                    color={colors.accent.primaryText}
+                    color={colors.brand.accent}
                   />
                   <Text style={styles.audienceAction}>All participants</Text>
                 </Pressable>
@@ -648,8 +652,8 @@ export default function LiveVoiceRoomScreen() {
                       pressed && styles.pressed,
                     ]}
                   >
-                    <Gift size={13} color={colors.accent.highlight} />
-                    <Text style={[styles.footerChipText, { color: colors.accent.highlight }]}>
+                    <Gift size={13} color={colors.status.coins} />
+                    <Text style={[styles.footerChipText, { color: '#FDE68A' }]}>
                       Gift
                     </Text>
                   </Pressable>
@@ -663,7 +667,7 @@ export default function LiveVoiceRoomScreen() {
                     accessibilityRole="button"
                     style={({ pressed }) => [styles.footerChipBtn, pressed && styles.pressed]}
                   >
-                    <Flag size={13} color={colors.text.secondary} />
+                    <Flag size={13} color={colors.stage.textSecondary} />
                     <Text style={styles.footerChipText}>Report</Text>
                   </Pressable>
                 </View>
@@ -680,7 +684,7 @@ export default function LiveVoiceRoomScreen() {
                     <MessageSquare
                       size={14}
                       strokeWidth={iconTokens.strokeWidth}
-                      color={colors.accent.primaryText}
+                      color={colors.brand.accent}
                     />
                     <Text style={styles.sectionLabel}>ROOM CHAT</Text>
                   </View>
@@ -698,7 +702,7 @@ export default function LiveVoiceRoomScreen() {
                         <Text
                           style={[
                             styles.previewSender,
-                            msg.kind === 'gift' && { color: colors.accent.highlight },
+                            msg.kind === 'gift' && { color: '#FDE68A' },
                           ]}
                         >
                           {msg.sender.displayName}:{' '}
@@ -908,10 +912,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: spacing.compact,
     paddingVertical: 10,
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderRadius: radii.lg,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     gap: spacing[1],
   },
   audienceTrigger: {
@@ -923,7 +927,7 @@ const styles = StyleSheet.create({
   audienceAction: {
     ...typography.caption,
     fontWeight: fontWeights.semibold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   footerActionPills: {
     flexDirection: 'row',
@@ -936,24 +940,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
   },
   footerGiftBtn: {
-    backgroundColor: colors.accent.highlightSubtle,
-    borderColor: colors.accent.highlightBorder,
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
+    borderColor: 'rgba(245, 158, 11, 0.36)',
   },
   footerChipText: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   chatPreviewCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.stage.border,
     borderRadius: radii.lg,
     padding: spacing[2],
     gap: 8,
@@ -970,16 +974,16 @@ const styles = StyleSheet.create({
   },
   sectionLabel: {
     ...typography.overline,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   inlineLinkText: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.accent.primaryText,
+    color: colors.brand.accent,
   },
   emptyChatText: {
     ...typography.caption,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   previewMsgList: {
     gap: 4,
@@ -988,11 +992,11 @@ const styles = StyleSheet.create({
     ...typography.caption,
     fontSize: 13,
     lineHeight: 18,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   previewSender: {
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

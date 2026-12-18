@@ -9,6 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronUp, MessageCircle, RefreshCw, ShieldAlert, WifiOff } from 'lucide-react-native';
@@ -192,6 +193,7 @@ export default function DirectConversationScreen() {
 
   return (
     <StudioBackdrop>
+      <StatusBar style="dark" />
       <DmThreadHeader
         thread={thread}
         connectionState={connectionState}
@@ -243,7 +245,7 @@ export default function DirectConversationScreen() {
                 accessibilityRole="button"
                 style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
               >
-                <RefreshCw size={15} color={colors.text.primary} />
+                <RefreshCw size={15} color={colors.brand.onPrimary} />
                 <Text style={styles.retryText}>
                   {isUnauthorizedOrMissing ? 'Back to Messages' : 'Retry'}
                 </Text>
@@ -440,7 +442,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.accent.border,
@@ -460,7 +462,7 @@ const styles = StyleSheet.create({
   emptyOrb: {
     width: 56,
     height: 56,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.subtle,
     borderWidth: 1,
     borderColor: colors.accent.border,
@@ -492,13 +494,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   retryText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

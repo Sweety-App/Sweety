@@ -39,7 +39,7 @@ export function SpeakerRequestsHeader({
           accessibilityLabel="Back to live room"
           style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
         >
-          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
         </Pressable>
 
         <View style={styles.titleCol}>
@@ -58,7 +58,7 @@ export function SpeakerRequestsHeader({
             <Mic
               size={14}
               strokeWidth={iconTokens.strokeWidth}
-              color={stageFull ? colors.accent.highlight : colors.status.live}
+              color={stageFull ? '#FCD34D' : colors.brand.accent}
             />
             <Text style={[styles.gaugeTitle, tabularNums]}>
               {openSeats} of {maxSpeakers} stage {openSeats === 1 ? 'seat' : 'seats'} open
@@ -67,7 +67,7 @@ export function SpeakerRequestsHeader({
           <Text
             style={[
               styles.gaugeStatus,
-              { color: stageFull ? colors.accent.highlight : colors.status.live },
+              { color: stageFull ? '#FCD34D' : colors.brand.accent },
             ]}
           >
             {stageFull ? 'STAGE FULL' : 'OPEN'}
@@ -80,7 +80,7 @@ export function SpeakerRequestsHeader({
               styles.fill,
               {
                 width: `${Math.round(ratio * 100)}%`,
-                backgroundColor: stageFull ? colors.accent.highlight : colors.status.live,
+                backgroundColor: stageFull ? '#FCD34D' : colors.brand.accent,
               },
             ]}
           />
@@ -89,7 +89,7 @@ export function SpeakerRequestsHeader({
 
       {stageFull && queueCount > 0 ? (
         <View style={styles.fullBanner}>
-          <AlertTriangle size={16} strokeWidth={iconTokens.strokeWidth} color={colors.accent.highlight} />
+          <AlertTriangle size={16} strokeWidth={iconTokens.strokeWidth} color="#FCD34D" />
           <Text style={styles.fullText}>
             All speaker seats are occupied. Move a current speaker to the audience before approving.
           </Text>
@@ -114,10 +114,10 @@ const styles = StyleSheet.create({
   backBtn: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -127,28 +127,28 @@ const styles = StyleSheet.create({
   },
   title: {
     ...typography.h2,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   subtitle: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   queueBadge: {
-    backgroundColor: colors.accent.subtle,
+    backgroundColor: 'rgba(184, 13, 72, 0.24)',
     borderWidth: 1,
-    borderColor: colors.accent.border,
-    borderRadius: radii.full,
+    borderColor: 'rgba(232, 106, 74, 0.45)',
+    borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 5,
   },
   queueText: {
     ...typography.micro,
-    color: colors.accent.primaryText,
+    color: '#FDE68A',
   },
   gaugeCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     borderRadius: radii.lg,
     padding: spacing.compact,
     gap: 8,
@@ -167,28 +167,28 @@ const styles = StyleSheet.create({
   gaugeTitle: {
     ...typography.label,
     fontSize: 13,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   gaugeStatus: {
     ...typography.micro,
   },
   track: {
     height: 6,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     overflow: 'hidden',
   },
   fill: {
     height: '100%',
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   fullBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: colors.status.warningSubtle,
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
     borderWidth: 1,
-    borderColor: colors.status.warningBorder,
+    borderColor: 'rgba(252, 211, 77, 0.42)',
     borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 10,
@@ -197,7 +197,7 @@ const styles = StyleSheet.create({
     flex: 1,
     ...typography.caption,
     fontWeight: fontWeights.semibold,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

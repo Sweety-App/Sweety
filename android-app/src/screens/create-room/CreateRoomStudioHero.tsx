@@ -1,13 +1,12 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { Globe, Headphones, Lock, Mic, Sparkles } from 'lucide-react-native';
+import { Globe, Headphones, Lock, Mic } from 'lucide-react-native';
 import Svg, { Circle, Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { AudioWaveform } from '@/components/foundation/AudioWaveform';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { getPresetRoomCover, type CoverImageId } from '@/constants/covers';
 import { type RoomCategory } from '@/types/api';
 import {
-  categoryPalette,
   colors,
   fontWeights,
   gradients,
@@ -40,7 +39,6 @@ export function CreateRoomStudioHero({
   maxParticipants,
 }: CreateRoomStudioHeroProps) {
   const cover = getPresetRoomCover(coverImageId);
-  const palette = categoryPalette[category];
   const displayTitle = title.trim() || 'Title';
 
   return (
@@ -50,16 +48,16 @@ export function CreateRoomStudioHero({
           <Svg width={64} height={64} viewBox="0 0 64 64">
             <Defs>
               <LinearGradient id="createMicBg" x1="0%" y1="0%" x2="100%" y2="100%">
-                <Stop offset="0%" stopColor={colors.accent.primary} />
-                <Stop offset="100%" stopColor={colors.accent.secondary} />
+                <Stop offset="0%" stopColor={colors.brand.heroStart} />
+                <Stop offset="100%" stopColor={colors.brand.heroEnd} />
               </LinearGradient>
             </Defs>
-            <Circle cx="32" cy="32" r="31" fill={colors.accent.subtle} stroke={colors.accent.border} strokeWidth="1" />
+            <Circle cx="32" cy="32" r="31" fill={colors.brand.secondaryBg} stroke={colors.brand.secondaryBorder} strokeWidth="1" />
             <Circle cx="32" cy="32" r="24" fill="url(#createMicBg)" />
             <Rect x="27" y="18" width="10" height="16" rx="5" fill="#FFFFFF" />
             <Rect x="24" y="29" width="2" height="5" rx="1" fill="#FFFFFF" opacity="0.85" />
             <Rect x="38" y="29" width="2" height="5" rx="1" fill="#FFFFFF" opacity="0.85" />
-            <Rect x="25" y="37" width="14" height="2.4" rx="1.2" fill={colors.accent.highlight} />
+            <Rect x="25" y="37" width="14" height="2.4" rx="1.2" fill="#FDE68A" />
             <Rect x="30.8" y="34" width="2.4" height="10" rx="1.2" fill="#FFFFFF" />
           </Svg>
         </View>
@@ -76,32 +74,25 @@ export function CreateRoomStudioHero({
       </View>
 
       <SoftGradientSurface
-        colors={cover?.gradient ?? gradients.stageAurora.colors}
+        colors={cover?.gradient ?? gradients.stagePlum.colors}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
         borderRadius={radii.lg}
         style={[
           styles.previewCard,
-          { borderColor: cover?.borderColor ?? colors.border.glass },
+          { borderColor: cover?.borderColor ?? colors.stage.border },
         ]}
       >
         <View style={styles.previewTop}>
           <View style={styles.previewTagRow}>
-            <View
-              style={[
-                styles.catBadge,
-                { backgroundColor: palette.tint, borderColor: palette.border },
-              ]}
-            >
-              <Text style={[styles.catBadgeText, { color: palette.accent }]}>
-                {category.toUpperCase()}
-              </Text>
+            <View style={styles.catBadge}>
+              <Text style={styles.catBadgeText}>{category.toUpperCase()}</Text>
             </View>
             <View style={styles.visBadge}>
               {isPublic ? (
-                <Globe size={11} strokeWidth={iconTokens.strokeWidth} color={colors.status.live} />
+                <Globe size={11} strokeWidth={iconTokens.strokeWidth} color={colors.brand.accent} />
               ) : (
-                <Lock size={11} strokeWidth={iconTokens.strokeWidth} color={colors.accent.highlight} />
+                <Lock size={11} strokeWidth={iconTokens.strokeWidth} color="#FDE68A" />
               )}
               <Text style={styles.visText}>{isPublic ? 'Public' : 'Private Invite'}</Text>
             </View>
@@ -113,7 +104,7 @@ export function CreateRoomStudioHero({
             height={14}
             barWidth={2.5}
             gap={2}
-            activeColor={colors.status.live}
+            activeColor={colors.brand.accent}
           />
         </View>
 
@@ -126,11 +117,11 @@ export function CreateRoomStudioHero({
 
         <View style={styles.previewStats}>
           <View style={styles.previewStatItem}>
-            <Mic size={13} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+            <Mic size={13} strokeWidth={iconTokens.strokeWidth} color="#FDE68A" />
             <Text style={[styles.previewStatText, tabularNums]}>{maxSpeakers} speaker seats</Text>
           </View>
           <View style={styles.previewStatItem}>
-            <Headphones size={13} strokeWidth={iconTokens.strokeWidth} color={colors.status.live} />
+            <Headphones size={13} strokeWidth={iconTokens.strokeWidth} color={colors.brand.accent} />
             <Text style={[styles.previewStatText, tabularNums]}>Up to {maxParticipants} total</Text>
           </View>
         </View>
@@ -165,7 +156,7 @@ const styles = StyleSheet.create({
   },
   eyebrow: {
     ...typography.overline,
-    color: colors.accent.highlight,
+    color: colors.brand.primary,
   },
   heading: {
     ...typography.h1,
@@ -193,32 +184,35 @@ const styles = StyleSheet.create({
   },
   catBadge: {
     borderWidth: 1,
-    borderRadius: radii.full,
+    borderColor: 'rgba(255, 255, 255, 0.24)',
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderRadius: radii.md,
     paddingHorizontal: 8,
     paddingVertical: 2,
   },
   catBadgeText: {
     ...typography.micro,
+    color: colors.stage.textPrimary,
   },
   visBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: radii.full,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    borderRadius: radii.md,
     paddingHorizontal: 8,
     paddingVertical: 2,
   },
   visText: {
     ...typography.micro,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   previewTitle: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   previewTitlePlaceholder: {
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   previewStats: {
     flexDirection: 'row',
@@ -233,6 +227,6 @@ const styles = StyleSheet.create({
   previewStatText: {
     ...typography.caption,
     fontWeight: fontWeights.semibold,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
 });

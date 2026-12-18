@@ -18,31 +18,31 @@ function getRoleStyle(role: RoomRole): { label: string; bg: string; border: stri
     case 'host':
       return {
         label: 'HOST',
-        bg: colors.accent.highlightSubtle,
-        border: colors.accent.highlightBorder,
-        fg: colors.accent.highlight,
+        bg: 'rgba(245, 158, 11, 0.16)',
+        border: 'rgba(245, 158, 11, 0.40)',
+        fg: '#FCD34D',
       };
     case 'moderator':
       return {
         label: 'MOD',
-        bg: colors.status.liveSubtle,
-        border: colors.status.liveBorder,
-        fg: colors.status.live,
+        bg: 'rgba(232, 106, 74, 0.16)',
+        border: 'rgba(232, 106, 74, 0.42)',
+        fg: '#E86A4A',
       };
     case 'speaker':
       return {
         label: 'SPEAKER',
-        bg: colors.accent.subtle,
-        border: colors.accent.border,
-        fg: colors.accent.primaryText,
+        bg: 'rgba(184, 13, 72, 0.20)',
+        border: 'rgba(217, 56, 90, 0.42)',
+        fg: '#F9A8D4',
       };
     case 'listener':
     default:
       return {
         label: 'LISTENER',
-        bg: colors.bg.subtle,
-        border: colors.border.subtle,
-        fg: colors.text.secondary,
+        bg: colors.stage.chip,
+        border: colors.stage.border,
+        fg: colors.stage.textSecondary,
       };
   }
 }
@@ -85,17 +85,17 @@ export const ParticipantDirectoryRow = React.memo(function ParticipantDirectoryR
         />
         {item.role === 'host' ? (
           <View style={styles.crownBadge}>
-            <Crown size={10} strokeWidth={2.3} color={colors.text.inverse} />
+            <Crown size={10} strokeWidth={2.3} color={colors.brand.onPrimary} />
           </View>
         ) : item.role === 'moderator' ? (
           <View style={styles.shieldBadge}>
-            <Shield size={10} strokeWidth={2.2} color={colors.text.inverse} />
+            <Shield size={10} strokeWidth={2.2} color={colors.brand.onPrimary} />
           </View>
         ) : null}
 
         {isMutedPin(item) ? (
           <View style={styles.mutePin}>
-            <MicOff size={10} strokeWidth={2.2} color={colors.status.danger} />
+            <MicOff size={10} strokeWidth={2.2} color="#FCA5A5" />
           </View>
         ) : null}
       </View>
@@ -125,7 +125,7 @@ export const ParticipantDirectoryRow = React.memo(function ParticipantDirectoryR
       <View style={styles.rightCluster}>
         {item.hasPendingSpeakerRequest && item.role === 'listener' ? (
           <View style={styles.handBadge}>
-            <Hand size={11} strokeWidth={2.1} color={colors.accent.primaryText} />
+            <Hand size={11} strokeWidth={2.1} color="#FDE68A" />
             <Text style={styles.handBadgeText}>Hand</Text>
           </View>
         ) : null}
@@ -139,7 +139,7 @@ export const ParticipantDirectoryRow = React.memo(function ParticipantDirectoryR
           <Text style={[styles.roleText, { color: roleStyle.fg }]}>{roleStyle.label}</Text>
         </View>
 
-        <ChevronRight size={15} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
+        <ChevronRight size={15} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textMuted} />
       </View>
     </Pressable>
   );
@@ -155,23 +155,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.compact,
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     borderRadius: radii.lg,
     paddingHorizontal: spacing.compact,
     paddingVertical: 10,
   },
   hostRow: {
-    backgroundColor: colors.bg.elevated,
-    borderColor: colors.accent.highlightBorder,
+    backgroundColor: '#2A1424',
+    borderColor: 'rgba(245, 158, 11, 0.42)',
   },
   modRow: {
-    backgroundColor: colors.bg.surfaceAlt,
-    borderColor: colors.status.liveBorder,
+    backgroundColor: '#261421',
+    borderColor: 'rgba(232, 106, 74, 0.42)',
   },
   speakingRow: {
-    borderColor: colors.status.live,
+    borderColor: colors.brand.accent,
   },
   avatarAnchor: {
     position: 'relative',
@@ -179,10 +179,10 @@ const styles = StyleSheet.create({
   avatar: {
     width: 46,
     height: 46,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 2,
-    borderColor: colors.border.default,
-    backgroundColor: colors.bg.elevated,
+    borderColor: colors.stage.border,
+    backgroundColor: colors.stage.chip,
   },
   crownBadge: {
     position: 'absolute',
@@ -190,10 +190,10 @@ const styles = StyleSheet.create({
     right: -3,
     width: 19,
     height: 19,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.highlight,
+    borderRadius: radii.md,
+    backgroundColor: colors.status.coins,
     borderWidth: 2,
-    borderColor: colors.bg.surface,
+    borderColor: colors.stage.elevated,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -203,10 +203,10 @@ const styles = StyleSheet.create({
     right: -2,
     width: 18,
     height: 18,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.live,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.accent,
     borderWidth: 2,
-    borderColor: colors.bg.surface,
+    borderColor: colors.stage.elevated,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -216,10 +216,10 @@ const styles = StyleSheet.create({
     right: -2,
     width: 18,
     height: 18,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.canvas,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.background,
     borderWidth: 1.5,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.48)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -234,12 +234,12 @@ const styles = StyleSheet.create({
   },
   name: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
     flexShrink: 1,
   },
   handle: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   rightCluster: {
     flexDirection: 'row',
@@ -252,18 +252,18 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 7,
     paddingVertical: 3,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.subtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(184, 13, 72, 0.22)',
     borderWidth: 1,
-    borderColor: colors.accent.border,
+    borderColor: 'rgba(217, 56, 90, 0.44)',
   },
   handBadgeText: {
     ...typography.micro,
-    color: colors.accent.primaryText,
+    color: '#FDE68A',
   },
   rolePill: {
     borderWidth: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: 8,
     paddingVertical: 3,
   },

@@ -38,7 +38,7 @@ export function RoomChatComposer({
     <View style={[styles.dock, { paddingBottom: Math.max(insets.bottom, spacing.compact) }]}>
       {errorText ? (
         <View style={styles.errorRow}>
-          <AlertCircle size={14} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
+          <AlertCircle size={14} strokeWidth={iconTokens.strokeWidth} color="#FCA5A5" />
           <Text style={styles.errorText}>{errorText}</Text>
         </View>
       ) : null}
@@ -49,7 +49,7 @@ export function RoomChatComposer({
             value={draft}
             onChangeText={onChangeDraft}
             placeholder="Write a message to the room..."
-            placeholderTextColor={colors.text.muted}
+            placeholderTextColor={colors.stage.textMuted}
             multiline
             maxLength={500}
             style={styles.input}
@@ -73,21 +73,21 @@ export function RoomChatComposer({
           <SoftGradientSurface
             colors={
               isDisabled
-                ? [colors.bg.elevated, colors.bg.elevated]
-                : gradients.brandPulse.colors
+                ? [colors.stage.chip, colors.stage.chip]
+                : gradients.heroBerry.colors
             }
-            start={gradients.brandPulse.start}
-            end={gradients.brandPulse.end}
-            borderRadius={radii.full}
+            start={gradients.heroBerry.start}
+            end={gradients.heroBerry.end}
+            borderRadius={radii.md}
             style={styles.sendBtn}
           >
             {sending ? (
-              <ActivityIndicator size="small" color={colors.text.primary} />
+              <ActivityIndicator size="small" color={colors.brand.onPrimary} />
             ) : (
               <ArrowUp
                 size={20}
                 strokeWidth={2.4}
-                color={isDisabled ? colors.text.muted : colors.text.primary}
+                color={isDisabled ? colors.stage.textMuted : colors.brand.onPrimary}
               />
             )}
           </SoftGradientSurface>
@@ -99,9 +99,9 @@ export function RoomChatComposer({
 
 const styles = StyleSheet.create({
   dock: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderTopWidth: 1,
-    borderTopColor: colors.border.glass,
+    borderTopColor: colors.stage.border,
     paddingHorizontal: layoutTokens.mobile.screenGutter,
     paddingTop: spacing.compact,
     gap: 8,
@@ -110,9 +110,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: colors.status.dangerSubtle,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.38)',
     borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 7,
@@ -120,7 +120,7 @@ const styles = StyleSheet.create({
   errorText: {
     flex: 1,
     ...typography.caption,
-    color: colors.status.danger,
+    color: '#FCA5A5',
   },
   composerRow: {
     flexDirection: 'row',
@@ -131,9 +131,9 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: layoutTokens.mobile.minTouchTarget,
     maxHeight: 112,
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.stage.border,
     borderRadius: radii.xl,
     paddingHorizontal: spacing[2],
     paddingVertical: 8,
@@ -141,12 +141,12 @@ const styles = StyleSheet.create({
   },
   input: {
     ...typography.body,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
     paddingVertical: 2,
   },
   counter: {
     ...typography.micro,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
     alignSelf: 'flex-end',
     marginTop: 2,
   },

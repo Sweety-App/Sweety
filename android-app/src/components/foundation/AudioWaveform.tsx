@@ -109,6 +109,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   bar: {
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
 });

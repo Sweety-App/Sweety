@@ -19,7 +19,7 @@ import {
 export const STUDIO_TAB_BAR_HEIGHT = layoutTokens.mobile.bottomNavHeight;
 
 function renderStandardIcon(routeName: string, focused: boolean) {
-  const color = focused ? colors.text.primary : colors.text.muted;
+  const color = focused ? colors.brand.primary : colors.text.navInactive;
   const size = 20;
   const strokeWidth = focused ? 2.15 : iconTokens.strokeWidth;
 
@@ -103,20 +103,20 @@ export function StudioTabBar({
                   colors={
                     isFocused
                       ? gradients.partyAura.colors
-                      : gradients.brandPulse.colors
+                      : gradients.heroBerry.colors
                   }
-                  start={gradients.brandPulse.start}
-                  end={gradients.brandPulse.end}
-                  borderRadius={radii.full}
+                  start={gradients.heroBerry.start}
+                  end={gradients.heroBerry.end}
+                  borderRadius={radii.md}
                   style={[
                     styles.centerOrb,
                     isFocused && styles.centerOrbFocused,
                   ]}
                 >
                   {isFocused ? (
-                    <Mic size={20} strokeWidth={2.2} color={colors.text.primary} />
+                    <Mic size={20} strokeWidth={2.2} color={colors.brand.onPrimary} />
                   ) : (
-                    <Plus size={22} strokeWidth={2.3} color={colors.text.primary} />
+                    <Plus size={22} strokeWidth={2.3} color={colors.brand.onPrimary} />
                   )}
                 </SoftGradientSurface>
                 <Text
@@ -172,7 +172,7 @@ const styles = StyleSheet.create({
   dock: {
     backgroundColor: colors.bg.surface,
     borderTopWidth: 1,
-    borderTopColor: colors.border.glass,
+    borderTopColor: colors.border.subtle,
     paddingTop: 6,
     shadowColor: shadows.sheet.shadowColor,
     shadowOffset: shadows.sheet.shadowOffset,
@@ -183,11 +183,11 @@ const styles = StyleSheet.create({
   topGlowHairline: {
     position: 'absolute',
     top: 0,
-    left: spacing[4],
-    right: spacing[4],
+    left: 0,
+    right: 0,
     height: 1,
-    backgroundColor: colors.accent.border,
-    opacity: 0.65,
+    backgroundColor: colors.border.subtle,
+    opacity: 1,
   },
   row: {
     flexDirection: 'row',
@@ -211,18 +211,18 @@ const styles = StyleSheet.create({
   topIndicator: {
     width: 18,
     height: 3,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: 'transparent',
     marginBottom: 1,
   },
   topIndicatorActive: {
     width: 24,
-    backgroundColor: colors.accent.secondary,
+    backgroundColor: colors.brand.primary,
   },
   iconCapsule: {
     minWidth: 46,
     height: 32,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
@@ -230,26 +230,26 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   iconCapsuleActive: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.border,
+    backgroundColor: colors.brand.secondaryBg,
+    borderColor: colors.brand.secondaryBorder,
   },
   centerOrb: {
-    width: 44,
-    height: 44,
-    borderRadius: radii.full,
+    width: 46,
+    height: 46,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.28)',
-    marginTop: -12,
-    shadowColor: shadows.glowPurple.shadowColor,
-    shadowOffset: shadows.glowPurple.shadowOffset,
-    shadowOpacity: shadows.glowPurple.shadowOpacity,
-    shadowRadius: shadows.glowPurple.shadowRadius,
-    elevation: shadows.glowPurple.androidElevation,
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    marginTop: -14,
+    shadowColor: shadows.glowBerry.shadowColor,
+    shadowOffset: shadows.glowBerry.shadowOffset,
+    shadowOpacity: shadows.glowBerry.shadowOpacity,
+    shadowRadius: shadows.glowBerry.shadowRadius,
+    elevation: shadows.glowBerry.androidElevation,
   },
   centerOrbFocused: {
-    borderColor: colors.accent.highlight,
+    borderColor: colors.brand.secondaryBg,
     transform: [{ scale: 1.04 }],
   },
   badge: {
@@ -258,8 +258,8 @@ const styles = StyleSheet.create({
     right: 2,
     minWidth: 18,
     height: 18,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.secondary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
     borderWidth: 1.5,
     borderColor: colors.bg.surface,
     alignItems: 'center',
@@ -267,7 +267,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   badgeText: {
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
     fontSize: 10,
     fontWeight: fontWeights.extrabold,
   },
@@ -275,10 +275,10 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 14,
     fontWeight: fontWeights.medium,
-    color: colors.text.muted,
+    color: colors.text.navInactive,
   },
   tabLabelActive: {
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.primary,
   },
 });

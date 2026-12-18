@@ -127,9 +127,9 @@ export default function DiscoverHomeScreen() {
           <RefreshControl
             refreshing={isRefreshing}
             onRefresh={() => void handleRefresh()}
-            tintColor={colors.accent.primaryText}
-            colors={[colors.accent.primary, colors.accent.secondary]}
-            progressBackgroundColor={colors.bg.elevated}
+            tintColor={colors.brand.primary}
+            colors={[colors.brand.primary, colors.brand.heroEnd]}
+            progressBackgroundColor={colors.bg.surface}
           />
         }
         ListHeaderComponent={

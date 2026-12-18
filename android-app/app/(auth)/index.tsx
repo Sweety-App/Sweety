@@ -24,7 +24,6 @@ import {
   Lock,
   Mail,
   MailCheck,
-  Radio,
   RefreshCw,
   ShieldCheck,
   X,
@@ -32,6 +31,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import { TWEO_LOGO_SOURCE } from '@/constants/brand';
 import { useSession } from '@/context/session';
 import { ApiError, getErrorMessage } from '@/services/api';
 import {
@@ -510,14 +510,11 @@ export default function ConsolidatedAuthScreen() {
         >
           <View style={styles.brandHero}>
             <View style={styles.brandGlyph}>
-              <Image
-                style={styles.image}
-                source={require('../../assets/images/tweo-icon.png')}
-              />
+              <Image style={styles.image} source={TWEO_LOGO_SOURCE} />
             </View>
-            <Text style={styles.brandTitle}>Tweo</Text>
+            <Text style={styles.brandTitle}>Welcome to Tweo</Text>
             <Text style={styles.brandSubtitle}>
-              Live voice rooms, real-time chat, and real friendships powered by Firebase Auth.
+              Discover live voice rooms, build friendships, and share moments in real time.
             </Text>
           </View>
 
@@ -628,14 +625,14 @@ export default function ConsolidatedAuthScreen() {
                   ]}
                 >
                   <SoftGradientSurface
-                    colors={gradients.brandPulse.colors}
-                    start={gradients.brandPulse.start}
-                    end={gradients.brandPulse.end}
-                    borderRadius={radii.md}
+                    colors={gradients.heroBerry.colors}
+                    start={gradients.heroBerry.start}
+                    end={gradients.heroBerry.end}
+                    borderRadius={radii.sm}
                     style={styles.primaryCta}
                   >
                     {busyAction === 'email_login' ? (
-                      <ActivityIndicator size="small" color={colors.text.primary} />
+                      <ActivityIndicator size="small" color={colors.brand.onPrimary} />
                     ) : (
                       <Text style={styles.primaryCtaText}>Sign In with Email</Text>
                     )}
@@ -699,14 +696,14 @@ export default function ConsolidatedAuthScreen() {
                   ]}
                 >
                   <SoftGradientSurface
-                    colors={gradients.brandPulse.colors}
-                    start={gradients.brandPulse.start}
-                    end={gradients.brandPulse.end}
-                    borderRadius={radii.full}
+                    colors={gradients.heroBerry.colors}
+                    start={gradients.heroBerry.start}
+                    end={gradients.heroBerry.end}
+                    borderRadius={radii.sm}
                     style={styles.primaryCta}
                   >
                     {busyAction === 'email_register' ? (
-                      <ActivityIndicator size="small" color={colors.text.primary} />
+                      <ActivityIndicator size="small" color={colors.brand.onPrimary} />
                     ) : (
                       <Text style={styles.primaryCtaText}>Create Account</Text>
                     )}
@@ -738,14 +735,14 @@ export default function ConsolidatedAuthScreen() {
                   ]}
                 >
                   <SoftGradientSurface
-                    colors={gradients.brandPulse.colors}
-                    start={gradients.brandPulse.start}
-                    end={gradients.brandPulse.end}
-                    borderRadius={radii.full}
+                    colors={gradients.heroBerry.colors}
+                    start={gradients.heroBerry.start}
+                    end={gradients.heroBerry.end}
+                    borderRadius={radii.sm}
                     style={styles.primaryCta}
                   >
                     {busyAction === 'check_verify' ? (
-                      <ActivityIndicator size="small" color={colors.text.primary} />
+                      <ActivityIndicator size="small" color={colors.brand.onPrimary} />
                     ) : (
                       <Text style={styles.primaryCtaText}>I&apos;ve Verified — Continue</Text>
                     )}
@@ -817,14 +814,14 @@ export default function ConsolidatedAuthScreen() {
                   ]}
                 >
                   <SoftGradientSurface
-                    colors={gradients.brandPulse.colors}
-                    start={gradients.brandPulse.start}
-                    end={gradients.brandPulse.end}
-                    borderRadius={radii.full}
+                    colors={gradients.heroBerry.colors}
+                    start={gradients.heroBerry.start}
+                    end={gradients.heroBerry.end}
+                    borderRadius={radii.sm}
                     style={styles.primaryCta}
                   >
                     {busyAction === 'send_reset' ? (
-                      <ActivityIndicator size="small" color={colors.text.primary} />
+                      <ActivityIndicator size="small" color={colors.brand.onPrimary} />
                     ) : (
                       <Text style={styles.primaryCtaText}>Send Reset Email</Text>
                     )}
@@ -912,14 +909,14 @@ export default function ConsolidatedAuthScreen() {
                   ]}
                 >
                   <SoftGradientSurface
-                    colors={gradients.brandPulse.colors}
-                    start={gradients.brandPulse.start}
-                    end={gradients.brandPulse.end}
-                    borderRadius={radii.full}
+                    colors={gradients.heroBerry.colors}
+                    start={gradients.heroBerry.start}
+                    end={gradients.heroBerry.end}
+                    borderRadius={radii.sm}
                     style={styles.primaryCta}
                   >
                     {busyAction === 'confirm_reset' ? (
-                      <ActivityIndicator size="small" color={colors.text.primary} />
+                      <ActivityIndicator size="small" color={colors.brand.onPrimary} />
                     ) : (
                       <Text style={styles.primaryCtaText}>Update Password</Text>
                     )}
@@ -1007,26 +1004,20 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: spacing[1],
   },
-  logoTile: {
-    width: 56,
-    height: 56,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   brandTitle: {
-    ...typography.h1,
+    ...typography.display,
     color: colors.text.primary,
   },
   brandSubtitle: {
-    ...typography.caption,
+    ...typography.body,
     color: colors.text.secondary,
     textAlign: 'center',
     maxWidth: 320,
   },
   modeSwitchShell: {
     flexDirection: 'row',
-    backgroundColor: colors.bg.surface,
-    borderRadius: radii.full,
+    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
     borderWidth: 1,
     borderColor: colors.border.subtle,
     padding: 4,
@@ -1034,13 +1025,13 @@ const styles = StyleSheet.create({
   },
   modeTab: {
     flex: 1,
-    minHeight: 40,
-    borderRadius: radii.full,
+    minHeight: 42,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
   },
   modeTabActive: {
-    backgroundColor: colors.accent.primary,
+    backgroundColor: colors.brand.primary,
   },
   modeTabText: {
     ...typography.label,
@@ -1048,16 +1039,17 @@ const styles = StyleSheet.create({
     color: colors.text.secondary,
   },
   modeTabTextActive: {
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
     fontWeight: fontWeights.bold,
   },
   card: {
     backgroundColor: colors.bg.surface,
-    borderRadius: radii.xl,
+    borderRadius: radii.lg,
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.border.subtle,
     padding: spacing[3],
     gap: spacing.compact,
+    ...shadows.card,
   },
   cardTitle: {
     ...typography.h2,
@@ -1091,14 +1083,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     padding: spacing.compact,
-    borderRadius: radii.lg,
-    backgroundColor: colors.status.liveSubtle,
+    borderRadius: radii.sm,
+    backgroundColor: colors.status.successBg,
     borderWidth: 1,
-    borderColor: colors.status.liveBorder,
+    borderColor: colors.status.successBorder,
   },
   infoBannerText: {
     ...typography.caption,
-    color: colors.status.live,
+    color: colors.status.success,
     flex: 1,
   },
   fieldGroup: {
@@ -1115,10 +1107,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     paddingHorizontal: 14,
-    borderRadius: radii.lg,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.sm,
+    backgroundColor: colors.bg.subtle,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.border.subtle,
   },
   inputShellError: {
     borderColor: colors.status.danger,
@@ -1158,24 +1150,24 @@ const styles = StyleSheet.create({
     ...typography.label,
     fontSize: 15,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   secondaryBtn: {
-    minHeight: 46,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.sm,
+    backgroundColor: colors.brand.secondaryBg,
     borderWidth: 1,
-    borderColor: colors.accent.border,
+    borderColor: colors.brand.secondaryBorder,
     paddingHorizontal: spacing[2],
   },
   secondaryBtnText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.accent.primaryText,
+    color: colors.brand.secondaryText,
   },
   textLinkBtn: {
     minHeight: 40,
@@ -1192,7 +1184,7 @@ const styles = StyleSheet.create({
   stateIconOrb: {
     width: 52,
     height: 52,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     borderWidth: 1,
     borderColor: colors.border.glass,
@@ -1229,10 +1221,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.sm,
+    backgroundColor: colors.bg.surface,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.border.subtle,
+    ...shadows.card,
   },
   facebookBtn: {
     borderColor: 'rgba(24, 119, 242, 0.45)',
@@ -1240,7 +1233,7 @@ const styles = StyleSheet.create({
   providerBadge: {
     width: 24,
     height: 24,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1284,18 +1277,19 @@ const styles = StyleSheet.create({
   },
   sheetOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(6, 3, 12, 0.78)',
+    backgroundColor: colors.bg.overlay,
     justifyContent: 'flex-end',
   },
   sheet: {
     backgroundColor: colors.bg.surface,
-    borderTopLeftRadius: radii.xl,
-    borderTopRightRadius: radii.xl,
-    borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderTopLeftRadius: radii.sheet,
+    borderTopRightRadius: radii.sheet,
+    borderTopWidth: 1,
+    borderColor: colors.border.subtle,
     padding: spacing[3],
     maxHeight: '60%',
     gap: spacing[2],
+    ...shadows.sheet,
   },
   sheetHeader: {
     flexDirection: 'row',
@@ -1320,19 +1314,15 @@ const styles = StyleSheet.create({
     opacity: motion.pressFeedback.opacity,
   },
   brandGlyph: {
-    width: 36,
-    height: 36,
+    width: 64,
+    height: 64,
+    borderRadius: radii.md,
     overflow: 'hidden',
-    shadowColor: shadows.glowPurple.shadowColor,
-    shadowOffset: shadows.glowPurple.shadowOffset,
-    shadowOpacity: shadows.glowPurple.shadowOpacity,
-    shadowRadius: shadows.glowPurple.shadowRadius,
-    elevation: shadows.glowPurple.androidElevation,
+    ...shadows.glowBerry,
   },
   image: {
     width: '100%',
     height: '100%',
     resizeMode: 'cover',
-    borderRadius: 999,
   },
 });

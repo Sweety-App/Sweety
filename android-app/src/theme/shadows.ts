@@ -1,60 +1,76 @@
-import { colors } from './colors';
+import { type ViewStyle } from 'react-native';
 
+export type ShadowPreset = ViewStyle & { androidElevation: number };
+
+const elevatedPreset: ShadowPreset = {
+  shadowColor: '#1A1116',
+  shadowOffset: { width: 0, height: 4 },
+  shadowOpacity: 0.08,
+  shadowRadius: 12,
+  elevation: 4,
+  androidElevation: 4,
+};
+
+/**
+ * Restrained elevation shadows for Light Mode surfaces and Berry stage accents.
+ */
 export const shadows = {
   none: {
-    css: 'none',
-    androidElevation: 0,
     shadowColor: 'transparent',
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0,
     shadowRadius: 0,
+    elevation: 0,
+    androidElevation: 0,
   },
-  sm: {
-    css: '0 2px 6px rgba(5, 2, 12, 0.35)',
-    androidElevation: 2,
-    shadowColor: '#05020C',
+  card: {
+    shadowColor: '#1A1116',
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.35,
-    shadowRadius: 6,
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
+    androidElevation: 2,
   },
-  md: {
-    css: '0 8px 20px rgba(5, 2, 12, 0.45)',
-    androidElevation: 6,
-    shadowColor: '#05020C',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.45,
-    shadowRadius: 16,
-  },
-  sheet: {
-    css: '0 -6px 28px rgba(5, 2, 12, 0.60)',
-    androidElevation: 12,
-    shadowColor: '#05020C',
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.55,
-    shadowRadius: 20,
-  },
+  md: elevatedPreset,
+  elevated: elevatedPreset,
   glowPurple: {
-    css: '0 6px 18px rgba(147, 51, 255, 0.32)',
-    androidElevation: 8,
-    shadowColor: colors.accent.primary,
+    shadowColor: '#B80D48',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.35,
-    shadowRadius: 14,
+    shadowOpacity: 0.22,
+    shadowRadius: 12,
+    elevation: 4,
+    androidElevation: 4,
+  },
+  glowBerry: {
+    shadowColor: '#B80D48',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.22,
+    shadowRadius: 12,
+    elevation: 4,
+    androidElevation: 4,
   },
   glowPink: {
-    css: '0 6px 18px rgba(255, 59, 157, 0.32)',
-    androidElevation: 8,
-    shadowColor: colors.accent.secondary,
+    shadowColor: '#D9385A',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.35,
-    shadowRadius: 14,
+    shadowOpacity: 0.20,
+    shadowRadius: 10,
+    elevation: 3,
+    androidElevation: 3,
   },
   glowMint: {
-    css: '0 6px 18px rgba(36, 214, 181, 0.30)',
-    androidElevation: 6,
-    shadowColor: colors.status.live,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 12,
+    shadowColor: '#E86A4A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.22,
+    shadowRadius: 8,
+    elevation: 3,
+    androidElevation: 3,
   },
-} as const;
+  sheet: {
+    shadowColor: '#140B12',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 14,
+    elevation: 6,
+    androidElevation: 6,
+  },
+} as const satisfies Record<string, ShadowPreset>;

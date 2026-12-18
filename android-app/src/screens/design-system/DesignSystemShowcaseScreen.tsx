@@ -1,62 +1,81 @@
 import React, { useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, Crown, Mic, MicOff, Sparkles, Volume2 } from 'lucide-react-native';
+import { ArrowLeft, Sparkles } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { PRESET_AVATARS } from '@/constants/avatars';
-import { PRESET_ROOM_COVERS } from '@/constants/covers';
-import {
-  categoryPalette,
-  colors,
-  glass,
-  gradients,
-  layoutTokens,
-  radii,
-  shadows,
-  spacing,
-  tabularNums,
-  typography,
-} from '@/theme';
 import { AudioWaveform } from '@/components/foundation/AudioWaveform';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import {
+  AvatarPickerGrid,
+  AvatarWithPresence,
+  CoinBalancePill,
+  FilterChip,
+  GhostButton,
+  InputField,
+  NotificationBadge,
+  PrimaryButton,
+  SearchBar,
+  SeatTile,
+  SecondaryButton,
+  SectionHeader,
+  Toast,
+} from '@/components/tweo';
+import { PRESET_AVATARS, type AvatarId } from '@/constants/avatars';
+import { TWEO_LOGO_SOURCE } from '@/constants/brand';
+import {
+  brandColors,
+  colors,
+  fontWeights,
+  gradients,
+  radii,
+  shadows,
+  spacing,
+  stageColors,
+  tabularNums,
+  typography,
+} from '@/theme';
 
-const SWATCHES = [
-  { label: 'Background', hex: colors.bg.canvas, darkText: false },
-  { label: 'Surface', hex: colors.bg.surface, darkText: false },
-  { label: 'Elevated', hex: colors.bg.elevated, darkText: false },
-  { label: 'Primary', hex: colors.accent.primary, darkText: false },
-  { label: 'Secondary', hex: colors.accent.secondary, darkText: false },
-  { label: 'Highlight', hex: colors.accent.highlight, darkText: true },
-  { label: 'Live Mint', hex: colors.status.live, darkText: true },
-  { label: 'Secondary Text', hex: colors.text.secondary, darkText: true },
+const LIGHT_SWATCHES = [
+  { label: 'Brand Primary', hex: brandColors.primary },
+  { label: 'Brand Secondary', hex: brandColors.secondary },
+  { label: 'Coral Accent', hex: brandColors.accent },
+  { label: 'Light Canvas', hex: colors.bg.canvas },
+  { label: 'Card Surface', hex: colors.bg.surface },
+  { label: 'Subtle Fill', hex: colors.bg.subtle },
+] as const;
+
+const STAGE_SWATCHES = [
+  { label: 'Stage Bg', hex: stageColors.background },
+  { label: 'Stage Elevated', hex: stageColors.elevated },
+  { label: 'Stage Chip', hex: stageColors.chip },
+  { label: 'Stage Border', hex: stageColors.border },
 ] as const;
 
 export function DesignSystemShowcaseScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [liveWave, setLiveWave] = useState(true);
-  const [selectedAvatar, setSelectedAvatar] = useState<string>(PRESET_AVATARS[0].id);
+  const [selectedAvatar, setSelectedAvatar] = useState<AvatarId>(PRESET_AVATARS[0].id);
+  const [chipKey, setChipKey] = useState<'all' | 'music' | 'chill'>('all');
+  const [sampleInput, setSampleInput] = useState('');
 
   return (
     <StudioBackdrop>
       <View style={styles.topBar}>
         <Pressable
           onPress={() => (router.canGoBack() ? router.back() : router.replace('/dev-diagnostics'))}
-          style={({ pressed }) => [styles.backOrb, pressed && styles.pressedSoft]}
+          style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
           accessibilityRole="button"
           accessibilityLabel="Go back"
         >
           <ArrowLeft size={20} color={colors.text.primary} />
         </Pressable>
         <View style={styles.headerCopy}>
-          <Text style={styles.headerEyebrow}>DEV DESIGN FOUNDATION</Text>
-          <Text style={styles.headerTitle}>Tweo Studio System</Text>
+          <Text style={styles.headerEyebrow}>DEV DESIGN SYSTEM</Text>
+          <Text style={styles.headerTitle}>Tweo Visual Language</Text>
         </View>
-        <View style={styles.liveTag}>
-          <View style={styles.liveDot} />
-          <Text style={styles.liveTagText}>DARK UI</Text>
-        </View>
+        <NotificationBadge count={4} />
       </View>
 
       <ScrollView
@@ -67,29 +86,30 @@ export function DesignSystemShowcaseScreen() {
         showsVerticalScrollIndicator={false}
       >
         <SoftGradientSurface
-          colors={gradients.brandPulse.colors}
-          start={gradients.brandPulse.start}
-          end={gradients.brandPulse.end}
+          colors={gradients.heroBerry.colors}
+          start={gradients.heroBerry.start}
+          end={gradients.heroBerry.end}
           borderRadius={radii.xl}
-          style={styles.heroBanner}
+          style={styles.heroCard}
         >
-          <View style={styles.heroBadgeRow}>
-            <View style={styles.heroBadge}>
-              <Sparkles size={13} color={colors.accent.highlight} />
-              <Text style={styles.heroBadgeText}>MIDNIGHT VELVET · AUDIO FIRST</Text>
+          <View style={styles.heroTopRow}>
+            <Image source={TWEO_LOGO_SOURCE} style={styles.brandBadge} />
+            <View style={styles.heroTag}>
+              <Sparkles size={12} color="#FFF9FB" />
+              <Text style={styles.heroTagText}>BERRY LIGHT + PLUM STAGE</Text>
             </View>
           </View>
-          <Text style={styles.heroTitle}>Drop in. Speak loud. Glow clean.</Text>
+          <Text style={styles.heroTitle}>Warm social discovery, deep stage focus.</Text>
           <Text style={styles.heroBody}>
-            Modular visual tokens powering screen-owned controls across voice stages, discovery,
-            social threads, and gifting.
+            Light canvas surfaces guide browsing and social discovery, shifting into an obsidian
+            berry stage during live audio conversations.
           </Text>
         </SoftGradientSurface>
 
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>PALETTE & SURFACES</Text>
+          <SectionHeader title="Brand & Light Surfaces" subtitle="Default app palette" />
           <View style={styles.swatchGrid}>
-            {SWATCHES.map((item) => (
+            {LIGHT_SWATCHES.map((item) => (
               <View key={item.label} style={styles.swatchCard}>
                 <View style={[styles.swatchChip, { backgroundColor: item.hex }]} />
                 <Text style={styles.swatchName}>{item.label}</Text>
@@ -100,122 +120,110 @@ export function DesignSystemShowcaseScreen() {
         </View>
 
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>GLASSMORPHISM & VOICE TELEMETRY</Text>
-          <View style={[styles.glassPanel, glass.card, styles.glassPanelElevation]}>
-            <View style={styles.waveHeader}>
-              <View style={styles.waveCopy}>
-                <Text style={styles.glassTitle}>Stage Waveform & Telemetry</Text>
-                <Text style={styles.glassSubtitle}>
-                  Native-driver scaleY animation · Zero layout thrash
-                </Text>
-              </View>
-              <Pressable
-                onPress={() => setLiveWave((v) => !v)}
-                style={[styles.waveToggle, liveWave ? styles.waveToggleOn : styles.waveToggleOff]}
-                accessibilityRole="button"
-                accessibilityLabel={liveWave ? 'Mute waveform preview' : 'Activate waveform preview'}
-              >
-                {liveWave ? (
-                  <Mic size={16} color={colors.text.inverse} />
-                ) : (
-                  <MicOff size={16} color={colors.text.primary} />
-                )}
-                <Text style={liveWave ? styles.waveToggleTextOn : styles.waveToggleTextOff}>
-                  {liveWave ? 'Speaking' : 'Muted'}
-                </Text>
-              </Pressable>
+          <SectionHeader title="Buttons & Pills" subtitle="48dp minimum touch targets" />
+          <View style={styles.card}>
+            <PrimaryButton label="Start a Voice Room" gradient onPress={() => { }} />
+            <SecondaryButton label="Browse Active Friends" onPress={() => { }} />
+            <GhostButton label="Room Preferences" onPress={() => { }} />
+            <View style={styles.pillRow}>
+              <CoinBalancePill balance={2480} onPress={() => { }} />
+              <FilterChip
+                label="All"
+                selected={chipKey === 'all'}
+                onPress={() => setChipKey('all')}
+              />
+              <FilterChip
+                label="Music"
+                selected={chipKey === 'music'}
+                onPress={() => setChipKey('music')}
+              />
+              <FilterChip
+                label="Chill"
+                selected={chipKey === 'chill'}
+                onPress={() => setChipKey('chill')}
+              />
             </View>
+            <SearchBar value={sampleInput} onChangeText={setSampleInput} onClear={() => setSampleInput('')} />
+            <InputField
+              label="Room title"
+              placeholder="Late night acoustic stories..."
+              value={sampleInput}
+              onChangeText={setSampleInput}
+              helperText="Readable contrast & berry focus ring"
+            />
+            <Toast tone="success" message="Microphone & audio session calibrated." />
+          </View>
+        </View>
 
-            <View style={styles.waveStageStrip}>
-              <Volume2 size={18} color={liveWave ? colors.status.live : colors.text.muted} />
-              <AudioWaveform active={liveWave} muted={!liveWave} barCount={7} height={26} />
-              <Text style={[styles.waveStat, tabularNums]}>
-                {liveWave ? '48 kHz Opus · Active' : 'Listener standby'}
-              </Text>
+        <View style={styles.section}>
+          <SectionHeader title="Avatar Presets & Presence" />
+          <AvatarPickerGrid
+            value={selectedAvatar}
+            onChange={setSelectedAvatar}
+            previewName="Preview Host"
+          />
+          <View style={styles.presenceStrip}>
+            <AvatarWithPresence name="Maya" avatarId="avatar_02" size="md" online />
+            <AvatarWithPresence name="Aria" avatarId="avatar_03" size="md" speaking />
+            <AvatarWithPresence name="Leo" avatarId="avatar_04" size="md" muted />
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <SectionHeader
+            title="Dark Voice Stage Preview"
+            subtitle="Plum obsidian environment (#140B12)"
+            actionLabel={liveWave ? 'Pause Wave' : 'Play Wave'}
+            onActionPress={() => setLiveWave((v) => !v)}
+          />
+          <SoftGradientSurface
+            colors={gradients.stagePlum.colors}
+            start={gradients.stagePlum.start}
+            end={gradients.stagePlum.end}
+            borderRadius={radii.lg}
+            style={styles.stageCard}
+          >
+            <View style={styles.stageTop}>
+              <Text style={styles.stageEyebrow}>LIVE AUDIO STAGE</Text>
+              <AudioWaveform
+                active={liveWave}
+                barCount={5}
+                height={18}
+                activeColor={brandColors.accent}
+                inactiveColor={stageColors.textMuted}
+              />
             </View>
-          </View>
-        </View>
-
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>TYPOGRAPHY SCALE</Text>
-          <View style={styles.typePanel}>
-            <Text style={styles.typeHero}>Hero 32/38 ExtraBold</Text>
-            <Text style={styles.typeH1}>H1 24/30 Display Bold</Text>
-            <Text style={styles.typeH2}>H2 20/26 Section Header</Text>
-            <Text style={styles.typeH3}>H3 17/23 Room Card Title</Text>
-            <Text style={styles.typeBody}>Body 14/20 readable dark-surface copy (#FFFFFF).</Text>
-            <Text style={styles.typeSecondary}>Secondary 14/20 lavender-muted copy (#B9AECF).</Text>
-            <Text style={[styles.typeNumbers, tabularNums]}>1,250 Coins · 14/50 Speakers</Text>
-          </View>
-        </View>
-
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>PROFILE AVATARS & STAGE RINGS</Text>
-          <View style={styles.avatarRow}>
-            {PRESET_AVATARS.map((item, idx) => {
-              const isSelected = selectedAvatar === item.id;
-              const isHost = idx === 0;
-              return (
-                <Pressable
-                  key={item.id}
-                  onPress={() => setSelectedAvatar(item.id)}
-                  style={styles.avatarTile}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Preview ${item.label}`}
-                >
-                  <View
-                    style={[
-                      styles.avatarRing,
-                      isHost && styles.avatarRingHost,
-                      isSelected && styles.avatarRingLive,
-                    ]}
-                  >
-                    <Image source={item.image} style={styles.avatarImg} resizeMode="cover" />
-                    {isHost ? (
-                      <View style={styles.hostCrownBadge}>
-                        <Crown size={10} color={colors.text.inverse} />
-                      </View>
-                    ) : null}
-                  </View>
-                  <Text style={styles.avatarLabel}>{item.label}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>CATEGORY PALETTE & ROOM COVERS</Text>
-          <View style={styles.categoryWrap}>
-            {Object.entries(categoryPalette).map(([name, meta]) => (
-              <View
-                key={name}
-                style={[
-                  styles.categoryPill,
-                  { backgroundColor: meta.tint, borderColor: meta.border },
-                ]}
-              >
-                <View style={[styles.categoryDot, { backgroundColor: meta.accent }]} />
-                <Text style={[styles.categoryText, { color: meta.accent }]}>
-                  {name.toUpperCase()}
-                </Text>
+            <View style={styles.stageGrid}>
+              <View style={styles.stageCol}>
+                <SeatTile
+                  displayName="Aria (Host)"
+                  avatarId="avatar_01"
+                  role="host"
+                  isMuted={false}
+                  isSpeaking={liveWave}
+                  featuredHost
+                />
               </View>
-            ))}
-          </View>
-
-          <View style={styles.coverRow}>
-            {PRESET_ROOM_COVERS.map((cover) => (
-              <SoftGradientSurface
-                key={cover.id}
-                colors={cover.gradient}
-                borderRadius={radii.lg}
-                style={[styles.coverSwatch, { borderColor: cover.borderColor }]}
-              >
-                <Text style={[styles.coverName, { color: cover.accentColor }]}>{cover.label}</Text>
-                <Text style={styles.coverId}>{cover.id}</Text>
-              </SoftGradientSurface>
-            ))}
-          </View>
+              <View style={styles.stageCol}>
+                <SeatTile
+                  displayName="Noah"
+                  avatarId="avatar_04"
+                  role="speaker"
+                  isMuted
+                  isSpeaking={false}
+                />
+              </View>
+            </View>
+            <View style={styles.swatchGrid}>
+              {STAGE_SWATCHES.map((item) => (
+                <View key={item.label} style={styles.stageSwatch}>
+                  <View style={[styles.swatchChip, { backgroundColor: item.hex }]} />
+                  <Text style={styles.stageSwatchName}>{item.label}</Text>
+                  <Text style={[styles.stageSwatchHex, tabularNums]}>{item.hex}</Text>
+                </View>
+              ))}
+            </View>
+          </SoftGradientSurface>
         </View>
       </ScrollView>
     </StudioBackdrop>
@@ -224,103 +232,76 @@ export function DesignSystemShowcaseScreen() {
 
 const styles = StyleSheet.create({
   topBar: {
-    height: layoutTokens.mobile.topBarHeight + 6,
-    paddingHorizontal: spacing[2],
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.compact,
+    paddingHorizontal: spacing[2],
+    paddingVertical: spacing.compact,
+    backgroundColor: colors.bg.surface,
     borderBottomWidth: 1,
     borderBottomColor: colors.border.subtle,
-    backgroundColor: colors.bg.canvas,
+    gap: spacing.compact,
   },
-  backOrb: {
-    width: layoutTokens.mobile.minTouchTarget,
-    height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.surface,
-    borderWidth: 1,
-    borderColor: colors.border.default,
+  backBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.subtle,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  pressedSoft: {
-    opacity: 0.8,
   },
   headerCopy: {
     flex: 1,
   },
   headerEyebrow: {
     ...typography.micro,
-    color: colors.accent.primaryText,
+    color: brandColors.primary,
   },
   headerTitle: {
     ...typography.h2,
     color: colors.text.primary,
   },
-  liveTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: spacing.compact,
-    paddingVertical: 5,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.liveSubtle,
-    borderWidth: 1,
-    borderColor: colors.status.liveBorder,
-  },
-  liveDot: {
-    width: 7,
-    height: 7,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.live,
-  },
-  liveTagText: {
-    ...typography.micro,
-    color: colors.status.live,
-  },
   scroll: {
     padding: spacing[2],
     gap: spacing[3],
   },
-  heroBanner: {
+  heroCard: {
     padding: spacing[3],
     gap: spacing.compact,
-    elevation: shadows.glowPurple.androidElevation,
-    shadowColor: shadows.glowPurple.shadowColor,
-    shadowOffset: shadows.glowPurple.shadowOffset,
-    shadowOpacity: shadows.glowPurple.shadowOpacity,
-    shadowRadius: shadows.glowPurple.shadowRadius,
+    ...shadows.elevated,
   },
-  heroBadgeRow: {
-    flexDirection: 'row',
-  },
-  heroBadge: {
+  heroTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: spacing.compact,
-    paddingVertical: 5,
-    borderRadius: radii.full,
-    backgroundColor: 'rgba(11, 7, 21, 0.45)',
+    justifyContent: 'space-between',
   },
-  heroBadgeText: {
+  brandBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: radii.sm,
+  },
+  heroTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(20, 11, 18, 0.28)',
+    borderRadius: radii.md,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  heroTagText: {
     ...typography.micro,
-    color: colors.accent.highlight,
+    color: '#FFF9FB',
   },
   heroTitle: {
     ...typography.display,
-    color: colors.text.primary,
+    color: brandColors.onPrimary,
   },
   heroBody: {
     ...typography.body,
-    color: 'rgba(255, 255, 255, 0.88)',
+    color: 'rgba(255, 255, 255, 0.90)',
   },
   section: {
     gap: spacing.compact,
-  },
-  sectionTitle: {
-    ...typography.overline,
-    color: colors.text.secondary,
   },
   swatchGrid: {
     flexDirection: 'row',
@@ -328,220 +309,89 @@ const styles = StyleSheet.create({
     gap: spacing[1],
   },
   swatchCard: {
-    width: '48%',
+    width: '31.5%',
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.md,
-    padding: spacing.compact,
+    borderRadius: radii.sm,
+    padding: spacing[1],
     gap: 4,
   },
   swatchChip: {
     height: 28,
-    borderRadius: radii.sm,
+    borderRadius: radii.xs,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.border.subtle,
   },
   swatchName: {
-    ...typography.label,
+    ...typography.caption,
+    fontWeight: fontWeights.bold,
     color: colors.text.primary,
   },
   swatchHex: {
-    ...typography.caption,
-    color: colors.text.secondary,
+    ...typography.micro,
+    color: colors.text.muted,
   },
-  glassPanel: {
-    borderRadius: radii.lg,
+  card: {
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    borderRadius: radii.md,
     padding: spacing[2],
+    gap: spacing.compact,
+  },
+  pillRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: spacing[1],
+  },
+  presenceStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: spacing[2],
+    paddingHorizontal: spacing[1],
   },
-  glassPanelElevation: {
-    elevation: shadows.md.androidElevation,
-    shadowColor: shadows.md.shadowColor,
-    shadowOffset: shadows.md.shadowOffset,
-    shadowOpacity: shadows.md.shadowOpacity,
-    shadowRadius: shadows.md.shadowRadius,
+  stageCard: {
+    borderWidth: 1,
+    borderColor: stageColors.border,
+    padding: spacing[2],
+    gap: spacing.compact,
   },
-  waveHeader: {
+  stageTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: spacing[1],
   },
-  waveCopy: {
+  stageEyebrow: {
+    ...typography.overline,
+    color: stageColors.textSecondary,
+  },
+  stageGrid: {
+    flexDirection: 'row',
+    gap: spacing.compact,
+  },
+  stageCol: {
     flex: 1,
-    gap: 2,
   },
-  glassTitle: {
-    ...typography.h3,
-    color: colors.text.primary,
-  },
-  glassSubtitle: {
-    ...typography.caption,
-    color: colors.text.secondary,
-  },
-  waveToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minHeight: 40,
-    paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
-  },
-  waveToggleOn: {
-    backgroundColor: colors.status.live,
-  },
-  waveToggleOff: {
-    backgroundColor: colors.bg.surfaceAlt,
-    borderWidth: 1,
-    borderColor: colors.border.default,
-  },
-  waveToggleTextOn: {
-    ...typography.caption,
-    fontWeight: '700',
-    color: colors.text.inverse,
-  },
-  waveToggleTextOff: {
-    ...typography.caption,
-    fontWeight: '700',
-    color: colors.text.primary,
-  },
-  waveStageStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.compact,
-    padding: spacing.compact,
-    borderRadius: radii.md,
-    backgroundColor: colors.bg.surface,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-  },
-  waveStat: {
-    ...typography.caption,
-    color: colors.text.secondary,
-    marginLeft: 'auto',
-  },
-  typePanel: {
-    backgroundColor: colors.bg.surface,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border.subtle,
-    padding: spacing[2],
-    gap: spacing[1],
-  },
-  typeHero: {
-    ...typography.hero,
-    color: colors.text.primary,
-  },
-  typeH1: {
-    ...typography.h1,
-    color: colors.text.primary,
-  },
-  typeH2: {
-    ...typography.h2,
-    color: colors.text.primary,
-  },
-  typeH3: {
-    ...typography.h3,
-    color: colors.text.primary,
-  },
-  typeBody: {
-    ...typography.body,
-    color: colors.text.primary,
-  },
-  typeSecondary: {
-    ...typography.body,
-    color: colors.text.secondary,
-  },
-  typeNumbers: {
-    ...typography.label,
-    color: colors.accent.highlight,
-  },
-  avatarRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.compact,
-  },
-  avatarTile: {
-    alignItems: 'center',
-    gap: 6,
-  },
-  avatarRing: {
-    width: 62,
-    height: 62,
-    borderRadius: radii.full,
-    padding: 3,
-    borderWidth: 2,
-    borderColor: colors.border.default,
-    backgroundColor: colors.bg.surface,
-    position: 'relative',
-  },
-  avatarRingHost: {
-    borderColor: colors.accent.highlight,
-  },
-  avatarRingLive: {
-    borderColor: colors.status.live,
-  },
-  avatarImg: {
-    width: '100%',
-    height: '100%',
-    borderRadius: radii.full,
-  },
-  hostCrownBadge: {
-    position: 'absolute',
-    bottom: -2,
-    right: -2,
-    width: 20,
-    height: 20,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.highlight,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: colors.bg.canvas,
-  },
-  avatarLabel: {
-    ...typography.caption,
-    color: colors.text.secondary,
-  },
-  categoryWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing[1],
-  },
-  categoryPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: spacing.compact,
-    paddingVertical: 7,
-    borderRadius: radii.full,
-    borderWidth: 1,
-  },
-  categoryDot: {
-    width: 6,
-    height: 6,
-    borderRadius: radii.full,
-  },
-  categoryText: {
-    ...typography.micro,
-  },
-  coverRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing[1],
-  },
-  coverSwatch: {
+  stageSwatch: {
     width: '48%',
-    padding: spacing.compact,
+    backgroundColor: stageColors.elevated,
     borderWidth: 1,
-    gap: 2,
+    borderColor: stageColors.border,
+    borderRadius: radii.sm,
+    padding: spacing[1],
+    gap: 3,
   },
-  coverName: {
-    ...typography.label,
-  },
-  coverId: {
+  stageSwatchName: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: stageColors.textPrimary,
+  },
+  stageSwatchHex: {
+    ...typography.micro,
+    color: stageColors.textMuted,
+  },
+  pressed: {
+    opacity: 0.78,
   },
 });

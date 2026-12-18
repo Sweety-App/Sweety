@@ -49,7 +49,7 @@ export function SearchSkeletonList({ tab }: { tab: SearchResultsTab }) {
         <Animated.View key={idx} style={[styles.skeletonCard, { opacity: pulse }]}>
           {tab === 'rooms' ? (
             <>
-              <View style={[styles.bone, { width: 84, height: 18, borderRadius: radii.full }]} />
+              <View style={[styles.bone, { width: 84, height: 18, borderRadius: radii.md }]} />
               <View style={[styles.bone, { width: '74%', height: 20 }]} />
               <View style={styles.personBoneRow}>
                 <View style={styles.avatarBoneSm} />
@@ -148,10 +148,10 @@ export function SearchEmptyResults({
             style={({ pressed }) => [pressed && styles.pressed]}
           >
             <SoftGradientSurface
-              colors={gradients.brandPulse.colors}
-              start={gradients.brandPulse.start}
-              end={gradients.brandPulse.end}
-              borderRadius={radii.full}
+              colors={gradients.heroBerry.colors}
+              start={gradients.heroBerry.start}
+              end={gradients.heroBerry.end}
+              borderRadius={radii.md}
               style={styles.primaryBtn}
             >
               <Text style={styles.primaryText}>Start a Room</Text>
@@ -180,7 +180,7 @@ export function SearchErrorCard({
         accessibilityRole="button"
         style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
       >
-        <RefreshCw size={15} strokeWidth={2} color={colors.text.primary} />
+        <RefreshCw size={15} strokeWidth={2} color={colors.brand.onPrimary} />
         <Text style={styles.primaryText}>Retry Search</Text>
       </Pressable>
     </View>
@@ -267,13 +267,13 @@ const styles = StyleSheet.create({
   avatarBoneSm: {
     width: 34,
     height: 34,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
   },
   avatarBoneLg: {
     width: 48,
     height: 48,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
   },
   stateCard: {
@@ -295,7 +295,7 @@ const styles = StyleSheet.create({
   iconOrb: {
     width: 56,
     height: 56,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.subtle,
     borderWidth: 1,
     borderColor: colors.accent.border,
@@ -323,20 +323,20 @@ const styles = StyleSheet.create({
     minHeight: 42,
     justifyContent: 'center',
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.secondaryBg,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.brand.secondaryBorder,
   },
   secondaryText: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.brand.secondaryText,
   },
   primaryBtn: {
     minHeight: 42,
     justifyContent: 'center',
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   retryBtn: {
     minHeight: 42,
@@ -344,13 +344,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   primaryText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   footerWrap: {
     paddingVertical: spacing[2],
@@ -385,7 +385,7 @@ const styles = StyleSheet.create({
   footerRetryBtn: {
     minHeight: 34,
     paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     justifyContent: 'center',
   },

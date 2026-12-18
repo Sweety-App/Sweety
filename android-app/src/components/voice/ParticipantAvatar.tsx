@@ -38,31 +38,31 @@ function getRoleMeta(role: RoomRole): {
     case 'host':
       return {
         label: 'HOST',
-        bg: colors.accent.highlightSubtle,
-        border: colors.accent.highlightBorder,
-        fg: colors.accent.highlight,
+        bg: 'rgba(245, 158, 11, 0.16)',
+        border: 'rgba(245, 158, 11, 0.40)',
+        fg: '#FCD34D',
       };
     case 'moderator':
       return {
         label: 'MOD',
-        bg: colors.status.liveSubtle,
-        border: colors.status.liveBorder,
-        fg: colors.status.live,
+        bg: 'rgba(232, 106, 74, 0.16)',
+        border: 'rgba(232, 106, 74, 0.42)',
+        fg: '#E86A4A',
       };
     case 'speaker':
       return {
         label: 'SPEAKER',
-        bg: colors.accent.subtle,
-        border: colors.accent.border,
-        fg: colors.accent.primaryText,
+        bg: 'rgba(184, 13, 72, 0.20)',
+        border: 'rgba(217, 56, 90, 0.42)',
+        fg: '#F9A8D4',
       };
     case 'listener':
     default:
       return {
         label: 'LISTENER',
-        bg: colors.bg.subtle,
-        border: colors.border.subtle,
-        fg: colors.text.secondary,
+        bg: colors.stage.chip,
+        border: colors.stage.border,
+        fg: colors.stage.textSecondary,
       };
   }
 }
@@ -116,14 +116,14 @@ export const ParticipantAvatar = React.memo(function ParticipantAvatar({
   const roleMeta = getRoleMeta(role);
 
   const ringBorderColor = isActivelySpeaking
-    ? colors.status.live
+    ? colors.brand.accent
     : role === 'host'
-      ? colors.accent.highlight
+      ? colors.status.coins
       : role === 'moderator'
-        ? colors.status.liveBorder
+        ? 'rgba(232, 106, 74, 0.50)'
         : hasRaisedHand
-          ? colors.accent.primary
-          : colors.border.default;
+          ? colors.brand.primary
+          : colors.stage.border;
 
   const haloScale = pulseAnim.interpolate({
     inputRange: [0, 1],
@@ -159,7 +159,7 @@ export const ParticipantAvatar = React.memo(function ParticipantAvatar({
               {
                 width: avatarSize + 8,
                 height: avatarSize + 8,
-                borderRadius: radii.full,
+                borderRadius: radii.md,
                 transform: [{ scale: haloScale }],
                 opacity: haloOpacity,
               },
@@ -173,7 +173,7 @@ export const ParticipantAvatar = React.memo(function ParticipantAvatar({
             {
               width: avatarSize + 4,
               height: avatarSize + 4,
-              borderRadius: radii.full,
+              borderRadius: radii.md,
               borderColor: ringBorderColor,
             },
           ]}
@@ -183,25 +183,25 @@ export const ParticipantAvatar = React.memo(function ParticipantAvatar({
             style={{
               width: avatarSize,
               height: avatarSize,
-              borderRadius: radii.full,
-              backgroundColor: colors.bg.elevated,
+              borderRadius: avatarSize / 2,
+              backgroundColor: colors.stage.chip,
             }}
           />
         </View>
 
         {role === 'host' ? (
           <View style={styles.crownPin}>
-            <Crown size={11} strokeWidth={2.2} color={colors.text.inverse} />
+            <Crown size={11} strokeWidth={2.2} color={colors.brand.onPrimary} />
           </View>
         ) : role === 'moderator' ? (
           <View style={styles.modPin}>
-            <Shield size={10} strokeWidth={2.2} color={colors.text.inverse} />
+            <Shield size={10} strokeWidth={2.2} color={colors.brand.onPrimary} />
           </View>
         ) : null}
 
         {hasRaisedHand && role === 'listener' ? (
           <View style={styles.handBadge}>
-            <Hand size={11} strokeWidth={2.1} color={colors.text.primary} />
+            <Hand size={11} strokeWidth={2.1} color={colors.brand.onPrimary} />
           </View>
         ) : isActivelySpeaking ? (
           <View style={styles.indicatorFloat}>
@@ -209,7 +209,7 @@ export const ParticipantAvatar = React.memo(function ParticipantAvatar({
           </View>
         ) : isMuted && role !== 'listener' ? (
           <View style={styles.mutedBadge}>
-            <MicOff size={10} strokeWidth={2.2} color={colors.status.danger} />
+            <MicOff size={10} strokeWidth={2.2} color="#FCA5A5" />
           </View>
         ) : null}
       </View>
@@ -247,37 +247,37 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.compact,
     paddingHorizontal: spacing[1],
     borderRadius: radii.lg,
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     gap: 6,
   },
   tileFeaturedHost: {
-    backgroundColor: colors.bg.elevated,
-    borderColor: colors.accent.highlightBorder,
+    backgroundColor: '#2A1424',
+    borderColor: 'rgba(184, 13, 72, 0.45)',
     paddingVertical: spacing[2],
     paddingHorizontal: spacing[2],
-    shadowColor: shadows.glowPurple.shadowColor,
-    shadowOffset: shadows.glowPurple.shadowOffset,
+    shadowColor: shadows.glowBerry.shadowColor,
+    shadowOffset: shadows.glowBerry.shadowOffset,
     shadowOpacity: 0.28,
     shadowRadius: 12,
     elevation: 5,
   },
   tileModerator: {
-    borderColor: colors.status.liveBorder,
-    backgroundColor: colors.bg.surfaceAlt,
+    borderColor: 'rgba(232, 106, 74, 0.42)',
+    backgroundColor: '#261421',
   },
   tileCompact: {
     paddingVertical: spacing[1],
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
   },
   tileSpeaking: {
-    borderColor: colors.status.live,
-    backgroundColor: colors.status.liveSubtle,
+    borderColor: colors.brand.accent,
+    backgroundColor: 'rgba(232, 106, 74, 0.14)',
   },
   tileRaisedHand: {
-    borderColor: colors.accent.border,
-    backgroundColor: colors.accent.subtle,
+    borderColor: 'rgba(217, 56, 90, 0.48)',
+    backgroundColor: 'rgba(184, 13, 72, 0.20)',
   },
   tilePressed: {
     opacity: motion.pressFeedback.opacity,
@@ -290,7 +290,7 @@ const styles = StyleSheet.create({
   },
   pulseHalo: {
     position: 'absolute',
-    backgroundColor: colors.status.live,
+    backgroundColor: colors.brand.accent,
   },
   avatarFrame: {
     borderWidth: 2,
@@ -303,10 +303,10 @@ const styles = StyleSheet.create({
     right: -3,
     width: 21,
     height: 21,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.highlight,
+    borderRadius: radii.md,
+    backgroundColor: colors.status.coins,
     borderWidth: 2,
-    borderColor: colors.bg.surface,
+    borderColor: colors.stage.elevated,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -316,10 +316,10 @@ const styles = StyleSheet.create({
     right: -2,
     width: 19,
     height: 19,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.live,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.accent,
     borderWidth: 2,
-    borderColor: colors.bg.surface,
+    borderColor: colors.stage.elevated,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -329,10 +329,10 @@ const styles = StyleSheet.create({
     right: -4,
     width: 20,
     height: 20,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
     borderWidth: 1.5,
-    borderColor: colors.bg.surface,
+    borderColor: colors.stage.elevated,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -342,10 +342,10 @@ const styles = StyleSheet.create({
     right: -4,
     width: 20,
     height: 20,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.canvas,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.background,
     borderWidth: 1.5,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.48)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -357,7 +357,7 @@ const styles = StyleSheet.create({
   name: {
     ...typography.caption,
     fontWeight: fontWeights.semibold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
     maxWidth: '96%',
   },
   hostNameText: {
@@ -371,7 +371,7 @@ const styles = StyleSheet.create({
   },
   rolePill: {
     borderWidth: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: 8,
     paddingVertical: 1.5,
   },
@@ -379,21 +379,21 @@ const styles = StyleSheet.create({
     ...typography.micro,
   },
   handPill: {
-    backgroundColor: colors.accent.subtle,
+    backgroundColor: 'rgba(184, 13, 72, 0.22)',
     borderWidth: 1,
-    borderColor: colors.accent.border,
-    borderRadius: radii.full,
+    borderColor: 'rgba(217, 56, 90, 0.46)',
+    borderRadius: radii.md,
     paddingHorizontal: 7,
     paddingVertical: 1,
   },
   handCaption: {
     ...typography.micro,
-    color: colors.accent.primaryText,
+    color: '#FDE68A',
   },
   roleCaption: {
     ...typography.caption,
     fontSize: 11,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
     fontWeight: fontWeights.medium,
   },
 });

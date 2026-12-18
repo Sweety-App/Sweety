@@ -1,34 +1,49 @@
 import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowLeft,
   Ban,
   Check,
   Clock,
   Flag,
   MessageSquare,
+  MoreVertical,
   Radio,
+  ShieldBan,
   UserCheck,
   UserMinus,
   UserPlus,
   Users,
   X,
 } from 'lucide-react-native';
-import { colors, fontWeights, iconTokens, radii, spacing, typography } from '@/constants/theme';
-import { api, getErrorMessage } from '@/services/api';
-import { useSession } from '@/context/session';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import {
-  AppButton,
-  Avatar,
-  ConfirmDialog,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-  ScreenHeader,
-  ScreenShell,
-  StatusBanner,
-} from '@/components/ui';
+  AvatarWithPresence,
+  BottomSheet,
+  ConfirmSheet,
+  PrimaryButton,
+  SecondaryButton,
+  StateView,
+  Toast,
+} from '@/components/tweo';
+import { useSession } from '@/context/session';
+import { api, getErrorMessage } from '@/services/api';
+import {
+  brandColors,
+  colors,
+  fontWeights,
+  iconTokens,
+  layoutTokens,
+  motion,
+  radii,
+  shadows,
+  spacing,
+  tabularNums,
+  typography,
+} from '@/theme';
 
 export default function UserProfileScreen() {
   const router = useRouter();
@@ -36,6 +51,7 @@ export default function UserProfileScreen() {
   const { id = '' } = useLocalSearchParams<{ id: string }>();
   const { activeRoom } = useSession();
 
+  const [moreOpen, setMoreOpen] = useState(false);
   const [confirmKind, setConfirmKind] = useState<'block' | 'unblock' | 'unfriend' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -164,113 +180,135 @@ export default function UserProfileScreen() {
     confirmMutation.isPending;
 
   return (
-    <ScreenShell>
-      <ScreenHeader
-        title={profile ? `@${profile.username}` : 'Profile'}
-        fallbackRoute="/(tabs)/discover"
-        right={
-          profile && profile.relationship !== 'self' ? (
-            <AppButton
-              label="Report"
-              variant="ghost"
-              size="sm"
-              icon={
-                <Flag
-                  size={16}
-                  strokeWidth={iconTokens.strokeWidth}
-                  color={colors.text.secondary}
-                />
-              }
-              onPress={() =>
-                router.push({
-                  pathname: '/settings/report',
-                  params: {
-                    targetType: 'user',
-                    targetId: profile.id,
-                    targetLabel: `@${profile.username}`,
-                  },
-                })
-              }
+    <StudioBackdrop>
+      <StatusBar style="dark" />
+      <View style={styles.header}>
+        <Pressable
+          onPress={() =>
+            router.canGoBack() ? router.back() : router.replace('/(tabs)/discover')
+          }
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+        >
+          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+        </Pressable>
+
+        <Text numberOfLines={1} style={styles.headerTitle}>
+          {profile ? `@${profile.username}` : 'Profile'}
+        </Text>
+
+        {profile && profile.relationship !== 'self' ? (
+          <Pressable
+            onPress={() => setMoreOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="More member options"
+            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+          >
+            <MoreVertical
+              size={20}
+              strokeWidth={iconTokens.strokeWidth}
+              color={colors.text.primary}
             />
-          ) : null
-        }
-      />
+          </Pressable>
+        ) : (
+          <View style={styles.iconSpacer} />
+        )}
+      </View>
 
       {profileQuery.isPending ? (
-        <LoadingState rows={3} />
+        <View style={styles.statePad}>
+          <StateView kind="loading" rows={3} />
+        </View>
       ) : profileQuery.isError ? (
-        <ErrorState
-          title="Profile unavailable"
-          message={getErrorMessage(profileQuery.error)}
-          onRetry={() => void profileQuery.refetch()}
-        />
+        <View style={styles.statePad}>
+          <StateView
+            kind="error"
+            title="Profile unavailable"
+            body={getErrorMessage(profileQuery.error)}
+            actionLabel="Retry"
+            onAction={() => void profileQuery.refetch()}
+          />
+        </View>
       ) : !profile ? (
-        <EmptyState
-          icon={<Users size={24} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />}
-          title="User not found"
-          body="This account does not exist or is unavailable."
-        />
+        <View style={styles.statePad}>
+          <StateView
+            kind="empty"
+            icon={<Users size={26} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />}
+            title="User not found"
+            body="This account does not exist or is unavailable."
+          />
+        </View>
       ) : (
-        <ScrollView contentContainerStyle={styles.scroll}>
-          {actionError ? <StatusBanner tone="danger" message={actionError} /> : null}
-          {actionSuccess ? <StatusBanner tone="live" message={actionSuccess} /> : null}
+        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
+          {actionError ? (
+            <Toast tone="error" message={actionError} onDismiss={() => setActionError(null)} />
+          ) : null}
+          {actionSuccess ? (
+            <Toast tone="success" message={actionSuccess} onDismiss={() => setActionSuccess(null)} />
+          ) : null}
           {inviteMutation.isSuccess ? (
-            <StatusBanner tone="live" message="Room invitation sent." />
+            <Toast tone="success" message="Room invitation sent." />
           ) : null}
 
           <View style={styles.identitySection}>
-            <Avatar name={profile.displayName} avatarId={profile.avatarId} size={72} />
+            <AvatarWithPresence
+              name={profile.displayName}
+              avatarId={profile.avatarId}
+              size="xl"
+              online={profile.isOnline}
+              ringColor={profile.isOnline ? colors.status.live : brandColors.secondaryBorder}
+            />
             <Text style={styles.displayName}>{profile.displayName}</Text>
             <Text style={styles.username}>@{profile.username}</Text>
 
             {profile.relationship === 'blocked' ? (
-              <StatusBanner
+              <Toast
                 tone="warning"
                 message={
                   profile.blockedByViewer === false
                     ? 'You cannot message or connect with this user due to privacy settings.'
                     : 'You have blocked this user. Unblock them to reconnect or message.'
                 }
+                style={styles.blockedToast}
               />
             ) : null}
 
             {profile.bio ? <Text style={styles.bio}>{profile.bio}</Text> : null}
 
-            <Text style={styles.statsLine}>
+            <Text style={[styles.statsLine, tabularNums]}>
               {profile.friendCount} {profile.friendCount === 1 ? 'Friend' : 'Friends'}
               {profile.isOnline ? ' · Online now' : ''}
             </Text>
 
             {profile.relationship === 'friends' ? (
               <View style={styles.statusChipLive}>
-                <UserCheck size={13} color={colors.status.live} />
+                <UserCheck size={13} color={colors.status.success} />
                 <Text style={styles.statusChipLiveText}>Friends</Text>
               </View>
             ) : profile.relationship === 'outgoing_pending' ? (
               <View style={styles.statusChipPending}>
-                <Clock size={13} color={colors.accent.primaryText} />
+                <Clock size={13} color={brandColors.secondaryText} />
                 <Text style={styles.statusChipPendingText}>Request Sent</Text>
               </View>
             ) : profile.relationship === 'incoming_pending' ? (
               <View style={styles.statusChipPending}>
-                <UserPlus size={13} color={colors.accent.primaryText} />
+                <UserPlus size={13} color={brandColors.secondaryText} />
                 <Text style={styles.statusChipPendingText}>Sent you a friend request</Text>
               </View>
             ) : null}
           </View>
 
           {profile.relationship === 'self' ? (
-            <AppButton
+            <SecondaryButton
               label="Edit Profile"
-              variant="secondary"
               size="lg"
               onPress={() => router.push('/profile/edit')}
             />
           ) : profile.relationship === 'blocked' ? (
             profile.blockedByViewer !== false ? (
-              <AppButton
+              <SecondaryButton
                 label="Unblock User"
-                variant="secondary"
                 size="lg"
                 onPress={() => setConfirmKind('unblock')}
               />
@@ -279,9 +317,8 @@ export default function UserProfileScreen() {
             <View style={styles.actionStack}>
               {profile.relationship === 'incoming_pending' && profile.friendRequestId ? (
                 <View style={styles.primaryPair}>
-                  <AppButton
+                  <PrimaryButton
                     label="Accept"
-                    variant="primary"
                     size="md"
                     disabled={anyFriendshipMutationPending}
                     loading={acceptMutation.isPending}
@@ -289,15 +326,14 @@ export default function UserProfileScreen() {
                       <Check
                         size={18}
                         strokeWidth={iconTokens.strokeWidth}
-                        color={colors.text.inverse}
+                        color={brandColors.onPrimary}
                       />
                     }
                     onPress={() => acceptMutation.mutate(profile.friendRequestId!)}
                     style={styles.flexBtn}
                   />
-                  <AppButton
+                  <SecondaryButton
                     label="Reject"
-                    variant="secondary"
                     size="md"
                     disabled={anyFriendshipMutationPending}
                     loading={rejectMutation.isPending}
@@ -305,7 +341,7 @@ export default function UserProfileScreen() {
                       <X
                         size={18}
                         strokeWidth={iconTokens.strokeWidth}
-                        color={colors.text.primary}
+                        color={brandColors.secondaryText}
                       />
                     }
                     onPress={() => rejectMutation.mutate(profile.friendRequestId!)}
@@ -316,9 +352,8 @@ export default function UserProfileScreen() {
 
               <View style={styles.primaryPair}>
                 {profile.relationship === 'none' ? (
-                  <AppButton
+                  <PrimaryButton
                     label="Add Friend"
-                    variant="primary"
                     size="md"
                     disabled={anyFriendshipMutationPending}
                     loading={addFriendMutation.isPending}
@@ -326,7 +361,7 @@ export default function UserProfileScreen() {
                       <UserPlus
                         size={18}
                         strokeWidth={iconTokens.strokeWidth}
-                        color={colors.text.inverse}
+                        color={brandColors.onPrimary}
                       />
                     }
                     onPress={() => addFriendMutation.mutate()}
@@ -334,9 +369,8 @@ export default function UserProfileScreen() {
                   />
                 ) : profile.relationship === 'outgoing_pending' ? (
                   profile.friendRequestId ? (
-                    <AppButton
+                    <SecondaryButton
                       label="Cancel Request"
-                      variant="subtle"
                       size="md"
                       disabled={anyFriendshipMutationPending}
                       loading={cancelMutation.isPending}
@@ -344,41 +378,38 @@ export default function UserProfileScreen() {
                         <X
                           size={16}
                           strokeWidth={iconTokens.strokeWidth}
-                          color={colors.text.secondary}
+                          color={brandColors.secondaryText}
                         />
                       }
                       onPress={() => cancelMutation.mutate(profile.friendRequestId!)}
                       style={styles.flexBtn}
                     />
                   ) : (
-                    <AppButton
+                    <SecondaryButton
                       label="Request Sent"
-                      variant="subtle"
                       size="md"
                       disabled
-                      onPress={() => {}}
+                      onPress={() => { }}
                       style={styles.flexBtn}
                     />
                   )
                 ) : profile.relationship === 'incoming_pending' && !profile.friendRequestId ? (
-                  <AppButton
+                  <PrimaryButton
                     label="Respond to Request"
-                    variant="primary"
                     size="md"
                     onPress={() => router.push('/friends/requests')}
                     style={styles.flexBtn}
                   />
                 ) : profile.relationship === 'friends' ? (
-                  <AppButton
+                  <SecondaryButton
                     label="Remove Friend"
-                    variant="secondary"
                     size="md"
                     disabled={anyFriendshipMutationPending}
                     icon={
                       <UserMinus
                         size={18}
                         strokeWidth={iconTokens.strokeWidth}
-                        color={colors.text.primary}
+                        color={brandColors.secondaryText}
                       />
                     }
                     onPress={() => setConfirmKind('unfriend')}
@@ -386,26 +417,39 @@ export default function UserProfileScreen() {
                   />
                 ) : null}
 
-                <AppButton
-                  label="Message"
-                  variant={profile.relationship === 'friends' ? 'primary' : 'secondary'}
-                  size="md"
-                  disabled={!profile.canMessage || dmMutation.isPending}
-                  loading={dmMutation.isPending}
-                  icon={
-                    <MessageSquare
-                      size={18}
-                      strokeWidth={iconTokens.strokeWidth}
-                      color={
-                        profile.relationship === 'friends'
-                          ? colors.text.inverse
-                          : colors.text.primary
-                      }
-                    />
-                  }
-                  onPress={() => dmMutation.mutate()}
-                  style={styles.flexBtn}
-                />
+                {profile.relationship === 'friends' ? (
+                  <PrimaryButton
+                    label="Message"
+                    size="md"
+                    disabled={!profile.canMessage || dmMutation.isPending}
+                    loading={dmMutation.isPending}
+                    icon={
+                      <MessageSquare
+                        size={18}
+                        strokeWidth={iconTokens.strokeWidth}
+                        color={brandColors.onPrimary}
+                      />
+                    }
+                    onPress={() => dmMutation.mutate()}
+                    style={styles.flexBtn}
+                  />
+                ) : (
+                  <SecondaryButton
+                    label="Message"
+                    size="md"
+                    disabled={!profile.canMessage || dmMutation.isPending}
+                    loading={dmMutation.isPending}
+                    icon={
+                      <MessageSquare
+                        size={18}
+                        strokeWidth={iconTokens.strokeWidth}
+                        color={brandColors.secondaryText}
+                      />
+                    }
+                    onPress={() => dmMutation.mutate()}
+                    style={styles.flexBtn}
+                  />
+                )}
               </View>
 
               {!profile.canMessage ? (
@@ -413,9 +457,8 @@ export default function UserProfileScreen() {
               ) : null}
 
               {profile.activeRoomId ? (
-                <AppButton
+                <SecondaryButton
                   label="Join Their Active Room"
-                  variant="subtle"
                   size="md"
                   icon={
                     <Radio
@@ -434,9 +477,8 @@ export default function UserProfileScreen() {
               ) : null}
 
               {activeRoom ? (
-                <AppButton
+                <SecondaryButton
                   label={`Invite to "${activeRoom.title}"`}
-                  variant="subtle"
                   size="md"
                   disabled={!profile.canInviteToRoom}
                   loading={inviteMutation.isPending}
@@ -444,12 +486,12 @@ export default function UserProfileScreen() {
                 />
               ) : null}
 
-              <AppButton
+              <SecondaryButton
                 label="Block User"
-                variant="destructive"
+                tone="danger"
                 size="md"
                 icon={
-                  <Ban size={18} strokeWidth={iconTokens.strokeWidth} color={colors.text.inverse} />
+                  <Ban size={18} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
                 }
                 onPress={() => setConfirmKind('block')}
               />
@@ -458,7 +500,67 @@ export default function UserProfileScreen() {
         </ScrollView>
       )}
 
-      <ConfirmDialog
+      <BottomSheet
+        visible={moreOpen && Boolean(profile)}
+        onClose={() => setMoreOpen(false)}
+        title="Member Options"
+        subtitle={profile ? `@${profile.username}` : undefined}
+      >
+        <View style={styles.sheetList}>
+          {profile ? (
+            <>
+              <Pressable
+                onPress={() => {
+                  setMoreOpen(false);
+                  router.push({
+                    pathname: '/settings/report',
+                    params: {
+                      targetType: 'user',
+                      targetId: profile.id,
+                      targetLabel: `@${profile.username}`,
+                    },
+                  });
+                }}
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.sheetRow, pressed && styles.pressed]}
+              >
+                <View style={[styles.sheetOrb, { backgroundColor: colors.status.warningBg }]}>
+                  <Flag size={18} color={colors.status.warning} />
+                </View>
+                <View style={styles.sheetCopy}>
+                  <Text style={styles.sheetTitle}>Report User</Text>
+                  <Text style={styles.sheetDesc}>Send account details to safety moderators</Text>
+                </View>
+              </Pressable>
+
+              <Pressable
+                onPress={() => {
+                  setMoreOpen(false);
+                  setConfirmKind(profile.relationship === 'blocked' ? 'unblock' : 'block');
+                }}
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.sheetRow, styles.sheetDangerRow, pressed && styles.pressed]}
+              >
+                <View style={[styles.sheetOrb, { backgroundColor: 'rgba(185, 28, 28, 0.14)' }]}>
+                  <ShieldBan size={18} color={colors.status.danger} />
+                </View>
+                <View style={styles.sheetCopy}>
+                  <Text style={[styles.sheetTitle, { color: colors.status.danger }]}>
+                    {profile.relationship === 'blocked' ? 'Unblock User' : 'Block User'}
+                  </Text>
+                  <Text style={styles.sheetDesc}>
+                    {profile.relationship === 'blocked'
+                      ? 'Allow direct messages and connection requests again'
+                      : 'Prevent messages, friend requests, and room invites'}
+                  </Text>
+                </View>
+              </Pressable>
+            </>
+          ) : null}
+        </View>
+      </BottomSheet>
+
+      <ConfirmSheet
         visible={Boolean(confirmKind && profile)}
         title={
           confirmKind === 'block'
@@ -481,83 +583,124 @@ export default function UserProfileScreen() {
               ? 'Unblock'
               : 'Remove Friend'
         }
-        confirmVariant={confirmKind === 'unblock' ? 'primary' : 'destructive'}
+        destructive={confirmKind !== 'unblock'}
         loading={confirmMutation.isPending}
         onConfirm={() => confirmMutation.mutate()}
         onCancel={() => setConfirmKind(null)}
       />
-    </ScreenShell>
+    </StudioBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.compact,
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing[1],
+    paddingBottom: spacing.compact,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border.subtle,
+    backgroundColor: colors.bg.canvas,
+  },
+  iconBtn: {
+    width: layoutTokens.mobile.minTouchTarget,
+    height: layoutTokens.mobile.minTouchTarget,
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.card,
+  },
+  iconSpacer: {
+    width: layoutTokens.mobile.minTouchTarget,
+    height: layoutTokens.mobile.minTouchTarget,
+  },
+  headerTitle: {
+    flex: 1,
+    textAlign: 'center',
+    ...typography.h3,
+    color: colors.text.primary,
+  },
+  statePad: {
+    padding: layoutTokens.mobile.screenGutter,
+  },
   scroll: {
-    padding: spacing[2],
+    padding: layoutTokens.mobile.screenGutter,
     gap: spacing[3],
+    paddingBottom: spacing[6],
   },
   identitySection: {
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.lg,
+    borderRadius: radii.xl,
     padding: spacing[3],
     alignItems: 'center',
     gap: spacing[1],
+    ...shadows.card,
   },
   displayName: {
-    fontSize: typography.h2.fontSize,
-    fontWeight: fontWeights.semibold,
+    ...typography.h2,
     color: colors.text.primary,
     marginTop: spacing[1],
   },
   username: {
-    fontSize: typography.body.fontSize,
-    color: colors.text.secondary,
+    ...typography.label,
+    color: brandColors.primary,
+  },
+  blockedToast: {
+    width: '100%',
+    marginTop: spacing[1],
   },
   bio: {
-    fontSize: typography.body.fontSize,
-    lineHeight: typography.body.lineHeight,
+    ...typography.body,
     color: colors.text.secondary,
     textAlign: 'center',
     marginTop: spacing[1],
   },
   statsLine: {
-    fontSize: typography.caption.fontSize,
+    ...typography.caption,
     color: colors.text.muted,
     marginTop: spacing.xs,
-    fontVariant: ['tabular-nums'],
   },
   statusChipLive: {
     marginTop: spacing.xs,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(36, 214, 181, 0.14)',
-    borderRadius: radii.full,
-    paddingHorizontal: 10,
+    backgroundColor: colors.status.successBg,
+    borderWidth: 1,
+    borderColor: colors.status.successBorder,
+    borderRadius: radii.md,
+    paddingHorizontal: 12,
     paddingVertical: 4,
   },
   statusChipLiveText: {
-    fontSize: typography.caption.fontSize,
-    fontWeight: fontWeights.semibold,
-    color: colors.status.live,
+    ...typography.caption,
+    fontWeight: fontWeights.bold,
+    color: colors.status.success,
   },
   statusChipPending: {
     marginTop: spacing.xs,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: brandColors.secondaryBg,
     borderWidth: 1,
-    borderColor: colors.accent.border,
-    borderRadius: radii.full,
-    paddingHorizontal: 10,
+    borderColor: brandColors.secondaryBorder,
+    borderRadius: radii.md,
+    paddingHorizontal: 12,
     paddingVertical: 4,
   },
   statusChipPendingText: {
-    fontSize: typography.caption.fontSize,
-    fontWeight: fontWeights.semibold,
-    color: colors.accent.primaryText,
+    ...typography.caption,
+    fontWeight: fontWeights.bold,
+    color: brandColors.secondaryText,
   },
   actionStack: {
     gap: spacing.compact,
@@ -570,8 +713,49 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   privacyHint: {
-    fontSize: typography.caption.fontSize,
+    ...typography.caption,
     color: colors.text.muted,
     textAlign: 'center',
+  },
+  sheetList: {
+    gap: spacing[1],
+  },
+  sheetRow: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.compact,
+    padding: spacing.compact,
+    borderRadius: radii.lg,
+    backgroundColor: colors.bg.subtle,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+  },
+  sheetDangerRow: {
+    backgroundColor: colors.status.dangerBg,
+    borderColor: colors.status.dangerBorder,
+  },
+  sheetOrb: {
+    width: 36,
+    height: 36,
+    borderRadius: radii.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetCopy: {
+    flex: 1,
+    gap: 2,
+  },
+  sheetTitle: {
+    ...typography.label,
+    fontWeight: fontWeights.bold,
+    color: colors.text.primary,
+  },
+  sheetDesc: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
+  pressed: {
+    opacity: motion.pressFeedback.opacity,
   },
 });

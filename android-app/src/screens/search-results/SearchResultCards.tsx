@@ -7,13 +7,14 @@ import { getPresetAvatar } from '@/constants/avatars';
 import { getPresetRoomCover } from '@/constants/covers';
 import { getRoomAvailability, type RoomListItem, type UserSummary } from '@/types/api';
 import {
+  brandColors,
   categoryPalette,
   colors,
   fontWeights,
-  gradients,
   iconTokens,
   motion,
   radii,
+  shadows,
   spacing,
   tabularNums,
   typography,
@@ -38,42 +39,59 @@ export const SearchRoomCard = React.memo(function SearchRoomCard({
       accessibilityLabel={`Open live room ${room.title}`}
       style={({ pressed }) => [pressed && styles.pressed]}
     >
-      <SoftGradientSurface
-        colors={cover?.gradient ?? gradients.studioSurface.colors}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        borderRadius={radii.lg}
-        style={[styles.roomCard, cover ? { borderColor: cover.borderColor } : null]}
-      >
-        <View style={styles.topRow}>
-          <View
-            style={[
-              styles.catPill,
-              { backgroundColor: palette.tint, borderColor: palette.border },
-            ]}
+      <View style={styles.roomCard}>
+        {cover ? (
+          <SoftGradientSurface
+            colors={cover.gradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            borderRadius={radii.sm}
+            style={styles.coverStrip}
           >
-            <Text style={[styles.catText, { color: palette.accent }]}>
-              {room.category.toUpperCase()}
-            </Text>
-          </View>
-          {room.language ? (
-            <View style={styles.langPill}>
-              <Globe size={11} strokeWidth={iconTokens.strokeWidth} color={colors.text.secondary} />
-              <Text style={styles.langText}>{room.language}</Text>
+            <View style={styles.coverLiveTag}>
+              <AudioWaveform
+                active
+                barCount={3}
+                height={11}
+                barWidth={2}
+                gap={2}
+                activeColor={brandColors.accent}
+              />
+              <Text style={styles.coverLiveText}>LIVE · {room.category.toUpperCase()}</Text>
             </View>
-          ) : null}
-          <View style={styles.liveTag}>
-            <AudioWaveform
-              active
-              barCount={3}
-              height={12}
-              barWidth={2}
-              gap={2}
-              activeColor={colors.status.live}
-            />
-            <Text style={styles.liveTagText}>LIVE</Text>
+            {room.language ? <Text style={styles.coverLang}>{room.language}</Text> : null}
+          </SoftGradientSurface>
+        ) : (
+          <View style={styles.topRow}>
+            <View
+              style={[
+                styles.catPill,
+                { backgroundColor: palette.tint, borderColor: palette.border },
+              ]}
+            >
+              <Text style={[styles.catText, { color: palette.accent }]}>
+                {room.category.toUpperCase()}
+              </Text>
+            </View>
+            {room.language ? (
+              <View style={styles.langPill}>
+                <Globe size={11} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
+                <Text style={styles.langText}>{room.language}</Text>
+              </View>
+            ) : null}
+            <View style={styles.liveTag}>
+              <AudioWaveform
+                active
+                barCount={3}
+                height={12}
+                barWidth={2}
+                gap={2}
+                activeColor={colors.status.live}
+              />
+              <Text style={styles.liveTagText}>LIVE</Text>
+            </View>
           </View>
-        </View>
+        )}
 
         <Text numberOfLines={2} style={styles.roomTitle}>
           {room.title}
@@ -95,13 +113,13 @@ export const SearchRoomCard = React.memo(function SearchRoomCard({
           <View style={styles.statsBlock}>
             <View style={styles.statChips}>
               <View style={styles.statChip}>
-                <Mic size={11} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+                <Mic size={11} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />
                 <Text style={[styles.statText, tabularNums]}>
                   {room.speakerCount}/{room.maxSpeakers}
                 </Text>
               </View>
               <View style={styles.statChip}>
-                <Headphones size={11} strokeWidth={iconTokens.strokeWidth} color={colors.status.live} />
+                <Headphones size={11} strokeWidth={iconTokens.strokeWidth} color={brandColors.accent} />
                 <Text style={[styles.statText, tabularNums]}>
                   {room.participantCount}/{room.maxParticipants}
                 </Text>
@@ -118,7 +136,7 @@ export const SearchRoomCard = React.memo(function SearchRoomCard({
             </Text>
           </View>
         </View>
-      </SoftGradientSurface>
+      </View>
     </Pressable>
   );
 });
@@ -160,17 +178,17 @@ export const SearchPersonCard = React.memo(function SearchPersonCard({
 
       {person.relationship === 'friends' ? (
         <View style={[styles.relPill, styles.relPillFriends]}>
-          <UserCheck size={12} strokeWidth={2.2} color={colors.status.live} />
+          <UserCheck size={12} strokeWidth={2.2} color={colors.status.success} />
           <Text style={[styles.relPillText, styles.relPillFriendsText]}>Friends</Text>
         </View>
       ) : person.relationship === 'outgoing_pending' ? (
         <View style={[styles.relPill, styles.relPillPending]}>
-          <Clock size={12} strokeWidth={2.2} color={colors.accent.primaryText} />
+          <Clock size={12} strokeWidth={2.2} color={brandColors.secondaryText} />
           <Text style={[styles.relPillText, styles.relPillPendingText]}>Sent</Text>
         </View>
       ) : person.relationship === 'incoming_pending' ? (
         <View style={[styles.relPill, styles.relPillIncoming]}>
-          <UserPlus size={12} strokeWidth={2.2} color={colors.accent.highlight} />
+          <UserPlus size={12} strokeWidth={2.2} color={colors.status.warning} />
           <Text style={[styles.relPillText, styles.relPillIncomingText]}>Respond</Text>
         </View>
       ) : person.relationship === 'none' && onQuickAdd ? (
@@ -189,10 +207,10 @@ export const SearchPersonCard = React.memo(function SearchPersonCard({
           ]}
         >
           {quickAdding ? (
-            <ActivityIndicator size="small" color={colors.text.primary} />
+            <ActivityIndicator size="small" color={brandColors.onPrimary} />
           ) : (
             <>
-              <UserPlus size={13} strokeWidth={2.2} color={colors.text.primary} />
+              <UserPlus size={13} strokeWidth={2.2} color={brandColors.onPrimary} />
               <Text style={styles.addFriendBtnText}>Add</Text>
             </>
           )}
@@ -200,7 +218,7 @@ export const SearchPersonCard = React.memo(function SearchPersonCard({
       ) : (
         <View style={styles.viewPill}>
           <Text style={styles.viewPillText}>Profile</Text>
-          <ChevronRight size={14} strokeWidth={2.2} color={colors.text.primary} />
+          <ChevronRight size={14} strokeWidth={2.2} color={colors.text.secondary} />
         </View>
       )}
     </Pressable>
@@ -213,10 +231,33 @@ const styles = StyleSheet.create({
     transform: [{ scale: motion.pressFeedback.scale }],
   },
   roomCard: {
+    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.border.subtle,
     padding: spacing[2],
     gap: spacing.compact,
+    ...shadows.card,
+  },
+  coverStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.compact,
+    paddingVertical: 7,
+  },
+  coverLiveTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  coverLiveText: {
+    ...typography.micro,
+    color: '#FFF9FB',
+  },
+  coverLang: {
+    ...typography.micro,
+    color: 'rgba(255, 249, 251, 0.85)',
   },
   topRow: {
     flexDirection: 'row',
@@ -225,7 +266,7 @@ const styles = StyleSheet.create({
   },
   catPill: {
     borderWidth: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: 8,
     paddingVertical: 3,
   },
@@ -236,8 +277,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: radii.full,
+    backgroundColor: colors.bg.subtle,
+    borderRadius: radii.md,
     paddingHorizontal: 7,
     paddingVertical: 3,
   },
@@ -250,19 +291,20 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(11, 7, 21, 0.52)',
+    backgroundColor: colors.status.liveSubtle,
     borderWidth: 1,
     borderColor: colors.status.liveBorder,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: 8,
     paddingVertical: 3,
   },
   liveTagText: {
     ...typography.micro,
-    color: colors.status.live,
+    color: brandColors.accent,
   },
   roomTitle: {
     ...typography.h3,
+    fontWeight: fontWeights.bold,
     color: colors.text.primary,
   },
   bottomRow: {
@@ -270,6 +312,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.compact,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: colors.border.subtle,
   },
   hostRow: {
     flex: 1,
@@ -280,10 +325,10 @@ const styles = StyleSheet.create({
   hostAvatar: {
     width: 34,
     height: 34,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1.5,
-    borderColor: colors.border.default,
-    backgroundColor: colors.bg.elevated,
+    borderColor: colors.border.subtle,
+    backgroundColor: colors.bg.subtle,
   },
   hostCopy: {
     flex: 1,
@@ -309,9 +354,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(11, 7, 21, 0.45)',
-    borderRadius: radii.full,
-    paddingHorizontal: 7,
+    backgroundColor: colors.bg.subtle,
+    borderRadius: radii.md,
+    paddingHorizontal: 8,
     paddingVertical: 2,
   },
   statText: {
@@ -323,10 +368,10 @@ const styles = StyleSheet.create({
     ...typography.caption,
     fontSize: 11,
     fontWeight: fontWeights.semibold,
-    color: colors.status.live,
+    color: brandColors.primary,
   },
   availabilityFull: {
-    color: colors.accent.highlight,
+    color: colors.status.danger,
   },
   personCard: {
     minHeight: 72,
@@ -336,16 +381,17 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.lg,
+    borderRadius: radii.md,
     padding: spacing.compact,
+    ...shadows.card,
   },
   personAvatar: {
     width: 48,
     height: 48,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 2,
-    borderColor: colors.accent.border,
-    backgroundColor: colors.bg.elevated,
+    borderColor: brandColors.secondaryBorder,
+    backgroundColor: colors.bg.subtle,
   },
   personCopy: {
     flex: 1,
@@ -357,7 +403,7 @@ const styles = StyleSheet.create({
   },
   personHandle: {
     ...typography.caption,
-    color: colors.accent.primaryText,
+    color: brandColors.primary,
   },
   personBio: {
     ...typography.caption,
@@ -368,10 +414,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: colors.bg.subtle,
     borderWidth: 1,
-    borderColor: colors.border.default,
-    borderRadius: radii.full,
+    borderColor: colors.border.subtle,
+    borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
   },
   viewPillText: {
@@ -385,7 +431,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     borderWidth: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: 10,
   },
   relPillText: {
@@ -393,41 +439,41 @@ const styles = StyleSheet.create({
     fontWeight: fontWeights.bold,
   },
   relPillFriends: {
-    backgroundColor: 'rgba(36, 214, 181, 0.14)',
-    borderColor: colors.status.liveBorder,
+    backgroundColor: colors.status.successBg,
+    borderColor: colors.status.successBorder,
   },
   relPillFriendsText: {
-    color: colors.status.live,
+    color: colors.status.success,
   },
   relPillPending: {
-    backgroundColor: colors.bg.elevated,
-    borderColor: colors.accent.border,
+    backgroundColor: brandColors.secondaryBg,
+    borderColor: brandColors.secondaryBorder,
   },
   relPillPendingText: {
-    color: colors.accent.primaryText,
+    color: brandColors.secondaryText,
   },
   relPillIncoming: {
-    backgroundColor: 'rgba(255, 216, 77, 0.12)',
-    borderColor: 'rgba(255, 216, 77, 0.45)',
+    backgroundColor: colors.status.warningBg,
+    borderColor: colors.status.warningBorder,
   },
   relPillIncomingText: {
-    color: colors.accent.highlight,
+    color: colors.status.warning,
   },
   addFriendBtn: {
-    minHeight: 34,
-    minWidth: 64,
+    minHeight: 36,
+    minWidth: 68,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
-    backgroundColor: colors.accent.primary,
-    borderRadius: radii.full,
+    backgroundColor: brandColors.primary,
+    borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
   },
   addFriendBtnText: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: brandColors.onPrimary,
   },
   btnDisabled: {
     opacity: 0.6,

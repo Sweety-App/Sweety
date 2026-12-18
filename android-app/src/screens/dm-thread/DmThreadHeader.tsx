@@ -145,7 +145,7 @@ const styles = StyleSheet.create({
   iconBtn: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     borderWidth: 1,
     borderColor: colors.border.subtle,
@@ -165,7 +165,7 @@ const styles = StyleSheet.create({
   avatar: {
     width: 40,
     height: 40,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1.5,
     borderColor: colors.accent.border,
     backgroundColor: colors.bg.elevated,
@@ -194,7 +194,7 @@ const styles = StyleSheet.create({
     gap: 3,
     paddingHorizontal: 6,
     paddingVertical: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.status.dangerSubtle,
     borderWidth: 1,
     borderColor: colors.status.dangerBorder,
@@ -222,7 +222,7 @@ const styles = StyleSheet.create({
   dot: {
     width: 6,
     height: 6,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   syncText: {
     ...typography.micro,

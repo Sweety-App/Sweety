@@ -40,6 +40,7 @@ export const DmMessageBubble = React.memo(function DmMessageBubble({
   const deliveryStatus = item.clientStatus ?? 'sent';
   const timeText = formatMessageTime(item.createdAt);
   const avatar = getPresetAvatar(peer?.avatarId);
+  const isBerryBubble = isSelf && deliveryStatus !== 'failed';
 
   return (
     <View style={[styles.rowOuter, isSelf && styles.rowOuterSelf]}>
@@ -62,11 +63,13 @@ export const DmMessageBubble = React.memo(function DmMessageBubble({
         ]}
       >
         <View style={styles.topRow}>
-          <Text style={styles.senderLabel}>
+          <Text style={[styles.senderLabel, isBerryBubble && styles.berryTextMuted]}>
             {isSelf ? 'You' : (peer?.displayName ?? 'Peer')}
           </Text>
           <View style={styles.metaRight}>
-            <Text style={[styles.timeText, tabularNums]}>{timeText}</Text>
+            <Text style={[styles.timeText, isBerryBubble && styles.berryTextMuted, tabularNums]}>
+              {timeText}
+            </Text>
             {!isSelf ? (
               <Pressable
                 onPress={() => onPressMessageMenu(item)}
@@ -85,16 +88,16 @@ export const DmMessageBubble = React.memo(function DmMessageBubble({
           </View>
         </View>
 
-        <Text style={styles.body}>{item.body}</Text>
+        <Text style={[styles.body, isBerryBubble && styles.berryTextPrimary]}>{item.body}</Text>
 
         {isSelf && deliveryStatus === 'sending' ? (
           <View style={styles.statusRow}>
-            <ActivityIndicator size={10} color={colors.accent.primaryText} />
+            <ActivityIndicator size={10} color={colors.brand.onPrimary} />
             <Text style={styles.sendingText}>Sending...</Text>
           </View>
         ) : isSelf && deliveryStatus === 'sent' ? (
           <View style={styles.statusRow}>
-            <Check size={11} color={colors.status.live} />
+            <Check size={11} color="#A7F3D0" />
             <Text style={styles.sentText}>Sent</Text>
           </View>
         ) : isSelf && deliveryStatus === 'failed' ? (
@@ -112,7 +115,7 @@ export const DmMessageBubble = React.memo(function DmMessageBubble({
                 accessibilityLabel="Retry sending direct message"
                 style={({ pressed }) => [styles.retryPill, pressed && styles.pressed]}
               >
-                <RotateCcw size={11} color={colors.text.primary} />
+                <RotateCcw size={11} color={colors.brand.onPrimary} />
                 <Text style={styles.retryText}>Retry</Text>
               </Pressable>
               <Pressable
@@ -145,7 +148,7 @@ const styles = StyleSheet.create({
   avatar: {
     width: 32,
     height: 32,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1.5,
     borderColor: colors.border.default,
     backgroundColor: colors.bg.elevated,
@@ -165,8 +168,8 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 6,
   },
   bubbleSelf: {
-    backgroundColor: 'rgba(147, 51, 255, 0.24)',
-    borderColor: colors.accent.border,
+    backgroundColor: colors.brand.primary,
+    borderColor: colors.brand.primaryPressed,
     borderBottomRightRadius: 6,
   },
   bubbleFailed: {
@@ -196,7 +199,7 @@ const styles = StyleSheet.create({
   menuBtn: {
     width: 24,
     height: 24,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     alignItems: 'center',
     justifyContent: 'center',
@@ -204,6 +207,12 @@ const styles = StyleSheet.create({
   body: {
     ...typography.body,
     color: colors.text.primary,
+  },
+  berryTextPrimary: {
+    color: colors.brand.onPrimary,
+  },
+  berryTextMuted: {
+    color: 'rgba(255, 255, 255, 0.80)',
   },
   statusRow: {
     flexDirection: 'row',
@@ -214,11 +223,11 @@ const styles = StyleSheet.create({
   },
   sendingText: {
     ...typography.micro,
-    color: colors.accent.primaryText,
+    color: 'rgba(255, 255, 255, 0.90)',
   },
   sentText: {
     ...typography.micro,
-    color: colors.status.live,
+    color: '#A7F3D0',
   },
   failedWrap: {
     marginTop: 4,
@@ -249,12 +258,12 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   retryText: {
     ...typography.micro,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   dismissPill: {
     flexDirection: 'row',
@@ -262,7 +271,7 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     borderWidth: 1,
     borderColor: colors.border.subtle,

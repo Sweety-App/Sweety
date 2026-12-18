@@ -29,14 +29,14 @@ export function InboxRequestsBanner({
       style={({ pressed }) => [pressed && styles.pressed]}
     >
       <SoftGradientSurface
-        colors={['#3A1447', '#21143B']}
+        colors={['#4A1942', '#7A164A']}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
         borderRadius={radii.lg}
         style={styles.requestBanner}
       >
         <View style={styles.requestOrb}>
-          <UserPlus size={18} color={colors.accent.secondary} />
+          <UserPlus size={18} color="#FCD34D" />
         </View>
         <View style={styles.requestCopy}>
           <Text style={styles.requestTitle}>
@@ -44,7 +44,7 @@ export function InboxRequestsBanner({
           </Text>
           <Text style={styles.requestSub}>Review and accept to unlock friends-only messaging</Text>
         </View>
-        <ChevronRight size={18} color={colors.text.secondary} />
+        <ChevronRight size={18} color="rgba(255, 255, 255, 0.86)" />
       </SoftGradientSurface>
     </Pressable>
   );
@@ -77,7 +77,7 @@ export function InboxErrorCard({
           accessibilityRole="button"
           style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
         >
-          <RefreshCw size={15} color={colors.text.primary} />
+          <RefreshCw size={15} color={colors.brand.onPrimary} />
           <Text style={styles.primaryBtnText}>Retry</Text>
         </Pressable>
       </View>
@@ -137,13 +137,13 @@ const styles = StyleSheet.create({
     gap: spacing.compact,
     padding: spacing[2],
     borderWidth: 1,
-    borderColor: colors.accent.secondaryBorder,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
   },
   requestOrb: {
     width: 38,
     height: 38,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.secondarySubtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -154,11 +154,11 @@ const styles = StyleSheet.create({
   requestTitle: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   requestSub: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: 'rgba(255, 255, 255, 0.84)',
   },
   centerBox: {
     flex: 1,
@@ -192,7 +192,7 @@ const styles = StyleSheet.create({
   emptyOrb: {
     width: 58,
     height: 58,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.subtle,
     borderWidth: 1,
     borderColor: colors.accent.border,
@@ -215,14 +215,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[3],
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
     marginTop: spacing[1],
   },
   primaryBtnText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

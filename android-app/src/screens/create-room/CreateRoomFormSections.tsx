@@ -3,7 +3,6 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   Check,
   Coffee,
-  Cpu,
   Gamepad2,
   Globe,
   HeartHandshake,
@@ -41,7 +40,7 @@ export interface CreateRoomFieldErrors {
 }
 
 function renderCategoryIcon(category: RoomCategory, active: boolean, accent: string) {
-  const color = active ? colors.text.primary : accent;
+  const color = active ? colors.brand.onPrimary : accent;
   const size = 14;
   switch (category) {
     case 'friendship':
@@ -218,10 +217,10 @@ export function CreateRoomFormSections({
               <Lock
                 size={18}
                 strokeWidth={iconTokens.strokeWidth}
-                color={!isPublic ? colors.accent.highlight : colors.text.muted}
+                color={!isPublic ? colors.status.warning : colors.text.muted}
               />
               {!isPublic ? (
-                <Check size={15} strokeWidth={2.3} color={colors.accent.highlight} />
+                <Check size={15} strokeWidth={2.3} color={colors.status.warning} />
               ) : null}
             </View>
             <Text style={styles.splitTitle}>Private Invite</Text>
@@ -441,7 +440,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     borderWidth: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 6,
   },
@@ -452,7 +451,7 @@ const styles = StyleSheet.create({
   },
   pillTextActive: {
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   splitRow: {
     flexDirection: 'row',
@@ -530,7 +529,7 @@ const styles = StyleSheet.create({
   },
   numberPill: {
     minHeight: 40,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     borderWidth: 1,
     borderColor: colors.border.subtle,
@@ -539,12 +538,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   numberPillActive: {
-    backgroundColor: colors.accent.primary,
-    borderColor: 'rgba(255, 255, 255, 0.3)',
+    backgroundColor: colors.brand.primary,
+    borderColor: colors.brand.primary,
   },
   numberPillMintActive: {
-    backgroundColor: colors.status.livePressed,
-    borderColor: colors.status.liveBorder,
+    backgroundColor: colors.brand.secondary,
+    borderColor: colors.brand.secondary,
   },
   numberPillText: {
     ...typography.caption,

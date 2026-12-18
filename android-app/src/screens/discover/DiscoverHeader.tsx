@@ -1,8 +1,10 @@
 import React from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Coins, Search, SlidersHorizontal } from 'lucide-react-native';
-import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import { Search, SlidersHorizontal } from 'lucide-react-native';
+import { CoinBalancePill } from '@/components/tweo';
+import { TWEO_LOGO_SOURCE } from '@/constants/brand';
 import {
+  brandColors,
   colors,
   fontWeights,
   iconTokens,
@@ -24,8 +26,8 @@ export interface DiscoverHeaderProps {
 }
 
 /**
- * Custom branded Discover header featuring Tweo's Midnight Velvet studio identity,
- * interactive Wallet coin balance pill, and expressive full-width Search shortcut.
+ * Custom branded Discover header featuring Tweo's light studio identity,
+ * live count pill, CoinBalancePill, and expressive full-width Search shortcut.
  */
 export function DiscoverHeader({
   displayName,
@@ -41,15 +43,17 @@ export function DiscoverHeader({
       <View style={styles.topRow}>
         <View style={styles.brandGroup}>
           <View style={styles.brandGlyph}>
-            <Image
-              style={styles.image}
-              source={require('../../../assets/images/tweo-icon.png')}
-            />
+            <Image style={styles.image} source={TWEO_LOGO_SOURCE} />
           </View>
-          <View>
+          <View style={styles.brandCopy}>
             <View style={styles.titleRow}>
               <Text style={styles.brandName}>Tweo</Text>
-
+              {typeof liveRoomCount === 'number' && liveRoomCount > 0 ? (
+                <View style={styles.onAirBadge}>
+                  <View style={styles.onAirDot} />
+                  <Text style={[styles.onAirText, tabularNums]}>{liveRoomCount} live</Text>
+                </View>
+              ) : null}
             </View>
             <Text numberOfLines={1} style={styles.subtitle}>
               {firstName ? `Welcome back, ${firstName}` : 'Drop into a live voice lounge'}
@@ -57,15 +61,7 @@ export function DiscoverHeader({
           </View>
         </View>
 
-        <Pressable
-          onPress={onPressWallet}
-          accessibilityRole="button"
-          accessibilityLabel={`Wallet balance ${coinBalance} coins`}
-          style={({ pressed }) => [styles.coinPill, pressed && styles.pressed]}
-        >
-          <Coins size={15} strokeWidth={2.1} color={colors.accent.highlight} />
-          <Text style={[styles.coinText, tabularNums]}>{coinBalance.toLocaleString()}</Text>
-        </Pressable>
+        <CoinBalancePill balance={coinBalance} onPress={onPressWallet} />
       </View>
 
       <Pressable
@@ -75,13 +71,13 @@ export function DiscoverHeader({
         style={({ pressed }) => [styles.searchShortcut, pressed && styles.pressed]}
       >
         <View style={styles.searchIconBadge}>
-          <Search size={17} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+          <Search size={17} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />
         </View>
         <Text numberOfLines={1} style={styles.searchPlaceholder}>
           Search live rooms, topics, or people...
         </Text>
         <View style={styles.searchHintPill}>
-          <SlidersHorizontal size={13} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
+          <SlidersHorizontal size={14} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
         </View>
       </Pressable>
     </View>
@@ -107,16 +103,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.compact,
   },
+  brandCopy: {
+    flex: 1,
+  },
   brandGlyph: {
     width: 36,
     height: 36,
-    borderRadius: radii.md,
+    borderRadius: radii.sm,
     overflow: 'hidden',
-    shadowColor: shadows.glowPurple.shadowColor,
-    shadowOffset: shadows.glowPurple.shadowOffset,
-    shadowOpacity: shadows.glowPurple.shadowOpacity,
-    shadowRadius: shadows.glowPurple.shadowRadius,
-    elevation: shadows.glowPurple.androidElevation,
+    ...shadows.card,
   },
   titleRow: {
     flexDirection: 'row',
@@ -124,7 +119,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   brandName: {
-    ...typography.h2,
+    ...typography.h1,
+    fontWeight: fontWeights.extrabold,
     color: colors.text.primary,
     letterSpacing: -0.4,
   },
@@ -135,39 +131,23 @@ const styles = StyleSheet.create({
     backgroundColor: colors.status.liveSubtle,
     borderWidth: 1,
     borderColor: colors.status.liveBorder,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: 8,
     paddingVertical: 2,
   },
   onAirDot: {
     width: 6,
     height: 6,
-    borderRadius: radii.full,
-    backgroundColor: colors.status.live,
+    borderRadius: radii.md,
+    backgroundColor: brandColors.accent,
   },
   onAirText: {
     ...typography.micro,
-    color: colors.status.live,
+    color: brandColors.accent,
   },
   subtitle: {
     ...typography.caption,
     color: colors.text.secondary,
-  },
-  coinPill: {
-    minHeight: 40,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: spacing.compact,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.highlightSubtle,
-    borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
-  },
-  coinText: {
-    ...typography.label,
-    fontWeight: fontWeights.extrabold,
-    color: colors.accent.highlight,
   },
   searchShortcut: {
     minHeight: layoutTokens.mobile.minTouchTarget,
@@ -176,18 +156,19 @@ const styles = StyleSheet.create({
     gap: spacing.compact,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
-    borderColor: colors.border.glass,
-    borderRadius: radii.lg,
-    paddingHorizontal: spacing.compact,
-    paddingVertical: 8,
+    borderColor: colors.border.subtle,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing[1],
+    paddingVertical: 6,
+    ...shadows.card,
   },
   searchIconBadge: {
-    width: 32,
-    height: 32,
+    width: 34,
+    height: 34,
     borderRadius: radii.md,
-    backgroundColor: colors.accent.subtle,
+    backgroundColor: brandColors.secondaryBg,
     borderWidth: 1,
-    borderColor: colors.accent.border,
+    borderColor: brandColors.secondaryBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -197,9 +178,9 @@ const styles = StyleSheet.create({
     color: colors.text.muted,
   },
   searchHintPill: {
-    width: 30,
-    height: 30,
-    borderRadius: radii.sm,
+    width: 32,
+    height: 32,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.subtle,
     alignItems: 'center',
     justifyContent: 'center',
@@ -212,6 +193,5 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
     resizeMode: 'cover',
-    borderRadius: 999,
   },
 });

@@ -48,27 +48,27 @@ export interface VoiceRoomHeaderProps {
 const ROOM_STATUS_BADGE: Record<RoomStatus, { label: string; bg: string; border: string; text: string }> = {
   live: {
     label: 'LIVE',
-    bg: colors.status.liveSubtle,
-    border: colors.status.liveBorder,
-    text: colors.status.live,
+    bg: 'rgba(232, 106, 74, 0.16)',
+    border: 'rgba(232, 106, 74, 0.42)',
+    text: '#E86A4A',
   },
   created: {
     label: 'DRAFT',
-    bg: colors.accent.subtle,
-    border: colors.accent.border,
-    text: colors.accent.primaryText,
+    bg: 'rgba(184, 13, 72, 0.22)',
+    border: 'rgba(217, 56, 90, 0.44)',
+    text: '#FDE68A',
   },
   ended: {
     label: 'ENDED',
-    bg: colors.bg.subtle,
-    border: colors.border.subtle,
-    text: colors.text.secondary,
+    bg: colors.stage.chip,
+    border: colors.stage.border,
+    text: colors.stage.textSecondary,
   },
   expired: {
     label: 'EXPIRED',
-    bg: colors.status.warningSubtle,
-    border: colors.status.warningBorder,
-    text: colors.accent.highlight,
+    bg: 'rgba(245, 158, 11, 0.16)',
+    border: 'rgba(245, 158, 11, 0.36)',
+    text: '#FCD34D',
   },
 };
 
@@ -98,9 +98,9 @@ export const VoiceRoomHeader = React.memo(function VoiceRoomHeader({
 
   return (
     <SoftGradientSurface
-      colors={gradients.studioSurface.colors}
-      start={{ x: 0, y: 0 }}
-      end={{ x: 0, y: 1 }}
+      colors={gradients.stagePlum.colors}
+      start={gradients.stagePlum.start}
+      end={gradients.stagePlum.end}
       style={styles.container}
     >
       <View style={styles.topRow}>
@@ -110,7 +110,7 @@ export const VoiceRoomHeader = React.memo(function VoiceRoomHeader({
           accessibilityRole="button"
           accessibilityLabel="Minimize voice room"
         >
-          <ChevronDown size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+          <ChevronDown size={20} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
         </Pressable>
 
         <View style={styles.titleBlock}>
@@ -131,7 +131,7 @@ export const VoiceRoomHeader = React.memo(function VoiceRoomHeader({
                   height={10}
                   barWidth={2}
                   gap={1.5}
-                  activeColor={colors.status.live}
+                  activeColor={colors.brand.accent}
                 />
               ) : null}
               <Text style={[styles.statusChipText, { color: statusMeta.text }]}>
@@ -141,14 +141,14 @@ export const VoiceRoomHeader = React.memo(function VoiceRoomHeader({
             <Text style={styles.categoryLabel}>{category.toUpperCase()}</Text>
             <View style={styles.visibilityChip}>
               {isPublic ? (
-                <Globe size={11} color={colors.text.secondary} />
+                <Globe size={11} color={colors.stage.textSecondary} />
               ) : (
-                <Lock size={11} color={colors.accent.highlight} />
+                <Lock size={11} color="#FDE68A" />
               )}
               <Text style={styles.visibilityText}>{isPublic ? 'Public' : 'Private'}</Text>
             </View>
             <View style={styles.capacityChip}>
-              <Users size={11} color={colors.text.secondary} />
+              <Users size={11} color={colors.stage.textSecondary} />
               <Text style={[styles.capacityText, tabularNums]}>
                 {participantCount}/{maxParticipants}
               </Text>
@@ -162,7 +162,7 @@ export const VoiceRoomHeader = React.memo(function VoiceRoomHeader({
           accessibilityRole="button"
           accessibilityLabel="Share room invite"
         >
-          <Link2 size={18} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+          <Link2 size={18} strokeWidth={iconTokens.strokeWidth} color="#FFF9FB" />
         </Pressable>
 
         {onOpenMenu ? (
@@ -172,7 +172,7 @@ export const VoiceRoomHeader = React.memo(function VoiceRoomHeader({
             accessibilityRole="button"
             accessibilityLabel="Open room menu"
           >
-            <MoreVertical size={18} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+            <MoreVertical size={18} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
           </Pressable>
         ) : null}
 
@@ -240,7 +240,7 @@ const styles = StyleSheet.create({
     paddingTop: spacing[1],
     paddingBottom: spacing.compact,
     borderBottomWidth: 1,
-    borderBottomColor: colors.border.glass,
+    borderBottomColor: colors.stage.border,
     gap: 8,
   },
   topRow: {
@@ -251,16 +251,16 @@ const styles = StyleSheet.create({
   iconBtn: {
     width: 40,
     height: 40,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   inviteBtn: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.border,
+    backgroundColor: 'rgba(184, 13, 72, 0.25)',
+    borderColor: 'rgba(217, 56, 90, 0.48)',
   },
   titleBlock: {
     flex: 1,
@@ -270,7 +270,7 @@ const styles = StyleSheet.create({
     ...typography.h3,
     fontSize: 16,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   metaRow: {
     flexDirection: 'row',
@@ -284,7 +284,7 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1,
   },
   statusChipText: {
@@ -292,7 +292,7 @@ const styles = StyleSheet.create({
   },
   categoryLabel: {
     ...typography.micro,
-    color: colors.accent.primaryText,
+    color: colors.brand.accent,
   },
   visibilityChip: {
     flexDirection: 'row',
@@ -300,12 +300,12 @@ const styles = StyleSheet.create({
     gap: 3,
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.subtle,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
   },
   visibilityText: {
     ...typography.micro,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   capacityChip: {
     flexDirection: 'row',
@@ -313,36 +313,36 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.subtle,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
   },
   capacityText: {
     ...typography.micro,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   actionBtn: {
     minHeight: 38,
     paddingHorizontal: 13,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   leaveBtn: {
-    backgroundColor: colors.bg.elevated,
-    borderColor: colors.border.default,
+    backgroundColor: colors.stage.chip,
+    borderColor: colors.stage.border,
   },
   endBtn: {
-    backgroundColor: colors.status.dangerSubtle,
-    borderColor: colors.status.dangerBorder,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
+    borderColor: 'rgba(248, 113, 113, 0.42)',
   },
   actionBtnText: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   endBtnText: {
-    color: colors.status.danger,
+    color: '#FCA5A5',
   },
   identityRow: {
     flexDirection: 'row',
@@ -357,40 +357,40 @@ const styles = StyleSheet.create({
     paddingRight: 8,
     paddingLeft: 4,
     paddingVertical: 3,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
+    borderColor: 'rgba(245, 158, 11, 0.42)',
   },
   hostMiniAvatar: {
     width: 22,
     height: 22,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.canvas,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
   },
   hostText: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   hostNameStrong: {
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   modsBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: colors.status.liveSubtle,
+    backgroundColor: 'rgba(232, 106, 74, 0.16)',
     borderWidth: 1,
-    borderColor: colors.status.liveBorder,
+    borderColor: 'rgba(232, 106, 74, 0.40)',
     paddingHorizontal: 8,
     paddingVertical: 4,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     maxWidth: '60%',
   },
   modsText: {
     ...typography.micro,
-    color: colors.status.live,
+    color: colors.brand.accent,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

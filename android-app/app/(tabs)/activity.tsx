@@ -1,23 +1,31 @@
 import React from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useRouter, type Href } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, Mail } from 'lucide-react-native';
-import { colors, fontWeights, iconTokens, radii, spacing, typography } from '@/constants/theme';
-import { type NotificationItem } from '@/types/api';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import { GhostButton, SecondaryButton, StateView } from '@/components/tweo';
+import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
 import {
-  AppButton,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-  ScreenHeader,
-  ScreenShell,
-} from '@/components/ui';
+  brandColors,
+  colors,
+  fontWeights,
+  iconTokens,
+  layoutTokens,
+  motion,
+  radii,
+  shadows,
+  spacing,
+  typography,
+} from '@/theme';
+import { type NotificationItem } from '@/types/api';
 
 export default function NotificationsScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { activeRoom } = useSession();
 
   const notificationsQuery = useQuery({
     queryKey: ['notifications'],
@@ -68,7 +76,9 @@ export default function NotificationsScreen() {
           pressed && styles.rowPressed,
         ]}
       >
-        <View style={styles.dotSlot}>{unread ? <View style={styles.unreadDot} /> : null}</View>
+        <View style={styles.dotSlot}>
+          {unread ? <View style={styles.unreadDot} /> : <View style={styles.readDot} />}
+        </View>
         <View style={styles.rowBody}>
           <Text style={styles.rowTitle}>{item.title}</Text>
           <Text style={styles.rowText}>{item.body}</Text>
@@ -79,81 +89,135 @@ export default function NotificationsScreen() {
   };
 
   return (
-    <ScreenShell>
-      <ScreenHeader
-        title="Activity"
-        showBack={false}
-        right={
-          <View style={styles.headerActions}>
-            <AppButton
-              label={inviteCount > 0 ? `Invites (${inviteCount})` : 'Invites'}
-              variant="subtle"
-              size="sm"
-              icon={
-                <Mail size={16} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
-              }
-              onPress={() => router.push('/activity/invitations')}
-            />
-            <AppButton
-              label="Mark all read"
-              variant="ghost"
-              size="sm"
-              disabled={unreadCount === 0}
-              loading={markAllMutation.isPending}
-              onPress={() => markAllMutation.mutate()}
-            />
-          </View>
-        }
-      />
+    <StudioBackdrop>
+      <StatusBar style="dark" />
+      <View style={styles.header}>
+        <View style={styles.headerCopy}>
+          <Text style={styles.headerTitle}>Activity</Text>
+          <Text style={styles.headerSub}>
+            {unreadCount > 0 ? `${unreadCount} unread updates` : 'Friends, gifts, and room alerts'}
+          </Text>
+        </View>
+        <View style={styles.headerActions}>
+          <SecondaryButton
+            label={inviteCount > 0 ? `Invites (${inviteCount})` : 'Invites'}
+            size="sm"
+            icon={
+              <Mail
+                size={15}
+                strokeWidth={iconTokens.strokeWidth}
+                color={brandColors.secondaryText}
+              />
+            }
+            onPress={() => router.push('/activity/invitations')}
+          />
+          <GhostButton
+            label="Mark all read"
+            size="sm"
+            disabled={unreadCount === 0}
+            loading={markAllMutation.isPending}
+            onPress={() => markAllMutation.mutate()}
+          />
+        </View>
+      </View>
 
       {notificationsQuery.isPending ? (
-        <LoadingState rows={5} />
+        <View style={styles.statePad}>
+          <StateView kind="loading" rows={5} />
+        </View>
       ) : notificationsQuery.isError ? (
-        <ErrorState
-          title="Could not load activity"
-          message={getErrorMessage(notificationsQuery.error)}
-          onRetry={() => void notificationsQuery.refetch()}
-        />
+        <View style={styles.statePad}>
+          <StateView
+            kind="error"
+            title="Could not load activity"
+            body={getErrorMessage(notificationsQuery.error)}
+            actionLabel="Retry"
+            onAction={() => void notificationsQuery.refetch()}
+          />
+        </View>
       ) : (
         <FlatList
           data={notifications}
           keyExtractor={(item) => item.id}
           renderItem={renderNotification}
-          contentContainerStyle={
-            notifications.length === 0 ? styles.emptyContainer : styles.listContent
-          }
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            notifications.length === 0 ? styles.emptyContainer : styles.listContent,
+            {
+              paddingBottom: activeRoom
+                ? layoutTokens.mobile.tabScrollWithMiniBarClearance
+                : layoutTokens.mobile.tabScrollBottomClearance,
+            },
+          ]}
           refreshControl={
             <RefreshControl
               refreshing={notificationsQuery.isRefetching}
               onRefresh={() => void notificationsQuery.refetch()}
-              tintColor={colors.accent.primary}
+              tintColor={brandColors.primary}
+              colors={[brandColors.primary, brandColors.accent]}
+              progressBackgroundColor={colors.bg.surface}
             />
           }
           ListEmptyComponent={
-            <EmptyState
-              icon={
-                <Bell size={24} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
-              }
-              title="No recent activity"
-              body="Friend requests, gifts received, speaker approvals, and room updates appear here."
-              actionLabel="Check Room Invitations"
-              onAction={() => router.push('/activity/invitations')}
-            />
+            <View style={styles.emptyWrap}>
+              <StateView
+                kind="empty"
+                icon={
+                  <Bell size={26} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />
+                }
+                title="No recent activity"
+                body="Friend requests, gifts received, speaker approvals, and room updates appear here."
+                actionLabel="Check Room Invitations"
+                onAction={() => router.push('/activity/invitations')}
+              />
+            </View>
           }
         />
       )}
-    </ScreenShell>
+    </StudioBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.compact,
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing[1],
+    paddingBottom: spacing.compact,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border.subtle,
+    backgroundColor: colors.bg.canvas,
+  },
+  headerCopy: {
+    flex: 1,
+    gap: 2,
+  },
+  headerTitle: {
+    ...typography.h1,
+    color: colors.text.primary,
+  },
+  headerSub: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.xs,
+    gap: spacing[1],
+  },
+  statePad: {
+    padding: layoutTokens.mobile.screenGutter,
+  },
+  emptyWrap: {
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
   },
   listContent: {
-    paddingBottom: spacing[8],
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing.compact,
+    gap: spacing[1],
   },
   emptyContainer: {
     flexGrow: 1,
@@ -161,19 +225,21 @@ const styles = StyleSheet.create({
   },
   row: {
     backgroundColor: colors.bg.surface,
-    paddingVertical: spacing.compact,
-    paddingHorizontal: spacing[2],
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border.subtle,
+    padding: spacing[2],
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: spacing[1],
+    gap: spacing.compact,
+    ...shadows.card,
   },
   rowUnread: {
-    backgroundColor: colors.accent.subtle,
+    backgroundColor: '#FDF4F7',
+    borderColor: colors.accent.border,
   },
   rowPressed: {
-    backgroundColor: colors.bg.subtle,
+    opacity: motion.pressFeedback.opacity,
   },
   dotSlot: {
     width: 12,
@@ -181,27 +247,32 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   unreadDot: {
+    width: 9,
+    height: 9,
+    borderRadius: radii.md,
+    backgroundColor: brandColors.primary,
+  },
+  readDot: {
     width: 8,
     height: 8,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.border.default,
   },
   rowBody: {
     flex: 1,
-    gap: 2,
+    gap: 3,
   },
   rowTitle: {
-    fontSize: typography.label.fontSize,
-    fontWeight: fontWeights.semibold,
+    ...typography.label,
+    fontWeight: fontWeights.bold,
     color: colors.text.primary,
   },
   rowText: {
-    fontSize: typography.body.fontSize,
-    lineHeight: typography.body.lineHeight,
+    ...typography.body,
     color: colors.text.secondary,
   },
   rowTime: {
-    fontSize: typography.caption.fontSize,
+    ...typography.caption,
     color: colors.text.muted,
     marginTop: 2,
   },

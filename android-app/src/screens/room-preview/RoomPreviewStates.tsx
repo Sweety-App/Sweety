@@ -83,7 +83,7 @@ export function RoomPreviewBlockedState({
             colors={gradients.brandPulse.colors}
             start={gradients.brandPulse.start}
             end={gradients.brandPulse.end}
-            borderRadius={radii.full}
+            borderRadius={radii.md}
             style={styles.actionBtn}
           >
             <Text style={styles.actionText}>Back to Discover</Text>
@@ -114,7 +114,7 @@ export function RoomPreviewErrorState({
           accessibilityRole="button"
           style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
         >
-          <RefreshCw size={15} strokeWidth={2} color={colors.text.primary} />
+          <RefreshCw size={15} strokeWidth={2} color={colors.brand.onPrimary} />
           <Text style={styles.actionText}>Retry</Text>
         </Pressable>
       </View>
@@ -171,7 +171,7 @@ const styles = StyleSheet.create({
   orb: {
     width: 60,
     height: 60,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.subtle,
     borderWidth: 1,
     borderColor: colors.accent.border,
@@ -181,7 +181,7 @@ const styles = StyleSheet.create({
   errorOrb: {
     width: 60,
     height: 60,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.status.dangerSubtle,
     borderWidth: 1,
     borderColor: colors.status.dangerBorder,
@@ -209,13 +209,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[3],
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.primary,
   },
   actionText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

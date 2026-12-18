@@ -173,7 +173,7 @@ export const ParticipantList = React.memo(function ParticipantList({
         <View style={styles.footerWrap}>
           <View style={styles.sectionHeader}>
             <View style={styles.sectionTitleGroup}>
-              <Headphones size={14} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+              <Headphones size={14} strokeWidth={iconTokens.strokeWidth} color={colors.brand.accent} />
               <Text style={[styles.sectionTitle, tabularNums]}>
                 AUDIENCE ({effectiveListenerTotal})
               </Text>
@@ -181,7 +181,7 @@ export const ParticipantList = React.memo(function ParticipantList({
 
             {raisedHandCount > 0 ? (
               <View style={styles.handSummaryPill}>
-                <Hand size={12} strokeWidth={2} color={colors.accent.primaryText} />
+                <Hand size={12} strokeWidth={2} color="#FDE68A" />
                 <Text style={[styles.handSummaryText, tabularNums]}>
                   {raisedHandCount} raised
                 </Text>
@@ -254,27 +254,27 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     ...typography.overline,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   sectionHint: {
     ...typography.caption,
     fontSize: 11,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   handSummaryPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: colors.accent.subtle,
+    backgroundColor: 'rgba(184, 13, 72, 0.22)',
     borderWidth: 1,
-    borderColor: colors.accent.border,
-    borderRadius: radii.full,
+    borderColor: 'rgba(217, 56, 90, 0.44)',
+    borderRadius: radii.md,
     paddingHorizontal: 8,
     paddingVertical: 2,
   },
   handSummaryText: {
     ...typography.micro,
-    color: colors.accent.primaryText,
+    color: '#FDE68A',
   },
   footerWrap: {
     marginTop: spacing[1],
@@ -288,14 +288,14 @@ const styles = StyleSheet.create({
     width: 108,
   },
   emptyListenersCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     borderRadius: radii.md,
     padding: spacing.compact,
   },
   emptyListenersText: {
     ...typography.caption,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
 });

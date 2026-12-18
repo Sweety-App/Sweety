@@ -50,9 +50,9 @@ export function VinylMiniBar({
   return (
     <View pointerEvents="box-none" style={[styles.anchor, { bottom: bottomOffset }]}>
       <SoftGradientSurface
-        colors={gradients.studioSurface.colors}
-        start={gradients.studioSurface.start}
-        end={gradients.studioSurface.end}
+        colors={gradients.miniPlum.colors}
+        start={gradients.miniPlum.start}
+        end={gradients.miniPlum.end}
         borderRadius={radii.lg}
         style={styles.card}
       >
@@ -72,7 +72,7 @@ export function VinylMiniBar({
                 barWidth={3}
                 gap={2.5}
                 activeColor={colors.status.live}
-                inactiveColor={colors.accent.primaryText}
+                inactiveColor={colors.stage.textSecondary}
               />
             </View>
 
@@ -81,7 +81,7 @@ export function VinylMiniBar({
                 <View
                   style={[
                     styles.statusDot,
-                    { backgroundColor: !room.isMuted && canPublish ? colors.status.live : colors.accent.primaryText },
+                    { backgroundColor: !room.isMuted && canPublish ? colors.status.live : colors.stage.textSecondary },
                   ]}
                 />
                 <Text style={styles.statusText}>{statusCopy}</Text>
@@ -111,7 +111,7 @@ export function VinylMiniBar({
                 ]}
               >
                 {room.isMuted ? (
-                  <MicOff size={17} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
+                  <MicOff size={17} strokeWidth={iconTokens.strokeWidth} color="#FCA5A5" />
                 ) : (
                   <Mic size={17} strokeWidth={iconTokens.strokeWidth} color={colors.status.live} />
                 )}
@@ -132,9 +132,9 @@ export function VinylMiniBar({
               ]}
             >
               {isBusy ? (
-                <ActivityIndicator size="small" color={colors.status.danger} />
+                <ActivityIndicator size="small" color="#FCA5A5" />
               ) : (
-                <PhoneOff size={17} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
+                <PhoneOff size={17} strokeWidth={iconTokens.strokeWidth} color="#FCA5A5" />
               )}
             </Pressable>
           </View>
@@ -160,15 +160,15 @@ const styles = StyleSheet.create({
   card: {
     minHeight: layoutTokens.mobile.miniPlayerHeight,
     borderWidth: 1,
-    borderColor: colors.border.glowPrimary,
+    borderColor: colors.stage.border,
     paddingHorizontal: spacing.compact,
     paddingVertical: 10,
     gap: 6,
-    shadowColor: shadows.glowPurple.shadowColor,
-    shadowOffset: shadows.glowPurple.shadowOffset,
-    shadowOpacity: shadows.glowPurple.shadowOpacity,
-    shadowRadius: shadows.glowPurple.shadowRadius,
-    elevation: shadows.glowPurple.androidElevation,
+    shadowColor: shadows.glowBerry.shadowColor,
+    shadowOffset: shadows.glowBerry.shadowOffset,
+    shadowOpacity: shadows.glowBerry.shadowOpacity,
+    shadowRadius: shadows.glowBerry.shadowRadius,
+    elevation: shadows.glowBerry.androidElevation,
   },
   mainRow: {
     flexDirection: 'row',
@@ -186,10 +186,10 @@ const styles = StyleSheet.create({
   vinylDisc: {
     width: 42,
     height: 42,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.canvas,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.background,
     borderWidth: 1.5,
-    borderColor: colors.accent.border,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -208,7 +208,7 @@ const styles = StyleSheet.create({
   statusDot: {
     width: 6,
     height: 6,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   statusText: {
     ...typography.micro,
@@ -216,22 +216,22 @@ const styles = StyleSheet.create({
     letterSpacing: 0.6,
   },
   rolePill: {
-    backgroundColor: colors.bg.subtle,
-    borderRadius: radii.full,
+    backgroundColor: colors.stage.chip,
+    borderRadius: radii.md,
     paddingHorizontal: 6,
     paddingVertical: 1,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
   },
   rolePillText: {
     fontSize: 9,
     lineHeight: 12,
     fontWeight: fontWeights.bold,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   roomTitle: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   controlsRow: {
     flexDirection: 'row',
@@ -241,22 +241,22 @@ const styles = StyleSheet.create({
   controlBtn: {
     width: 42,
     height: 42,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
   },
   micLiveBtn: {
-    backgroundColor: colors.status.liveSubtle,
-    borderColor: colors.status.liveBorder,
+    backgroundColor: 'rgba(232, 106, 74, 0.22)',
+    borderColor: 'rgba(232, 106, 74, 0.48)',
   },
   micMutedBtn: {
-    backgroundColor: colors.status.dangerSubtle,
-    borderColor: colors.status.dangerBorder,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
+    borderColor: 'rgba(248, 113, 113, 0.42)',
   },
   leaveBtn: {
-    backgroundColor: colors.status.dangerSubtle,
-    borderColor: colors.status.dangerBorder,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
+    borderColor: 'rgba(248, 113, 113, 0.42)',
   },
   pressedSoft: {
     opacity: motion.pressFeedback.opacity,
@@ -266,6 +266,6 @@ const styles = StyleSheet.create({
   },
   errorText: {
     ...typography.caption,
-    color: colors.status.danger,
+    color: '#FCA5A5',
   },
 });

@@ -9,6 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronUp, MessageSquare, RefreshCw, ShieldAlert, WifiOff } from 'lucide-react-native';
@@ -148,7 +149,8 @@ export default function RoomChatScreen() {
   const combinedErrorText = actionError ?? loadEarlierError;
 
   return (
-    <StudioBackdrop>
+    <StudioBackdrop variant="stage">
+      <StatusBar style="light" />
       <RoomChatHeader
         messageCount={messages.length}
         connectionState={connectionState}
@@ -166,16 +168,16 @@ export default function RoomChatScreen() {
       >
         {messagesQuery.isPending ? (
           <View style={styles.centerBox}>
-            <ActivityIndicator size="large" color={colors.accent.primaryText} />
+            <ActivityIndicator size="large" color={colors.brand.accent} />
             <Text style={styles.loadingText}>Loading room chat...</Text>
           </View>
         ) : messagesQuery.isError ? (
           <View style={styles.statePad}>
             <View style={styles.errorCard}>
               {isForbidden ? (
-                <ShieldAlert size={24} color={colors.accent.highlight} />
+                <ShieldAlert size={24} color="#FCD34D" />
               ) : (
-                <WifiOff size={24} color={colors.status.danger} />
+                <WifiOff size={24} color="#FCA5A5" />
               )}
               <Text style={styles.stateTitle}>
                 {isForbidden ? 'Room chat unavailable' : 'Could not load room chat'}
@@ -190,7 +192,7 @@ export default function RoomChatScreen() {
                 accessibilityRole="button"
                 style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
               >
-                <RefreshCw size={15} color={colors.text.primary} />
+                <RefreshCw size={15} color={colors.brand.onPrimary} />
                 <Text style={styles.retryText}>{isForbidden ? 'View Room' : 'Retry'}</Text>
               </Pressable>
             </View>
@@ -236,10 +238,10 @@ export default function RoomChatScreen() {
                     ]}
                   >
                     {loadingOlder ? (
-                      <ActivityIndicator size="small" color={colors.accent.primaryText} />
+                      <ActivityIndicator size="small" color={colors.brand.accent} />
                     ) : (
                       <>
-                        <ChevronUp size={15} color={colors.accent.primaryText} />
+                        <ChevronUp size={15} color={colors.brand.accent} />
                         <Text style={styles.earlierText}>Load earlier messages</Text>
                       </>
                     )}
@@ -249,9 +251,9 @@ export default function RoomChatScreen() {
             }
             ListEmptyComponent={
               <SoftGradientSurface
-                colors={gradients.studioSurface.colors}
-                start={gradients.studioSurface.start}
-                end={gradients.studioSurface.end}
+                colors={gradients.stagePlum.colors}
+                start={gradients.stagePlum.start}
+                end={gradients.stagePlum.end}
                 borderRadius={radii.xl}
                 style={styles.emptyCard}
               >
@@ -259,7 +261,7 @@ export default function RoomChatScreen() {
                   <MessageSquare
                     size={24}
                     strokeWidth={iconTokens.strokeWidth}
-                    color={colors.accent.primaryText}
+                    color={colors.brand.accent}
                   />
                 </View>
                 <Text style={styles.stateTitle}>No chat messages yet</Text>
@@ -322,7 +324,7 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   statePad: {
     paddingHorizontal: layoutTokens.mobile.screenGutter,
@@ -347,19 +349,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.accent.border,
+    borderColor: colors.stage.border,
   },
   earlierText: {
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.accent.primaryText,
+    color: colors.stage.textPrimary,
   },
   emptyCard: {
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.stage.border,
     padding: spacing[3],
     alignItems: 'center',
     gap: spacing.compact,
@@ -367,17 +369,17 @@ const styles = StyleSheet.create({
   emptyOrb: {
     width: 56,
     height: 56,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.subtle,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(184, 13, 72, 0.24)',
     borderWidth: 1,
-    borderColor: colors.accent.border,
+    borderColor: 'rgba(232, 106, 74, 0.45)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   errorCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.38)',
     borderRadius: radii.xl,
     padding: spacing[3],
     alignItems: 'center',
@@ -385,11 +387,11 @@ const styles = StyleSheet.create({
   },
   stateTitle: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   stateBody: {
     ...typography.body,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
     textAlign: 'center',
   },
   retryBtn: {
@@ -398,13 +400,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   retryText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, CheckCircle2, History, RefreshCw, WifiOff } from 'lucide-react-native';
@@ -159,7 +160,8 @@ export default function GiftSelectionScreen() {
   const recentGifts = giftFeedQuery.data?.gifts ?? [];
 
   return (
-    <StudioBackdrop>
+    <StudioBackdrop variant="stage">
+      <StatusBar style="light" />
       <GiftsHeader
         balance={balance}
         onBack={() =>
@@ -172,13 +174,13 @@ export default function GiftSelectionScreen() {
 
       {isLoading ? (
         <View style={styles.centerBox}>
-          <ActivityIndicator size="large" color={colors.accent.primaryText} />
+          <ActivityIndicator size="large" color={colors.brand.accent} />
           <Text style={styles.loadingText}>Loading gift showcase...</Text>
         </View>
       ) : firstError ? (
         <View style={styles.statePad}>
           <View style={styles.errorCard}>
-            <WifiOff size={24} color={colors.status.danger} />
+            <WifiOff size={24} color="#FCA5A5" />
             <Text style={styles.stateTitle}>Could not load gifts</Text>
             <Text style={styles.stateBody}>{getErrorMessage(firstError)}</Text>
             <Pressable
@@ -191,7 +193,7 @@ export default function GiftSelectionScreen() {
               accessibilityRole="button"
               style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
             >
-              <RefreshCw size={15} color={colors.text.primary} />
+              <RefreshCw size={15} color={colors.brand.onPrimary} />
               <Text style={styles.retryText}>Retry</Text>
             </Pressable>
           </View>
@@ -204,22 +206,22 @@ export default function GiftSelectionScreen() {
             <RefreshControl
               refreshing={isRefreshing}
               onRefresh={() => void handleRefresh()}
-              tintColor={colors.accent.primaryText}
-              colors={[colors.accent.primary, colors.accent.secondary]}
-              progressBackgroundColor={colors.bg.elevated}
+              tintColor={colors.brand.accent}
+              colors={[colors.brand.primary, colors.brand.accent]}
+              progressBackgroundColor={colors.stage.elevated}
             />
           }
         >
           {sentNotice ? (
             <View style={styles.successBanner}>
-              <CheckCircle2 size={16} strokeWidth={iconTokens.strokeWidth} color={colors.status.live} />
+              <CheckCircle2 size={16} strokeWidth={iconTokens.strokeWidth} color="#6EE7B7" />
               <Text style={styles.successText}>{sentNotice}</Text>
             </View>
           ) : null}
 
           {sendMutation.isError && !confirmOpen ? (
             <View style={styles.errorBanner}>
-              <AlertCircle size={16} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
+              <AlertCircle size={16} strokeWidth={iconTokens.strokeWidth} color="#FCA5A5" />
               <Text style={styles.errorBannerText}>{getErrorMessage(sendMutation.error)}</Text>
             </View>
           ) : null}
@@ -246,7 +248,7 @@ export default function GiftSelectionScreen() {
                 accessibilityRole="button"
                 style={({ pressed }) => [styles.historyLinkPill, pressed && styles.pressed]}
               >
-                <History size={12} color={colors.accent.primaryText} />
+                <History size={12} color={colors.brand.accent} />
                 <Text style={styles.historyLinkText}>My Gift History</Text>
               </Pressable>
             </View>
@@ -341,16 +343,16 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   statePad: {
     paddingHorizontal: layoutTokens.mobile.screenGutter,
     paddingTop: spacing[3],
   },
   errorCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.38)',
     borderRadius: radii.xl,
     padding: spacing[3],
     alignItems: 'center',
@@ -358,11 +360,11 @@ const styles = StyleSheet.create({
   },
   stateTitle: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   stateBody: {
     ...typography.body,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
     textAlign: 'center',
   },
   retryBtn: {
@@ -371,13 +373,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   retryText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   scroll: {
     paddingHorizontal: layoutTokens.mobile.screenGutter,
@@ -395,7 +397,7 @@ const styles = StyleSheet.create({
   },
   sectionLabel: {
     ...typography.overline,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   historyLinkPill: {
     flexDirection: 'row',
@@ -403,22 +405,22 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
   },
   historyLinkText: {
     ...typography.micro,
-    color: colors.accent.primaryText,
+    color: '#FFE4EC',
   },
   successBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: colors.status.liveSubtle,
+    backgroundColor: 'rgba(21, 128, 61, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.liveBorder,
+    borderColor: 'rgba(110, 231, 183, 0.4)',
     borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 10,
@@ -427,15 +429,15 @@ const styles = StyleSheet.create({
     flex: 1,
     ...typography.caption,
     fontWeight: fontWeights.bold,
-    color: colors.status.live,
+    color: '#6EE7B7',
   },
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: colors.status.dangerSubtle,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.38)',
     borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 10,
@@ -443,7 +445,7 @@ const styles = StyleSheet.create({
   errorBannerText: {
     flex: 1,
     ...typography.caption,
-    color: colors.status.danger,
+    color: '#FCA5A5',
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

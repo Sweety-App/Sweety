@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle } from 'lucide-react-native';
@@ -64,7 +65,8 @@ export default function SpeakerRequestsScreen() {
   const isBusyAny = approveMutation.isPending || rejectMutation.isPending;
 
   return (
-    <StudioBackdrop>
+    <StudioBackdrop variant="stage">
+      <StatusBar style="light" />
       <SpeakerRequestsHeader
         openSeats={openSeats}
         maxSpeakers={maxSpeakers}
@@ -78,14 +80,14 @@ export default function SpeakerRequestsScreen() {
 
       {actionError ? (
         <View style={styles.errorBanner}>
-          <AlertCircle size={15} strokeWidth={iconTokens.strokeWidth} color={colors.status.danger} />
+          <AlertCircle size={15} strokeWidth={iconTokens.strokeWidth} color="#FCA5A5" />
           <Text style={styles.errorBannerText}>{actionError}</Text>
         </View>
       ) : null}
 
       {requestsQuery.isPending ? (
         <View style={styles.centerBox}>
-          <ActivityIndicator size="large" color={colors.accent.primaryText} />
+          <ActivityIndicator size="large" color={colors.brand.accent} />
           <Text style={styles.loadingText}>Checking hand-raise queue...</Text>
         </View>
       ) : requestsQuery.isError ? (
@@ -125,9 +127,9 @@ export default function SpeakerRequestsScreen() {
             <RefreshControl
               refreshing={requestsQuery.isRefetching}
               onRefresh={invalidateAll}
-              tintColor={colors.accent.primaryText}
-              colors={[colors.accent.primary, colors.accent.secondary]}
-              progressBackgroundColor={colors.bg.elevated}
+              tintColor={colors.brand.accent}
+              colors={[colors.brand.primary, colors.brand.accent]}
+              progressBackgroundColor={colors.stage.elevated}
             />
           }
           ListEmptyComponent={<SpeakerRequestsEmptyIllustration />}
@@ -144,9 +146,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: colors.status.dangerSubtle,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.38)',
     borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 9,
@@ -154,7 +156,7 @@ const styles = StyleSheet.create({
   errorBannerText: {
     flex: 1,
     ...typography.caption,
-    color: colors.status.danger,
+    color: '#FCA5A5',
   },
   centerBox: {
     flex: 1,
@@ -164,7 +166,7 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   listPad: {
     paddingHorizontal: layoutTokens.mobile.screenGutter,

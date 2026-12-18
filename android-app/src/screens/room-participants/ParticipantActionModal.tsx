@@ -167,10 +167,10 @@ export function ParticipantActionModal({
   const canModerate = myRole === 'host' || myRole === 'moderator';
   const showModeration = Boolean(
     selected &&
-      canModerate &&
-      selected.userId !== currentUserId &&
-      selected.role !== 'host' &&
-      (myRole === 'host' || selected.role !== 'moderator'),
+    canModerate &&
+    selected.userId !== currentUserId &&
+    selected.role !== 'host' &&
+    (myRole === 'host' || selected.role !== 'moderator'),
   );
 
   return (
@@ -209,7 +209,7 @@ export function ParticipantActionModal({
                     accessibilityLabel="Close participant sheet"
                     style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
                   >
-                    <X size={19} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+                    <X size={19} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textPrimary} />
                   </Pressable>
                 </View>
 
@@ -219,7 +219,7 @@ export function ParticipantActionModal({
                 >
                   <ActionRowBtn
                     label="View Profile"
-                    icon={<User size={16} color={colors.accent.primaryText} />}
+                    icon={<User size={16} color={colors.brand.accent} />}
                     onPress={() => onViewProfile(selected.userId)}
                   />
 
@@ -228,18 +228,18 @@ export function ParticipantActionModal({
                       <ActionRowBtn
                         label="Send Gift"
                         tone="accent"
-                        icon={<Gift size={16} color={colors.accent.highlight} />}
+                        icon={<Gift size={16} color={colors.status.coins} />}
                         onPress={() => onSendGift(selected.userId)}
                       />
                       <ActionRowBtn
                         label="Report User"
-                        icon={<Flag size={16} color={colors.text.secondary} />}
+                        icon={<Flag size={16} color={colors.stage.textSecondary} />}
                         onPress={() => onReportUser(selected)}
                       />
                       <ActionRowBtn
                         label="Block User"
                         tone="danger"
-                        icon={<Ban size={16} color={colors.status.danger} />}
+                        icon={<Ban size={16} color="#FCA5A5" />}
                         onPress={() => onRequestConfirm('block')}
                       />
                     </>
@@ -250,14 +250,14 @@ export function ParticipantActionModal({
                       <Text style={styles.modEyebrow}>MODERATION</Text>
 
                       {selected.role === 'listener' &&
-                      selected.hasPendingSpeakerRequest &&
-                      selected.pendingSpeakerRequestId ? (
+                        selected.hasPendingSpeakerRequest &&
+                        selected.pendingSpeakerRequestId ? (
                         <>
                           <ActionRowBtn
                             label="Approve Speaker Request"
                             tone="primary"
                             loading={approving}
-                            icon={<Check size={16} color={colors.text.primary} />}
+                            icon={<Check size={16} color={colors.brand.onPrimary} />}
                             onPress={() =>
                               onApproveSpeakerRequest(selected.pendingSpeakerRequestId!)
                             }
@@ -275,7 +275,7 @@ export function ParticipantActionModal({
                           label="Promote to Speaker"
                           tone="primary"
                           loading={updatingRole}
-                          icon={<Mic size={16} color={colors.text.primary} />}
+                          icon={<Mic size={16} color={colors.brand.onPrimary} />}
                           onPress={() => onPromoteSpeaker(selected.userId)}
                         />
                       ) : (
@@ -394,15 +394,15 @@ export function ParticipantActionModal({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: colors.bg.overlay,
+    backgroundColor: colors.stage.overlay,
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderTopLeftRadius: radii.sheet,
     borderTopRightRadius: radii.sheet,
     borderTopWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.stage.border,
     paddingHorizontal: spacing[2],
     paddingTop: spacing[1],
     paddingBottom: spacing[4],
@@ -412,8 +412,8 @@ const styles = StyleSheet.create({
   handleBar: {
     width: 40,
     height: 4,
-    borderRadius: radii.full,
-    backgroundColor: colors.border.default,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.border,
     alignSelf: 'center',
   },
   sheetHeader: {
@@ -431,29 +431,29 @@ const styles = StyleSheet.create({
   sheetAvatar: {
     width: 44,
     height: 44,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1.5,
-    borderColor: colors.accent.border,
-    backgroundColor: colors.bg.elevated,
+    borderColor: colors.brand.primary,
+    backgroundColor: colors.stage.chip,
   },
   copy: {
     flex: 1,
   },
   sheetTitle: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   sheetSub: {
     ...typography.caption,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   closeBtn: {
     width: 40,
     height: 40,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -465,12 +465,12 @@ const styles = StyleSheet.create({
     marginTop: 4,
     paddingTop: spacing.compact,
     borderTopWidth: 1,
-    borderTopColor: colors.border.subtle,
+    borderTopColor: colors.stage.border,
     gap: 8,
   },
   modEyebrow: {
     ...typography.overline,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   actionBtn: {
     minHeight: layoutTokens.mobile.minTouchTarget,
@@ -482,50 +482,50 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing[2],
   },
   actionDefault: {
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.stage.border,
   },
   actionAccent: {
-    backgroundColor: colors.accent.highlightSubtle,
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
+    borderColor: 'rgba(245, 158, 11, 0.36)',
   },
   actionDanger: {
-    backgroundColor: colors.status.dangerSubtle,
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
     borderWidth: 1,
-    borderColor: colors.status.dangerBorder,
+    borderColor: 'rgba(248, 113, 113, 0.42)',
   },
   actionText: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   actionTextPrimary: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   confirmOverlay: {
     flex: 1,
-    backgroundColor: colors.bg.overlay,
+    backgroundColor: colors.stage.overlay,
     justifyContent: 'center',
     padding: spacing[3],
   },
   confirmCard: {
-    backgroundColor: colors.bg.surface,
+    backgroundColor: colors.stage.elevated,
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.stage.border,
     borderRadius: radii.xl,
     padding: spacing[3],
     gap: spacing.compact,
   },
   confirmTitle: {
     ...typography.h3,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   confirmBody: {
     ...typography.body,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   confirmActions: {
     flexDirection: 'row',
@@ -535,21 +535,21 @@ const styles = StyleSheet.create({
   cancelBtn: {
     flex: 1,
     minHeight: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.stage.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   cancelText: {
     ...typography.label,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   dangerConfirmBtn: {
     flex: 1,
     minHeight: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.status.danger,
     alignItems: 'center',
     justifyContent: 'center',
@@ -557,7 +557,7 @@ const styles = StyleSheet.create({
   confirmText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

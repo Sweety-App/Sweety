@@ -30,39 +30,39 @@ const STATE_CONFIG: Record<
 > = {
   connected: {
     label: 'Live Audio',
-    bg: colors.status.liveSubtle,
-    border: colors.status.liveBorder,
-    text: colors.status.live,
+    bg: 'rgba(232, 106, 74, 0.16)',
+    border: 'rgba(232, 106, 74, 0.42)',
+    text: '#E86A4A',
   },
   connecting: {
     label: 'Connecting...',
-    bg: colors.accent.subtle,
-    border: colors.accent.border,
-    text: colors.accent.primaryText,
+    bg: 'rgba(184, 13, 72, 0.22)',
+    border: 'rgba(217, 56, 90, 0.44)',
+    text: '#FFF9FB',
   },
   reconnecting: {
     label: 'Reconnecting...',
-    bg: colors.status.warningSubtle,
-    border: colors.status.warningBorder,
-    text: colors.accent.highlight,
+    bg: 'rgba(245, 158, 11, 0.16)',
+    border: 'rgba(245, 158, 11, 0.40)',
+    text: '#FCD34D',
   },
   ended: {
     label: 'Room Ended',
-    bg: colors.bg.subtle,
-    border: colors.border.subtle,
-    text: colors.text.secondary,
+    bg: colors.stage.chip,
+    border: colors.stage.border,
+    text: colors.stage.textSecondary,
   },
   failed: {
     label: 'Audio Disconnected',
-    bg: colors.status.dangerSubtle,
-    border: colors.status.dangerBorder,
-    text: colors.status.danger,
+    bg: 'rgba(185, 28, 28, 0.24)',
+    border: 'rgba(248, 113, 113, 0.42)',
+    text: '#FCA5A5',
   },
   disconnected: {
     label: 'Disconnected',
-    bg: colors.bg.subtle,
-    border: colors.border.subtle,
-    text: colors.text.muted,
+    bg: colors.stage.chip,
+    border: colors.stage.border,
+    text: colors.stage.textMuted,
   },
 };
 
@@ -124,8 +124,8 @@ export const ConnectionStatus = React.memo(function ConnectionStatus({
           accessibilityRole="button"
           accessibilityLabel="Retry audio connection"
         >
-          <RefreshCw size={12} strokeWidth={2} color={colors.accent.primaryText} />
-          <Text style={[styles.pillText, { color: colors.accent.primaryText }]}>
+          <RefreshCw size={12} strokeWidth={2} color="#FFF9FB" />
+          <Text style={[styles.pillText, { color: '#FFF9FB' }]}>
             {state === 'failed' ? 'Retry' : 'Connect'}
           </Text>
         </Pressable>
@@ -138,8 +138,8 @@ export const ConnectionStatus = React.memo(function ConnectionStatus({
           accessibilityRole="button"
           accessibilityLabel={`Audio output ${routeLabel}, tap to switch`}
         >
-          <RouteIcon size={12} strokeWidth={iconTokens.strokeWidth} color={colors.text.secondary} />
-          <Text style={[styles.pillText, { color: colors.text.secondary }]}>{routeLabel}</Text>
+          <RouteIcon size={12} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textSecondary} />
+          <Text style={[styles.pillText, { color: colors.stage.textSecondary }]}>{routeLabel}</Text>
         </Pressable>
       ) : null}
     </View>
@@ -160,16 +160,16 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: spacing[1],
     paddingVertical: 4,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1,
   },
   retryPill: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.border,
+    backgroundColor: colors.brand.primary,
+    borderColor: colors.brand.heroEnd,
   },
   routePill: {
-    backgroundColor: colors.bg.elevated,
-    borderColor: colors.border.subtle,
+    backgroundColor: colors.stage.chip,
+    borderColor: colors.stage.border,
   },
   pillText: {
     ...typography.micro,

@@ -7,13 +7,14 @@ import { getPresetAvatar } from '@/constants/avatars';
 import { getPresetRoomCover } from '@/constants/covers';
 import { getRoomAvailability, type RoomListItem } from '@/types/api';
 import {
+  brandColors,
   categoryPalette,
   colors,
   fontWeights,
-  gradients,
   iconTokens,
   motion,
   radii,
+  shadows,
   spacing,
   tabularNums,
   typography,
@@ -25,8 +26,8 @@ export interface DiscoverRoomCardProps {
 }
 
 /**
- * Social-first Discover stage card displaying cover artwork tint, animated audio waveform,
- * host identity, category, language, live metrics, and stage availability.
+ * Light-mode Tweo Discover room card with crisp white container, optional cover banner,
+ * live audio indicator, host identity, metrics, and seat availability.
  */
 export const DiscoverRoomCard = React.memo(function DiscoverRoomCard({
   room,
@@ -36,7 +37,6 @@ export const DiscoverRoomCard = React.memo(function DiscoverRoomCard({
   const cover = getPresetRoomCover(room.coverImageId);
   const availability = getRoomAvailability(room);
   const hostAvatar = getPresetAvatar(room.host.avatarId);
-  const cardColors = cover?.gradient ?? gradients.studioSurface.colors;
 
   return (
     <Pressable
@@ -45,58 +45,87 @@ export const DiscoverRoomCard = React.memo(function DiscoverRoomCard({
       accessibilityLabel={`Preview live room ${room.title} hosted by ${room.host.displayName}`}
       style={({ pressed }) => [styles.outer, pressed && styles.pressed]}
     >
-      <SoftGradientSurface
-        colors={cardColors}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        borderRadius={radii.lg}
-        style={[styles.card, cover ? { borderColor: cover.borderColor } : null]}
-      >
-        <View style={styles.topRow}>
-          <View style={styles.metaPills}>
-            <View
-              style={[
-                styles.categoryBadge,
-                { backgroundColor: palette.tint, borderColor: palette.border },
-              ]}
-            >
-              <Text style={[styles.categoryText, { color: palette.accent }]}>
-                {room.category.toUpperCase()}
-              </Text>
-            </View>
-
-            {room.language ? (
-              <View style={styles.langPill}>
-                <Globe size={11} strokeWidth={iconTokens.strokeWidth} color={colors.text.secondary} />
-                <Text style={styles.langText}>{room.language}</Text>
+      <View style={styles.card}>
+        {cover ? (
+          <SoftGradientSurface
+            colors={cover.gradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            borderRadius={radii.sm}
+            style={styles.coverStrip}
+          >
+            <View style={styles.coverLeft}>
+              <View style={styles.coverLivePill}>
+                <AudioWaveform
+                  active
+                  barCount={3}
+                  height={11}
+                  barWidth={2.5}
+                  gap={2}
+                  activeColor={brandColors.accent}
+                />
+                <Text style={styles.coverLiveText}>LIVE</Text>
               </View>
-            ) : null}
-
-            {(room.friendCountInRoom ?? 0) > 0 ? (
-              <View style={styles.friendPill}>
-                <Users size={11} strokeWidth={2} color={colors.accent.secondary} />
-                <Text style={[styles.friendText, tabularNums]}>
-                  {room.friendCountInRoom} {room.friendCountInRoom === 1 ? 'friend' : 'friends'}
+              <Text style={styles.coverCatText}>{room.category.toUpperCase()}</Text>
+            </View>
+            {room.language ? <Text style={styles.coverLangText}>{room.language}</Text> : null}
+          </SoftGradientSurface>
+        ) : (
+          <View style={styles.topRow}>
+            <View style={styles.metaPills}>
+              <View
+                style={[
+                  styles.categoryBadge,
+                  { backgroundColor: palette.tint, borderColor: palette.border },
+                ]}
+              >
+                <Text style={[styles.categoryText, { color: palette.accent }]}>
+                  {room.category.toUpperCase()}
                 </Text>
               </View>
-            ) : null}
-          </View>
 
-          <View style={styles.liveMeter}>
-            <AudioWaveform
-              active
-              barCount={3}
-              height={13}
-              barWidth={2.5}
-              gap={2}
-              activeColor={colors.status.live}
-            />
+              {room.language ? (
+                <View style={styles.langPill}>
+                  <Globe size={11} strokeWidth={iconTokens.strokeWidth} color={colors.text.muted} />
+                  <Text style={styles.langText}>{room.language}</Text>
+                </View>
+              ) : null}
+
+              {(room.friendCountInRoom ?? 0) > 0 ? (
+                <View style={styles.friendPill}>
+                  <Users size={11} strokeWidth={2} color={brandColors.secondaryText} />
+                  <Text style={[styles.friendText, tabularNums]}>
+                    {room.friendCountInRoom} {room.friendCountInRoom === 1 ? 'friend' : 'friends'}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            <View style={styles.liveMeter}>
+              <AudioWaveform
+                active
+                barCount={3}
+                height={13}
+                barWidth={2.5}
+                gap={2}
+                activeColor={colors.status.live}
+              />
+            </View>
           </View>
-        </View>
+        )}
 
         <Text numberOfLines={2} style={styles.title}>
           {room.title}
         </Text>
+
+        {cover && (room.friendCountInRoom ?? 0) > 0 ? (
+          <View style={[styles.friendPill, styles.friendPillInline]}>
+            <Users size={11} strokeWidth={2} color={brandColors.secondaryText} />
+            <Text style={[styles.friendText, tabularNums]}>
+              {room.friendCountInRoom} {room.friendCountInRoom === 1 ? 'friend' : 'friends'} inside
+            </Text>
+          </View>
+        ) : null}
 
         <View style={styles.bottomRow}>
           <View style={styles.hostRow}>
@@ -114,13 +143,13 @@ export const DiscoverRoomCard = React.memo(function DiscoverRoomCard({
           <View style={styles.metricsCol}>
             <View style={styles.statBadges}>
               <View style={styles.statBadge}>
-                <Mic size={12} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+                <Mic size={12} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />
                 <Text style={[styles.statText, tabularNums]}>
                   {room.speakerCount}/{room.maxSpeakers}
                 </Text>
               </View>
               <View style={styles.statBadge}>
-                <Headphones size={12} strokeWidth={iconTokens.strokeWidth} color={colors.status.live} />
+                <Headphones size={12} strokeWidth={iconTokens.strokeWidth} color={brandColors.accent} />
                 <Text style={[styles.statText, tabularNums]}>
                   {room.participantCount}/{room.maxParticipants}
                 </Text>
@@ -136,28 +165,64 @@ export const DiscoverRoomCard = React.memo(function DiscoverRoomCard({
               >
                 {availability.label}
               </Text>
-              <ArrowUpRight size={13} strokeWidth={2.2} color={colors.text.secondary} />
+              <ArrowUpRight size={13} strokeWidth={2.2} color={colors.text.muted} />
             </View>
           </View>
         </View>
-      </SoftGradientSurface>
+      </View>
     </Pressable>
   );
 });
 
 const styles = StyleSheet.create({
   outer: {
-    borderRadius: radii.lg,
+    borderRadius: radii.md,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,
     transform: [{ scale: motion.pressFeedback.scale }],
   },
   card: {
+    backgroundColor: colors.bg.surface,
+    borderRadius: radii.md,
     borderWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.border.subtle,
     padding: spacing[2],
     gap: spacing.compact,
+    ...shadows.card,
+  },
+  coverStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.compact,
+    paddingVertical: 7,
+  },
+  coverLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  coverLivePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(20, 11, 18, 0.56)',
+    borderRadius: radii.md,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  coverLiveText: {
+    ...typography.micro,
+    color: '#FFF9FB',
+  },
+  coverCatText: {
+    ...typography.micro,
+    color: '#FFF9FB',
+  },
+  coverLangText: {
+    ...typography.micro,
+    color: 'rgba(255, 249, 251, 0.85)',
   },
   topRow: {
     flexDirection: 'row',
@@ -174,8 +239,8 @@ const styles = StyleSheet.create({
   },
   categoryBadge: {
     borderWidth: 1,
-    borderRadius: radii.full,
-    paddingHorizontal: 8,
+    borderRadius: radii.md,
+    paddingHorizontal: 9,
     paddingVertical: 3,
   },
   categoryText: {
@@ -185,9 +250,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: radii.full,
-    paddingHorizontal: 7,
+    backgroundColor: colors.bg.subtle,
+    borderRadius: radii.md,
+    paddingHorizontal: 8,
     paddingVertical: 3,
   },
   langText: {
@@ -198,22 +263,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: colors.accent.secondarySubtle,
+    backgroundColor: brandColors.secondaryBg,
     borderWidth: 1,
-    borderColor: colors.accent.secondaryBorder,
-    borderRadius: radii.full,
-    paddingHorizontal: 7,
+    borderColor: brandColors.secondaryBorder,
+    borderRadius: radii.md,
+    paddingHorizontal: 8,
     paddingVertical: 3,
+  },
+  friendPillInline: {
+    alignSelf: 'flex-start',
   },
   friendText: {
     ...typography.micro,
-    color: colors.accent.secondary,
+    color: brandColors.secondaryText,
   },
   liveMeter: {
-    width: 28,
+    width: 30,
     height: 24,
-    borderRadius: radii.full,
-    backgroundColor: 'rgba(11, 7, 21, 0.5)',
+    borderRadius: radii.md,
+    backgroundColor: colors.status.liveSubtle,
     borderWidth: 1,
     borderColor: colors.status.liveBorder,
     alignItems: 'center',
@@ -221,6 +289,7 @@ const styles = StyleSheet.create({
   },
   title: {
     ...typography.h3,
+    fontWeight: fontWeights.bold,
     color: colors.text.primary,
   },
   bottomRow: {
@@ -228,7 +297,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.compact,
-    paddingTop: 4,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: colors.border.subtle,
   },
   hostRow: {
     flex: 1,
@@ -237,12 +308,12 @@ const styles = StyleSheet.create({
     gap: spacing[1],
   },
   avatar: {
-    width: 34,
-    height: 34,
-    borderRadius: radii.full,
+    width: 36,
+    height: 36,
+    borderRadius: radii.md,
     borderWidth: 1.5,
-    borderColor: colors.border.default,
-    backgroundColor: colors.bg.elevated,
+    borderColor: colors.border.subtle,
+    backgroundColor: colors.bg.subtle,
   },
   hostTextCol: {
     flex: 1,
@@ -269,10 +340,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(11, 7, 21, 0.45)',
-    borderRadius: radii.full,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
+    backgroundColor: colors.bg.subtle,
+    borderRadius: radii.md,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
   },
   statText: {
     ...typography.micro,
@@ -288,9 +359,9 @@ const styles = StyleSheet.create({
     ...typography.caption,
     fontSize: 11,
     fontWeight: fontWeights.semibold,
-    color: colors.status.live,
+    color: brandColors.primary,
   },
   availabilityFull: {
-    color: colors.accent.highlight,
+    color: colors.status.danger,
   },
 });

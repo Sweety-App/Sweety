@@ -105,9 +105,9 @@ export function LiveRoomGiftToast({
         style={({ pressed }) => [styles.pressWrap, pressed && styles.pressed]}
       >
         <SoftGradientSurface
-          colors={gradients.stageAurora.colors}
-          start={gradients.stageAurora.start}
-          end={gradients.stageAurora.end}
+          colors={gradients.stagePlum.colors}
+          start={gradients.stagePlum.start}
+          end={gradients.stagePlum.end}
           borderRadius={radii.xl}
           style={styles.card}
         >
@@ -146,7 +146,7 @@ export function LiveRoomGiftToast({
             accessibilityLabel="Dismiss gift notification"
             style={styles.closeBtn}
           >
-            <X size={15} color={colors.text.secondary} />
+            <X size={15} color={colors.stage.textSecondary} />
           </Pressable>
         </SoftGradientSurface>
       </Pressable>
@@ -160,7 +160,7 @@ const styles = StyleSheet.create({
   },
   pressWrap: {
     borderRadius: radii.xl,
-    ...shadows.glowPurple,
+    ...shadows.glowBerry,
   },
   card: {
     flexDirection: 'row',
@@ -168,7 +168,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.compact,
     paddingVertical: 10,
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
+    borderColor: 'rgba(245, 158, 11, 0.42)',
     gap: 10,
   },
   leftArtwork: {
@@ -186,7 +186,7 @@ const styles = StyleSheet.create({
   eyebrow: {
     ...typography.micro,
     fontWeight: fontWeights.bold,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
     letterSpacing: 0.7,
   },
   senderRow: {
@@ -197,30 +197,30 @@ const styles = StyleSheet.create({
   senderAvatar: {
     width: 18,
     height: 18,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   headline: {
     flex: 1,
     ...typography.caption,
     fontSize: 13,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   qtyAccent: {
-    color: colors.accent.highlight,
+    color: '#FDE68A',
   },
   subline: {
     ...typography.caption,
     fontSize: 11,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   closeBtn: {
     width: 28,
     height: 28,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(11, 7, 21, 0.35)',
+    backgroundColor: 'rgba(20, 11, 18, 0.48)',
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

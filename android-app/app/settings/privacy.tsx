@@ -1,19 +1,28 @@
 import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { colors, fontWeights, radii, spacing, typography } from '@/constants/theme';
-import { PRIVACY_AUDIENCE, type PrivacyAudience, type PrivacySettings } from '@/types/api';
+import { ArrowLeft } from 'lucide-react-native';
+import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import { PrimaryButton, StateView, Toast } from '@/components/tweo';
 import { api, getErrorMessage } from '@/services/api';
 import {
-  AppButton,
-  ErrorState,
-  LoadingState,
-  ScreenHeader,
-  ScreenShell,
-  StatusBanner,
-} from '@/components/ui';
+  brandColors,
+  colors,
+  fontWeights,
+  iconTokens,
+  layoutTokens,
+  motion,
+  radii,
+  shadows,
+  spacing,
+  typography,
+} from '@/theme';
+import { PRIVACY_AUDIENCE, type PrivacyAudience, type PrivacySettings } from '@/types/api';
 
 export default function PrivacySettingsScreen() {
+  const router = useRouter();
   const queryClient = useQueryClient();
 
   const privacyQuery = useQuery({
@@ -62,6 +71,8 @@ export default function PrivacySettingsScreen() {
             <Pressable
               key={option}
               onPress={() => onChange(option)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: active }}
               style={[styles.optionBtn, active && styles.optionBtnActive]}
             >
               <Text style={[styles.optionText, active && styles.optionTextActive]}>
@@ -75,24 +86,44 @@ export default function PrivacySettingsScreen() {
   );
 
   return (
-    <ScreenShell>
-      <ScreenHeader title="Privacy" fallbackRoute="/settings" />
+    <StudioBackdrop>
+      <StatusBar style="dark" />
+      <View style={styles.header}>
+        <Pressable
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/settings'))}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
+        >
+          <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
+        </Pressable>
+        <View style={styles.headerCopy}>
+          <Text style={styles.headerTitle}>Privacy</Text>
+          <Text style={styles.headerSub}>Control who can message or invite you</Text>
+        </View>
+      </View>
 
       {privacyQuery.isPending || !draft ? (
-        <LoadingState rows={3} />
+        <View style={styles.statePad}>
+          <StateView kind="loading" rows={3} />
+        </View>
       ) : privacyQuery.isError ? (
-        <ErrorState
-          title="Could not load privacy settings"
-          message={getErrorMessage(privacyQuery.error)}
-          onRetry={() => void privacyQuery.refetch()}
-        />
+        <View style={styles.statePad}>
+          <StateView
+            kind="error"
+            title="Could not load privacy settings"
+            body={getErrorMessage(privacyQuery.error)}
+            actionLabel="Retry"
+            onAction={() => void privacyQuery.refetch()}
+          />
+        </View>
       ) : (
-        <ScrollView contentContainerStyle={styles.scroll}>
+        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scroll}>
           {saveMutation.isError ? (
-            <StatusBanner tone="danger" message={getErrorMessage(saveMutation.error)} />
+            <Toast tone="error" message={getErrorMessage(saveMutation.error)} />
           ) : null}
           {saveMutation.isSuccess && !isDirty ? (
-            <StatusBanner tone="live" message="Privacy preferences updated." />
+            <Toast tone="success" message="Privacy preferences updated." />
           ) : null}
 
           {renderAudienceSelector(
@@ -119,45 +150,84 @@ export default function PrivacySettingsScreen() {
             <Switch
               value={draft.showActiveStatus}
               onValueChange={(showActiveStatus) => setDraft({ ...draft, showActiveStatus })}
-              trackColor={{ false: colors.border.default, true: colors.accent.primary }}
-              thumbColor={colors.bg.surface}
+              trackColor={{ false: colors.border.default, true: brandColors.primary }}
+              thumbColor={brandColors.onPrimary}
             />
           </View>
 
-          <AppButton
+          <PrimaryButton
             label="Save Preferences"
             size="lg"
+            gradient
             disabled={!isDirty}
             loading={saveMutation.isPending}
             onPress={() => saveMutation.mutate(draft)}
           />
         </ScrollView>
       )}
-    </ScreenShell>
+    </StudioBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.compact,
+    paddingHorizontal: layoutTokens.mobile.screenGutter,
+    paddingTop: spacing[1],
+    paddingBottom: spacing.compact,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border.subtle,
+    backgroundColor: colors.bg.canvas,
+  },
+  backBtn: {
+    width: layoutTokens.mobile.minTouchTarget,
+    height: layoutTokens.mobile.minTouchTarget,
+    borderRadius: radii.md,
+    backgroundColor: colors.bg.surface,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadows.card,
+  },
+  headerCopy: {
+    flex: 1,
+    gap: 1,
+  },
+  headerTitle: {
+    ...typography.h2,
+    color: colors.text.primary,
+  },
+  headerSub: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
+  statePad: {
+    padding: layoutTokens.mobile.screenGutter,
+  },
   scroll: {
-    padding: spacing[2],
+    padding: layoutTokens.mobile.screenGutter,
     gap: spacing[2],
+    paddingBottom: spacing[6],
   },
   block: {
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.lg,
+    borderRadius: radii.xl,
     padding: spacing[2],
     gap: spacing[1],
+    ...shadows.card,
   },
   blockTitle: {
-    fontSize: typography.label.fontSize,
-    fontWeight: fontWeights.semibold,
+    ...typography.label,
+    fontWeight: fontWeights.bold,
     color: colors.text.primary,
   },
   blockDesc: {
-    fontSize: typography.caption.fontSize,
-    lineHeight: typography.caption.lineHeight,
+    ...typography.caption,
     color: colors.text.secondary,
   },
   optionsRow: {
@@ -167,38 +237,43 @@ const styles = StyleSheet.create({
   },
   optionBtn: {
     flex: 1,
-    height: 40,
+    minHeight: 42,
     borderRadius: radii.md,
     backgroundColor: colors.bg.subtle,
     borderWidth: 1,
-    borderColor: colors.border.default,
+    borderColor: colors.border.subtle,
     alignItems: 'center',
     justifyContent: 'center',
   },
   optionBtnActive: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.primary,
+    backgroundColor: brandColors.primary,
+    borderColor: brandColors.primary,
   },
   optionText: {
-    fontSize: typography.body.fontSize,
-    fontWeight: fontWeights.medium,
+    ...typography.caption,
+    fontWeight: fontWeights.semibold,
     color: colors.text.secondary,
   },
   optionTextActive: {
-    color: colors.accent.primary,
+    color: brandColors.onPrimary,
+    fontWeight: fontWeights.bold,
   },
   switchBlock: {
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
-    borderRadius: radii.lg,
+    borderRadius: radii.xl,
     padding: spacing[2],
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing[2],
+    ...shadows.card,
   },
   switchCopy: {
     flex: 1,
     gap: 2,
+  },
+  pressed: {
+    opacity: motion.pressFeedback.opacity,
   },
 });

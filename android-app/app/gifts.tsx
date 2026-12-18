@@ -11,6 +11,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import {
@@ -207,6 +208,7 @@ export default function GiftCatalogueAndHistoryScreen() {
 
   return (
     <StudioBackdrop>
+      <StatusBar style="dark" />
       <View style={styles.header}>
         <Pressable
           onPress={() =>
@@ -317,7 +319,7 @@ export default function GiftCatalogueAndHistoryScreen() {
                   onPress={() => void giftsQuery.refetch()}
                   style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
                 >
-                  <RefreshCw size={15} color={colors.text.primary} />
+                  <RefreshCw size={15} color={colors.brand.onPrimary} />
                   <Text style={styles.retryText}>Retry</Text>
                 </Pressable>
               </View>
@@ -337,7 +339,9 @@ export default function GiftCatalogueAndHistoryScreen() {
                     void categoriesQuery.refetch();
                     void giftsQuery.refetch();
                   }}
-                  tintColor={colors.accent.primaryText}
+                  tintColor={colors.brand.primary}
+                  colors={[colors.brand.primary, colors.brand.accent]}
+                  progressBackgroundColor={colors.bg.surface}
                 />
               }
               ListFooterComponent={
@@ -353,13 +357,13 @@ export default function GiftCatalogueAndHistoryScreen() {
                     style={({ pressed }) => [styles.footerCtaWrap, pressed && styles.pressed]}
                   >
                     <SoftGradientSurface
-                      colors={gradients.brandPulse.colors}
-                      start={gradients.brandPulse.start}
-                      end={gradients.brandPulse.end}
-                      borderRadius={radii.full}
+                      colors={gradients.heroBerry.colors}
+                      start={gradients.heroBerry.start}
+                      end={gradients.heroBerry.end}
+                      borderRadius={radii.md}
                       style={styles.footerCtaBtn}
                     >
-                      <Gift size={17} color={colors.text.primary} />
+                      <Gift size={17} color={colors.brand.onPrimary} />
                       <Text style={styles.footerCtaText}>
                         {activeRoom ? 'Send Gift in Current Room' : 'Find a Room to Send Gifts'}
                       </Text>
@@ -409,7 +413,7 @@ export default function GiftCatalogueAndHistoryScreen() {
                     onPress={() => void historyQuery.refetch()}
                     style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
                   >
-                    <RefreshCw size={15} color={colors.text.primary} />
+                    <RefreshCw size={15} color={colors.brand.onPrimary} />
                     <Text style={styles.retryText}>Retry</Text>
                   </Pressable>
                 </View>
@@ -434,7 +438,9 @@ export default function GiftCatalogueAndHistoryScreen() {
                 <RefreshControl
                   refreshing={historyQuery.isRefetching && !historyQuery.isFetchingNextPage}
                   onRefresh={() => void historyQuery.refetch()}
-                  tintColor={colors.accent.primaryText}
+                  tintColor={colors.brand.primary}
+                  colors={[colors.brand.primary, colors.brand.accent]}
+                  progressBackgroundColor={colors.bg.surface}
                 />
               }
               ListFooterComponent={
@@ -582,7 +588,7 @@ const styles = StyleSheet.create({
   backBtn: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
@@ -607,7 +613,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 12,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.highlightSubtle,
     borderWidth: 1,
     borderColor: colors.accent.highlightBorder,
@@ -626,7 +632,7 @@ const styles = StyleSheet.create({
   tabBtn: {
     flex: 1,
     minHeight: 40,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
@@ -634,8 +640,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   tabBtnActive: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.primary,
+    backgroundColor: colors.brand.primary,
+    borderColor: colors.brand.primary,
   },
   tabText: {
     ...typography.caption,
@@ -643,7 +649,7 @@ const styles = StyleSheet.create({
     color: colors.text.secondary,
   },
   tabTextActive: {
-    color: colors.accent.primaryText,
+    color: colors.brand.onPrimary,
     fontWeight: fontWeights.bold,
   },
   categoryBar: {
@@ -654,7 +660,7 @@ const styles = StyleSheet.create({
   categoryChip: {
     minHeight: 34,
     paddingHorizontal: 12,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
@@ -716,13 +722,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: spacing[2],
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   retryText: {
     ...typography.label,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   listContent: {
     paddingHorizontal: layoutTokens.mobile.screenGutter,
@@ -742,6 +748,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.compact,
+    ...shadows.card,
   },
   historyRow: {
     backgroundColor: colors.bg.surface,
@@ -752,6 +759,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.compact,
+    ...shadows.card,
   },
   giftCopy: {
     flex: 1,
@@ -772,7 +780,7 @@ const styles = StyleSheet.create({
     gap: 3,
     paddingHorizontal: 6,
     paddingVertical: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.highlightSubtle,
   },
   featuredTagText: {
@@ -802,7 +810,7 @@ const styles = StyleSheet.create({
   miniAvatar: {
     width: 18,
     height: 18,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   costPill: {
     flexDirection: 'row',
@@ -810,7 +818,7 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     borderWidth: 1,
     borderColor: colors.accent.highlightBorder,
@@ -833,7 +841,7 @@ const styles = StyleSheet.create({
   footerCtaText: {
     ...typography.label,
     fontWeight: fontWeights.extrabold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   footerSpinner: {
     paddingVertical: spacing[2],
@@ -841,7 +849,7 @@ const styles = StyleSheet.create({
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(6, 3, 14, 0.78)',
+    backgroundColor: colors.bg.overlay,
     justifyContent: 'flex-end',
   },
   modalSheet: {
@@ -849,7 +857,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: radii.sheet,
     borderTopRightRadius: radii.sheet,
     borderTopWidth: 1,
-    borderColor: colors.border.glass,
+    borderColor: colors.border.subtle,
     padding: spacing[2],
     paddingBottom: spacing[4],
     gap: spacing.compact,
@@ -867,7 +875,7 @@ const styles = StyleSheet.create({
   modalCloseBtn: {
     width: 34,
     height: 34,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.elevated,
     alignItems: 'center',
     justifyContent: 'center',
@@ -935,7 +943,7 @@ const styles = StyleSheet.create({
   },
   linkedLedgerBtn: {
     minHeight: 46,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.subtle,
     borderWidth: 1,
     borderColor: colors.accent.border,

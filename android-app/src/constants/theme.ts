@@ -1,15 +1,14 @@
 import { colors } from '@/theme/colors';
 import { radii, spacing } from '@/theme/spacing';
-import { typography } from '@/theme/typography';
 
 export {
+  brandColors,
   categoryPalette,
   colors,
   fontFamilies,
   fontWeights,
   glass,
   gradients,
-  type GradientPreset,
   iconTokens,
   layoutTokens,
   mobileNavigation,
@@ -17,69 +16,74 @@ export {
   radii,
   shadows,
   spacing,
+  stageColors,
   tabularNums,
   typography,
 } from '@/theme';
 
-/**
- * Legacy compatibility tokens for unmigrated callers in `src/components/ui.tsx`.
- * Screen-specific redesigned UI modules should consume `@/theme` directly without
- * routing visuals through global button/input token tables.
- */
 export const buttonTokens = {
   sizes: {
-    sm: { height: 36, paddingHorizontal: spacing.compact, fontSize: typography.caption.fontSize },
-    md: { height: 44, paddingHorizontal: spacing[2], fontSize: typography.label.fontSize },
-    lg: { height: 48, paddingHorizontal: spacing[3], fontSize: typography.bodyLg.fontSize },
+    sm: { height: 40, minHeight: 40, paddingHorizontal: spacing.compact, paddingVertical: 8, fontSize: 13 },
+    md: { height: 46, minHeight: 46, paddingHorizontal: spacing[2], paddingVertical: 10, fontSize: 15 },
+    lg: { height: 52, minHeight: 52, paddingHorizontal: spacing[3], paddingVertical: 12, fontSize: 15 },
   },
   variants: {
     primary: {
-      bg: colors.accent.primary,
-      bgPressed: colors.accent.primaryPressed,
-      text: colors.accent.textOnAccent,
-      border: colors.accent.primary,
+      bg: colors.brand.primary,
+      bgPressed: colors.brand.primaryPressed,
+      text: colors.brand.onPrimary,
+      border: colors.brand.primary,
     },
     secondary: {
-      bg: colors.bg.elevated,
-      bgPressed: colors.bg.surfaceAlt,
-      text: colors.text.primary,
-      border: colors.border.default,
+      bg: colors.brand.secondaryBg,
+      bgPressed: '#F1D4DF',
+      text: colors.brand.secondaryText,
+      border: colors.brand.secondaryBorder,
     },
     subtle: {
       bg: colors.bg.subtle,
-      bgPressed: colors.bg.elevated,
+      bgPressed: '#E9DFE3',
       text: colors.text.primary,
-      border: 'transparent',
+      border: colors.border.subtle,
     },
     ghost: {
       bg: 'transparent',
       bgPressed: colors.bg.subtle,
-      text: colors.accent.primaryText,
-      border: 'transparent',
+      text: colors.text.primary,
+      border: colors.border.subtle,
+    },
+    danger: {
+      bg: colors.status.dangerBg,
+      bgPressed: '#FECACA',
+      text: colors.status.danger,
+      border: colors.status.dangerBorder,
     },
     destructive: {
       bg: colors.status.danger,
       bgPressed: colors.status.dangerPressed,
-      text: colors.text.primary,
+      text: colors.brand.onPrimary,
       border: colors.status.danger,
+    },
+    accent: {
+      bg: colors.status.live,
+      bgPressed: colors.status.livePressed,
+      text: colors.brand.onPrimary,
+      border: colors.status.live,
     },
   },
 } as const;
 
-/**
- * Legacy compatibility tokens for unmigrated callers in `src/components/ui.tsx`.
- */
 export const inputTokens = {
-  heightMd: 44,
-  heightLg: 48,
+  heightMd: 48,
+  minHeight: 48,
   textareaMinHeight: 96,
   paddingHorizontal: spacing.compact,
-  borderRadius: radii.md,
+  borderRadius: radii.sm,
   borderWidth: 1,
   focusBorderWidth: 1.5,
-  bg: colors.bg.surface,
-  searchBg: colors.bg.elevated,
-  borderColor: colors.border.default,
-  focusBorderColor: colors.accent.primary,
+  bg: colors.bg.subtle,
+  searchBg: colors.bg.subtle,
+  borderColor: colors.border.subtle,
+  focusBorderColor: colors.brand.primary,
   errorBorderColor: colors.status.danger,
 } as const;

@@ -15,7 +15,6 @@ import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface
 import { getPresetRoomCover } from '@/constants/covers';
 import { getRoomAvailability, type RoomDetail } from '@/types/api';
 import {
-  categoryPalette,
   colors,
   fontWeights,
   gradients,
@@ -88,7 +87,6 @@ export function RoomPreviewTopBar({
 
 export function RoomPreviewCoverHero({ room }: { room: RoomDetail }) {
   const cover = getPresetRoomCover(room.coverImageId);
-  const palette = categoryPalette[room.category];
   const availability = getRoomAvailability(room);
   const isLive = room.status === 'live';
   const isDraft = room.status === 'created';
@@ -101,7 +99,7 @@ export function RoomPreviewCoverHero({ room }: { room: RoomDetail }) {
 
   return (
     <SoftGradientSurface
-      colors={cover?.gradient ?? gradients.stageAurora.colors}
+      colors={cover?.gradient ?? gradients.heroBerry.colors}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 1 }}
       borderRadius={radii.xl}
@@ -111,13 +109,13 @@ export function RoomPreviewCoverHero({ room }: { room: RoomDetail }) {
       ]}
     >
       <Svg width={150} height={150} style={styles.heroArtworkDecor} pointerEvents="none">
-        <Circle cx="115" cy="36" r="56" fill={palette.tint} />
+        <Circle cx="115" cy="36" r="56" fill="rgba(255, 255, 255, 0.10)" />
         <Circle
           cx="115"
           cy="36"
           r="38"
-          stroke={palette.accent}
-          strokeOpacity="0.45"
+          stroke="#FFFFFF"
+          strokeOpacity="0.28"
           strokeWidth="1.5"
           fill="none"
         />
@@ -142,21 +140,10 @@ export function RoomPreviewCoverHero({ room }: { room: RoomDetail }) {
               height={13}
               barWidth={2.5}
               gap={2}
-              activeColor={colors.status.live}
+              activeColor={colors.brand.accent}
             />
           ) : null}
-          <Text
-            style={[
-              styles.statusBadgeText,
-              {
-                color: isLive
-                  ? colors.status.live
-                  : isDraft
-                    ? colors.accent.primaryText
-                    : colors.accent.highlight,
-              },
-            ]}
-          >
+          <Text style={styles.statusBadgeText}>
             {isLive
               ? 'LIVE ROOM'
               : isDraft
@@ -165,22 +152,15 @@ export function RoomPreviewCoverHero({ room }: { room: RoomDetail }) {
           </Text>
         </View>
 
-        <View
-          style={[
-            styles.catPill,
-            { backgroundColor: palette.tint, borderColor: palette.border },
-          ]}
-        >
-          <Text style={[styles.catText, { color: palette.accent }]}>
-            {room.category.toUpperCase()}
-          </Text>
+        <View style={styles.catPill}>
+          <Text style={styles.catText}>{room.category.toUpperCase()}</Text>
         </View>
 
         <View style={styles.visibilityPill}>
           {room.isPublic ? (
-            <Globe size={12} strokeWidth={iconTokens.strokeWidth} color={colors.text.secondary} />
+            <Globe size={12} strokeWidth={iconTokens.strokeWidth} color={colors.stage.textSecondary} />
           ) : (
-            <Lock size={12} strokeWidth={iconTokens.strokeWidth} color={colors.accent.highlight} />
+            <Lock size={12} strokeWidth={iconTokens.strokeWidth} color="#FDE68A" />
           )}
           <Text style={styles.visibilityText}>{room.isPublic ? 'Public' : 'Private'}</Text>
         </View>
@@ -194,9 +174,7 @@ export function RoomPreviewCoverHero({ room }: { room: RoomDetail }) {
 
       <View style={styles.titleBlock}>
         {cover ? (
-          <Text style={[styles.coverTag, { color: cover.accentColor }]}>
-            {cover.label.toUpperCase()} STAGE
-          </Text>
+          <Text style={styles.coverTag}>{cover.label.toUpperCase()} STAGE</Text>
         ) : null}
         <Text style={styles.title}>{room.title}</Text>
         {descriptionText ? <Text style={styles.description}>{descriptionText}</Text> : null}
@@ -206,7 +184,7 @@ export function RoomPreviewCoverHero({ room }: { room: RoomDetail }) {
         <View style={styles.metricsRow}>
           <View style={styles.metricTile}>
             <View style={styles.metricTop}>
-              <Mic size={15} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primaryText} />
+              <Mic size={15} strokeWidth={iconTokens.strokeWidth} color="#FFF9FB" />
               <Text style={styles.metricLabel}>SPEAKER SEATS</Text>
             </View>
             <Text style={[styles.metricValue, tabularNums]}>
@@ -223,7 +201,7 @@ export function RoomPreviewCoverHero({ room }: { room: RoomDetail }) {
 
           <View style={styles.metricTile}>
             <View style={styles.metricTop}>
-              <Headphones size={15} strokeWidth={iconTokens.strokeWidth} color={colors.status.live} />
+              <Headphones size={15} strokeWidth={iconTokens.strokeWidth} color={colors.brand.accent} />
               <Text style={styles.metricLabel}>CAPACITY</Text>
             </View>
             <Text style={[styles.metricValue, tabularNums]}>
@@ -232,7 +210,7 @@ export function RoomPreviewCoverHero({ room }: { room: RoomDetail }) {
             <Text
               style={[
                 styles.metricSub,
-                availability.isRoomFull && { color: colors.accent.highlight },
+                availability.isRoomFull && { color: '#FDE68A' },
               ]}
             >
               {availableSpots} {availableSpots === 1 ? 'spot' : 'spots'} available
@@ -247,8 +225,8 @@ export function RoomPreviewCoverHero({ room }: { room: RoomDetail }) {
               {
                 width: `${Math.round(capacityRatio * 100)}%`,
                 backgroundColor: availability.isRoomFull
-                  ? colors.accent.highlight
-                  : colors.status.live,
+                  ? '#FDE68A'
+                  : colors.brand.accent,
               },
             ]}
           />
@@ -270,7 +248,7 @@ const styles = StyleSheet.create({
   orbBtn: {
     width: layoutTokens.mobile.minTouchTarget,
     height: layoutTokens.mobile.minTouchTarget,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
@@ -314,65 +292,70 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     borderWidth: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     paddingHorizontal: 10,
     paddingVertical: 4,
   },
   statusLive: {
-    backgroundColor: 'rgba(11, 7, 21, 0.58)',
-    borderColor: colors.status.liveBorder,
+    backgroundColor: 'rgba(20, 11, 18, 0.56)',
+    borderColor: 'rgba(232, 106, 74, 0.45)',
   },
   statusDraft: {
-    backgroundColor: colors.accent.subtle,
-    borderColor: colors.accent.border,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderColor: 'rgba(255, 255, 255, 0.25)',
   },
   statusEnded: {
-    backgroundColor: colors.status.warningSubtle,
-    borderColor: colors.status.warningBorder,
+    backgroundColor: 'rgba(245, 158, 11, 0.20)',
+    borderColor: 'rgba(253, 230, 138, 0.42)',
   },
   statusBadgeText: {
     ...typography.micro,
+    color: colors.stage.textPrimary,
   },
   catPill: {
     borderWidth: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderColor: 'rgba(255, 255, 255, 0.24)',
     paddingHorizontal: 9,
     paddingVertical: 4,
   },
   catText: {
     ...typography.micro,
+    color: colors.stage.textPrimary,
   },
   visibilityPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    borderRadius: radii.full,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderRadius: radii.md,
     paddingHorizontal: 8,
     paddingVertical: 4,
   },
   visibilityText: {
     ...typography.micro,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   titleBlock: {
     gap: 6,
   },
   coverTag: {
     ...typography.overline,
+    color: '#FDE68A',
   },
   title: {
     ...typography.h1,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   description: {
     ...typography.body,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   metricsPanel: {
-    backgroundColor: 'rgba(11, 7, 21, 0.48)',
+    backgroundColor: 'rgba(20, 11, 18, 0.48)',
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
     borderRadius: radii.lg,
     padding: spacing.compact,
     gap: spacing.compact,
@@ -388,7 +371,7 @@ const styles = StyleSheet.create({
   metricDivider: {
     width: 1,
     alignSelf: 'stretch',
-    backgroundColor: colors.border.subtle,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
     marginHorizontal: spacing.compact,
   },
   metricTop: {
@@ -398,27 +381,27 @@ const styles = StyleSheet.create({
   },
   metricLabel: {
     ...typography.micro,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   metricValue: {
     ...typography.h2,
     fontWeight: fontWeights.extrabold,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   metricSub: {
     ...typography.caption,
-    color: colors.status.live,
+    color: '#A7F3D0',
     fontWeight: fontWeights.semibold,
   },
   capacityTrack: {
     height: 6,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
     overflow: 'hidden',
   },
   capacityFill: {
     height: '100%',
-    borderRadius: radii.full,
+    borderRadius: radii.md,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

@@ -123,7 +123,7 @@ const styles = StyleSheet.create({
     borderColor: colors.border.subtle,
   },
   cardUnread: {
-    backgroundColor: colors.bg.elevated,
+    backgroundColor: '#FDF4F7',
     borderColor: colors.accent.border,
   },
   avatarWrap: {
@@ -132,7 +132,7 @@ const styles = StyleSheet.create({
   avatar: {
     width: 52,
     height: 52,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 2,
     borderColor: colors.border.default,
     backgroundColor: colors.bg.elevated,
@@ -150,7 +150,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     width: 14,
     height: 14,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     backgroundColor: colors.accent.secondary,
     borderWidth: 2,
     borderColor: colors.bg.surface,
@@ -215,8 +215,8 @@ const styles = StyleSheet.create({
   unreadBadge: {
     minWidth: 22,
     height: 22,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.secondary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
     paddingHorizontal: 7,
     alignItems: 'center',
     justifyContent: 'center',
@@ -225,7 +225,7 @@ const styles = StyleSheet.create({
     ...typography.micro,
     fontSize: 11,
     fontWeight: fontWeights.bold,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

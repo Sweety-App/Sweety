@@ -59,7 +59,7 @@ export const RoomChatBubble = React.memo(function RoomChatBubble({
   if (item.kind === 'gift') {
     return (
       <SoftGradientSurface
-        colors={['#3A1447', '#1F1138']}
+        colors={['#3E1535', '#22131E']}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
         borderRadius={radii.lg}
@@ -77,9 +77,9 @@ export const RoomChatBubble = React.memo(function RoomChatBubble({
         <View style={styles.giftCopy}>
           <View style={styles.giftHeader}>
             <View style={styles.giftBadge}>
-              <Gift size={11} strokeWidth={2.2} color={colors.accent.highlight} />
+              <Gift size={11} strokeWidth={2.2} color="#FCD34D" />
               <Text style={styles.giftBadgeText}>GIFT</Text>
-              <Sparkles size={10} color={colors.accent.secondary} />
+              <Sparkles size={10} color={colors.brand.accent} />
             </View>
             <Text style={[styles.timeText, tabularNums]}>{timestamp}</Text>
           </View>
@@ -120,7 +120,7 @@ export const RoomChatBubble = React.memo(function RoomChatBubble({
               numberOfLines={1}
               style={[
                 styles.senderName,
-                isSelf ? { color: colors.accent.primaryText } : { color: colors.text.primary },
+                isSelf ? { color: '#FFE4EC' } : { color: colors.stage.textPrimary },
               ]}
             >
               {isSelf ? 'You' : item.sender.displayName}
@@ -145,7 +145,7 @@ export const RoomChatBubble = React.memo(function RoomChatBubble({
                 <MoreHorizontal
                   size={13}
                   strokeWidth={iconTokens.strokeWidth}
-                  color={colors.text.secondary}
+                  color={colors.stage.textSecondary}
                 />
               </Pressable>
             ) : null}
@@ -156,18 +156,18 @@ export const RoomChatBubble = React.memo(function RoomChatBubble({
 
         {isSelf && deliveryStatus === 'sending' ? (
           <View style={styles.statusRow}>
-            <ActivityIndicator size={10} color={colors.accent.primaryText} />
+            <ActivityIndicator size={10} color="#FFE4EC" />
             <Text style={styles.sendingText}>Sending...</Text>
           </View>
         ) : isSelf && deliveryStatus === 'sent' ? (
           <View style={styles.statusRow}>
-            <Check size={11} color={colors.status.live} />
+            <Check size={11} color="#6EE7B7" />
             <Text style={styles.sentText}>Sent</Text>
           </View>
         ) : isSelf && deliveryStatus === 'failed' ? (
           <View style={styles.failedWrap}>
             <View style={styles.failedMsgRow}>
-              <AlertCircle size={12} color={colors.status.danger} />
+              <AlertCircle size={12} color="#FCA5A5" />
               <Text numberOfLines={2} style={styles.failedText}>
                 {item.localError ?? 'Failed to deliver'}
               </Text>
@@ -180,7 +180,7 @@ export const RoomChatBubble = React.memo(function RoomChatBubble({
                   accessibilityLabel="Retry sending message"
                   style={({ pressed }) => [styles.retryPill, pressed && styles.pressed]}
                 >
-                  <RotateCcw size={11} color={colors.text.primary} />
+                  <RotateCcw size={11} color={colors.brand.onPrimary} />
                   <Text style={styles.retryPillText}>Retry</Text>
                 </Pressable>
               ) : null}
@@ -191,7 +191,7 @@ export const RoomChatBubble = React.memo(function RoomChatBubble({
                   accessibilityLabel="Dismiss failed message"
                   style={({ pressed }) => [styles.dismissPill, pressed && styles.pressed]}
                 >
-                  <X size={11} color={colors.text.secondary} />
+                  <X size={11} color={colors.stage.textSecondary} />
                   <Text style={styles.dismissPillText}>Remove</Text>
                 </Pressable>
               ) : null}
@@ -206,22 +206,22 @@ export const RoomChatBubble = React.memo(function RoomChatBubble({
 const styles = StyleSheet.create({
   systemWrap: {
     alignSelf: 'center',
-    backgroundColor: colors.bg.subtle,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
-    borderRadius: radii.full,
+    borderColor: colors.stage.border,
+    borderRadius: radii.md,
     paddingHorizontal: spacing.compact,
     paddingVertical: 4,
     marginVertical: 2,
   },
   systemText: {
     ...typography.caption,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
     textAlign: 'center',
   },
   giftCard: {
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
+    borderColor: 'rgba(252, 211, 77, 0.36)',
     padding: spacing.compact,
     flexDirection: 'row',
     alignItems: 'center',
@@ -230,10 +230,10 @@ const styles = StyleSheet.create({
   giftAvatar: {
     width: 38,
     height: 38,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 2,
-    borderColor: colors.accent.highlight,
-    backgroundColor: colors.bg.elevated,
+    borderColor: '#FCD34D',
+    backgroundColor: colors.stage.chip,
   },
   giftCopy: {
     flex: 1,
@@ -248,25 +248,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: colors.accent.highlightSubtle,
+    backgroundColor: 'rgba(245, 158, 11, 0.18)',
     borderWidth: 1,
-    borderColor: colors.accent.highlightBorder,
-    borderRadius: radii.full,
+    borderColor: 'rgba(252, 211, 77, 0.4)',
+    borderRadius: radii.md,
     paddingHorizontal: 7,
     paddingVertical: 1.5,
   },
   giftBadgeText: {
     ...typography.micro,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
   },
   giftSender: {
     ...typography.label,
     fontSize: 13,
-    color: colors.accent.highlight,
+    color: '#FCD34D',
   },
   giftBody: {
     ...typography.body,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   rowOuter: {
     flexDirection: 'row',
@@ -280,10 +280,10 @@ const styles = StyleSheet.create({
   avatar: {
     width: 34,
     height: 34,
-    borderRadius: radii.full,
+    borderRadius: radii.md,
     borderWidth: 1.5,
-    borderColor: colors.border.default,
-    backgroundColor: colors.bg.elevated,
+    borderColor: colors.stage.border,
+    backgroundColor: colors.stage.chip,
   },
   bubble: {
     flexShrink: 1,
@@ -295,13 +295,13 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   bubbleOther: {
-    backgroundColor: colors.bg.surface,
-    borderColor: colors.border.subtle,
+    backgroundColor: colors.stage.elevated,
+    borderColor: colors.stage.border,
     borderBottomLeftRadius: 6,
   },
   bubbleSelf: {
-    backgroundColor: 'rgba(147, 51, 255, 0.22)',
-    borderColor: colors.accent.border,
+    backgroundColor: 'rgba(184, 13, 72, 0.34)',
+    borderColor: 'rgba(217, 56, 90, 0.56)',
     borderBottomRightRadius: 6,
   },
   bubbleTop: {
@@ -324,7 +324,7 @@ const styles = StyleSheet.create({
   senderHandle: {
     ...typography.caption,
     fontSize: 11,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
     flexShrink: 1,
   },
   bubbleMetaRight: {
@@ -335,23 +335,23 @@ const styles = StyleSheet.create({
   timeText: {
     ...typography.micro,
     fontWeight: fontWeights.medium,
-    color: colors.text.muted,
+    color: colors.stage.textMuted,
   },
   reportBtn: {
     width: 24,
     height: 24,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     alignItems: 'center',
     justifyContent: 'center',
   },
   msgBody: {
     ...typography.body,
-    color: colors.text.primary,
+    color: colors.stage.textPrimary,
   },
   bubbleFailed: {
-    borderColor: colors.status.dangerBorder,
-    backgroundColor: colors.status.dangerSubtle,
+    borderColor: 'rgba(248, 113, 113, 0.42)',
+    backgroundColor: 'rgba(185, 28, 28, 0.24)',
   },
   statusRow: {
     flexDirection: 'row',
@@ -362,17 +362,17 @@ const styles = StyleSheet.create({
   },
   sendingText: {
     ...typography.micro,
-    color: colors.accent.primaryText,
+    color: '#FFE4EC',
   },
   sentText: {
     ...typography.micro,
-    color: colors.status.live,
+    color: '#6EE7B7',
   },
   failedWrap: {
     marginTop: 4,
     paddingTop: 6,
     borderTopWidth: 1,
-    borderTopColor: colors.status.dangerBorder,
+    borderTopColor: 'rgba(248, 113, 113, 0.36)',
     gap: 6,
   },
   failedMsgRow: {
@@ -383,7 +383,7 @@ const styles = StyleSheet.create({
   failedText: {
     ...typography.caption,
     fontSize: 12,
-    color: colors.status.danger,
+    color: '#FCA5A5',
     flex: 1,
   },
   failedActions: {
@@ -397,12 +397,12 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: radii.full,
-    backgroundColor: colors.accent.primary,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.primary,
   },
   retryPillText: {
     ...typography.micro,
-    color: colors.text.primary,
+    color: colors.brand.onPrimary,
   },
   dismissPill: {
     flexDirection: 'row',
@@ -410,14 +410,14 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: radii.full,
-    backgroundColor: colors.bg.elevated,
+    borderRadius: radii.md,
+    backgroundColor: colors.stage.chip,
     borderWidth: 1,
-    borderColor: colors.border.subtle,
+    borderColor: colors.stage.border,
   },
   dismissPillText: {
     ...typography.micro,
-    color: colors.text.secondary,
+    color: colors.stage.textSecondary,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,
