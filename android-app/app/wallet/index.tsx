@@ -88,7 +88,7 @@ export default function DemoWalletScreen() {
 
         <View style={styles.headerCopy}>
           <Text style={styles.headerTitle}>Demo Wallet</Text>
-          <Text style={styles.headerSubtitle}>Sweety non-monetary virtual coins</Text>
+          <Text style={styles.headerSubtitle}>Tweo non-monetary virtual coins</Text>
         </View>
       </View>
 

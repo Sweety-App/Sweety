@@ -57,7 +57,7 @@ async function requestMicrophonePermissionsAndroid(): Promise<VoicePermissionSta
   if (!alreadyGranted) {
     const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
       title: 'Microphone access required',
-      message: 'Sweety uses your microphone only when speaking on stage in voice rooms.',
+      message: 'Tweo uses your microphone only when speaking on stage in voice rooms.',
       buttonPositive: 'Allow microphone',
       buttonNegative: 'Stay listener',
     });
@@ -120,7 +120,7 @@ export function createLiveKitAudioSessionAdapter(): VoiceAudioSessionAdapter {
       started = false;
       const livekit = getLiveKitNative();
       if (!livekit) return;
-      await livekit.AudioSession.stopAudioSession().catch(() => {});
+      await livekit.AudioSession.stopAudioSession().catch(() => { });
     },
 
     async getAudioOutputs(): Promise<VoiceAudioOutputRoute[]> {
@@ -147,13 +147,13 @@ export function createLiveKitAudioSessionAdapter(): VoiceAudioSessionAdapter {
     subscribeDeviceUpdates(listener: (outputs: VoiceAudioOutputRoute[]) => void): () => void {
       const livekit = getLiveKitNative();
       if (!livekit) {
-        return () => {};
+        return () => { };
       }
       const { AudioSession, audioDeviceModuleEvents } = livekit;
       const handler = () => {
         void AudioSession.getAudioOutputs()
           .then((outputs) => listener(normalizeOutputs(outputs)))
-          .catch(() => {});
+          .catch(() => { });
       };
       audioDeviceModuleEvents.addDevicesUpdatedListener(handler);
       return () => {

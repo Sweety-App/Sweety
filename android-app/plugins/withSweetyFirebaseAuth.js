@@ -35,7 +35,7 @@ function extractWebClientIdFromGoogleServices(googleServicesPath) {
   return null;
 }
 
-function withSweetyFirebaseAuth(config) {
+function withTweoFirebaseAuth(config) {
   const projectRoot = config._internal?.projectRoot || '.';
   const googleServicesFile = config.android?.googleServicesFile || './google-services.json';
   const resolvedGoogleServicesPath = path.resolve(projectRoot, googleServicesFile);
@@ -47,11 +47,11 @@ function withSweetyFirebaseAuth(config) {
     ...config,
     ...(hasIosPlist
       ? {
-          ios: {
-            ...(config.ios || {}),
-            googleServicesFile: './GoogleService-Info.plist',
-          },
-        }
+        ios: {
+          ...(config.ios || {}),
+          googleServicesFile: './GoogleService-Info.plist',
+        },
+      }
       : {}),
     extra: {
       ...(config.extra || {}),
@@ -81,7 +81,7 @@ function withSweetyFirebaseAuth(config) {
     nextConfig = withFacebook(nextConfig, {
       appID: fbAppId,
       clientToken: fbClientToken,
-      displayName: nextConfig.name || 'Sweety',
+      displayName: nextConfig.name || 'Tweo',
       scheme: `fb${fbAppId}`,
       advertiserIDCollectionEnabled: false,
       autoLogAppEventsEnabled: false,
@@ -92,4 +92,4 @@ function withSweetyFirebaseAuth(config) {
   return nextConfig;
 }
 
-module.exports = createRunOncePlugin(withSweetyFirebaseAuth, 'with-sweety-firebase-auth', '1.0.0');
+module.exports = createRunOncePlugin(withTweoFirebaseAuth, 'with-tweo-firebase-auth', '1.0.0');

@@ -448,7 +448,7 @@ export function subscribeFirebaseAuthState(
     const auth = getFirebaseAuthInstance(authOverride);
     return authMod.onAuthStateChanged(auth, listener);
   } catch {
-    return () => {};
+    return () => { };
   }
 }
 
@@ -461,7 +461,7 @@ export function subscribeFirebaseIdToken(
     const auth = getFirebaseAuthInstance(authOverride);
     return authMod.onIdTokenChanged(auth, listener);
   } catch {
-    return () => {};
+    return () => { };
   }
 }
 
@@ -558,7 +558,7 @@ export function mapFirebaseAuthError(error: unknown): string {
     case 'auth/account-exists-with-different-credential':
       return 'An account already exists with this email under another sign-in provider. Sign in with your original method to link accounts.';
     case 'auth/credential-already-in-use':
-      return 'This provider account is already connected to another Sweety user.';
+      return 'This provider account is already connected to another Tweo user.';
     case 'auth/provider-already-linked':
       return 'This sign-in provider is already linked to your account.';
     case 'auth/requires-recent-login':

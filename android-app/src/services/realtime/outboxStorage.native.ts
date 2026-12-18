@@ -1,6 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 
-const OUTBOX_STORAGE_PREFIX = 'sweety_msg_outbox_v1_';
+const OUTBOX_STORAGE_PREFIX = 'tweo_msg_outbox_v1_';
 
 export async function readOutboxRaw(userId: string): Promise<string | null> {
   const key = `${OUTBOX_STORAGE_PREFIX}${userId}`;

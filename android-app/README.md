@@ -1,6 +1,6 @@
-# Sweety Android App (`android-app/`)
+# Tweo Android App (`android-app/`)
 
-Standalone React Native / Expo Router Android application for Sweety. Communicates exclusively with `backend/` over REST HTTP (`EXPO_PUBLIC_API_URL`) and WebSockets (`EXPO_PUBLIC_WS_URL`). Never imports code from `website/` or `backend/`.
+Standalone React Native / Expo Router Android application for Tweo. Communicates exclusively with `backend/` over REST HTTP (`EXPO_PUBLIC_API_URL`) and WebSockets (`EXPO_PUBLIC_WS_URL`). Never imports code from `website/` or `backend/`.
 
 ## Stack
 

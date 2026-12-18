@@ -176,17 +176,17 @@ export default function SettingsScreen() {
           </View>
         ) : null}
 
-        <Text style={styles.versionNote}>Sweety Android MVP · v1.0.0</Text>
+        <Text style={styles.versionNote}>Tweo Android MVP · v1.0.0</Text>
       </ScrollView>
 
       <ConfirmDialog
         visible={Boolean(confirmMode)}
         title={
           confirmMode === 'delete'
-            ? 'Delete your Sweety account?'
+            ? 'Delete your Tweo account?'
             : confirmMode === 'all'
               ? 'Sign out on all devices?'
-              : 'Sign out of Sweety?'
+              : 'Sign out of Tweo?'
         }
         body={
           confirmMode === 'delete'

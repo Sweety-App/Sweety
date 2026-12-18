@@ -1,9 +1,9 @@
 {
-  "name": "sweety-android-app",
+  "name": "tweo-android-app",
   "version": "1.0.0",
   "main": "expo-router/entry",
   "private": true,
-  "description": "Standalone React Native / Expo Android mobile application for Sweety.",
+  "description": "Standalone React Native / Expo Android mobile application for Tweo.",
   "scripts": {
     "start": "expo start",
     "dev": "expo start --android",

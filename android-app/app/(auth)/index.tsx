@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -46,6 +47,7 @@ import {
   layoutTokens,
   motion,
   radii,
+  shadows,
   spacing,
   typography,
 } from '@/theme';
@@ -507,16 +509,13 @@ export default function ConsolidatedAuthScreen() {
           showsVerticalScrollIndicator={false}
         >
           <View style={styles.brandHero}>
-            <SoftGradientSurface
-              colors={gradients.brandPulse.colors}
-              start={gradients.brandPulse.start}
-              end={gradients.brandPulse.end}
-              borderRadius={radii.xl}
-              style={styles.logoTile}
-            >
-              <Radio size={26} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
-            </SoftGradientSurface>
-            <Text style={styles.brandTitle}>Sweety</Text>
+            <View style={styles.brandGlyph}>
+              <Image
+                style={styles.image}
+                source={require('../../assets/images/tweo-icon.png')}
+              />
+            </View>
+            <Text style={styles.brandTitle}>Tweo</Text>
             <Text style={styles.brandSubtitle}>
               Live voice rooms, real-time chat, and real friendships powered by Firebase Auth.
             </Text>
@@ -632,7 +631,7 @@ export default function ConsolidatedAuthScreen() {
                     colors={gradients.brandPulse.colors}
                     start={gradients.brandPulse.start}
                     end={gradients.brandPulse.end}
-                    borderRadius={radii.full}
+                    borderRadius={radii.md}
                     style={styles.primaryCta}
                   >
                     {busyAction === 'email_login' ? (
@@ -725,7 +724,7 @@ export default function ConsolidatedAuthScreen() {
                 <Text style={styles.cardDesc}>
                   Open the verification email sent to{' '}
                   <Text style={styles.highlightText}>{pendingEmail || email}</Text> and click the
-                  verification link, then tap below to finish entering Sweety.
+                  verification link, then tap below to finish entering Tweo.
                 </Text>
 
                 <Pressable
@@ -980,7 +979,7 @@ export default function ConsolidatedAuthScreen() {
             </View>
             <ScrollView contentContainerStyle={styles.sheetBody}>
               <Text style={styles.sheetParagraph}>
-                Sweety uses Firebase Authentication to secure your email, Google, or Facebook
+                Tweo uses Firebase Authentication to secure your email, Google, or Facebook
                 sign-in. We never store your Firebase password or expose your email publicly.
               </Text>
               <Text style={styles.sheetParagraph}>
@@ -1319,5 +1318,21 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,
+  },
+  brandGlyph: {
+    width: 36,
+    height: 36,
+    overflow: 'hidden',
+    shadowColor: shadows.glowPurple.shadowColor,
+    shadowOffset: shadows.glowPurple.shadowOffset,
+    shadowOpacity: shadows.glowPurple.shadowOpacity,
+    shadowRadius: shadows.glowPurple.shadowRadius,
+    elevation: shadows.glowPurple.androidElevation,
+  },
+  image: {
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+    borderRadius: 999,
   },
 });

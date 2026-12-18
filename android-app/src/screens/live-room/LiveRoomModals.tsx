@@ -175,10 +175,10 @@ export function ParticipantActionSheet({
 }: ParticipantActionSheetProps) {
   const showModControls = Boolean(
     participant &&
-      canModerate &&
-      participant.userId !== currentUserId &&
-      participant.role !== 'host' &&
-      (isHost || participant.role !== 'moderator'),
+    canModerate &&
+    participant.userId !== currentUserId &&
+    participant.role !== 'host' &&
+    (isHost || participant.role !== 'moderator'),
   );
 
   return (
@@ -245,8 +245,8 @@ export function ParticipantActionSheet({
                     <Text style={styles.groupEyebrow}>STAGE MODERATION</Text>
 
                     {participant.role === 'listener' &&
-                    participant.hasPendingSpeakerRequest &&
-                    participant.pendingSpeakerRequestId ? (
+                      participant.hasPendingSpeakerRequest &&
+                      participant.pendingSpeakerRequestId ? (
                       <>
                         <SheetActionButton
                           label="Approve Speaker Request"
@@ -387,9 +387,9 @@ export function InviteBackstageSheet({
 }: InviteBackstageSheetProps) {
   const handleNativeShare = async () => {
     const shareMsg = latestInviteUrl
-      ? `Join me live in "${roomTitle}" on Sweety: ${latestInviteUrl}`
-      : `Join me live in "${roomTitle}" on Sweety.`;
-    await Share.share({ title: roomTitle, message: shareMsg }).catch(() => {});
+      ? `Join me live in "${roomTitle}" on Tweo: ${latestInviteUrl}`
+      : `Join me live in "${roomTitle}" on Tweo.`;
+    await Share.share({ title: roomTitle, message: shareMsg }).catch(() => { });
   };
 
   return (

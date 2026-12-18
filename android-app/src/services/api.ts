@@ -106,8 +106,8 @@ interface TokenBridge {
 let tokenBridge: TokenBridge = {
   getAccessToken: () => null,
   getRefreshToken: () => null,
-  onTokensRefreshed: async () => {},
-  onAuthInvalidated: async () => {},
+  onTokensRefreshed: async () => { },
+  onAuthInvalidated: async () => { },
 };
 
 let refreshPromise: Promise<string | null> | null = null;
@@ -532,7 +532,7 @@ export async function testBackendHealth(
 
     if (
       dbStatus === 'disconnected' ||
-      (res.status === 503 && parsed?.service === 'sweety-backend')
+      (res.status === 503 && parsed?.service === 'tweo-backend')
     ) {
       return {
         status: 'DATABASE DISCONNECTED',

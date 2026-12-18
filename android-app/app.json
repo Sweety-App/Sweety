@@ -1,14 +1,14 @@
 {
   "expo": {
-    "name": "Sweety",
-    "slug": "sweety-voice",
+    "name": "Tweo",
+    "slug": "tweo-voice",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/sweety-splash.png",
-    "scheme": "sweety",
+    "icon": "./assets/images/tweo-icon.png",
+    "scheme": "tweo",
     "userInterfaceStyle": "dark",
     "android": {
-      "package": "com.sweetyvoice.app",
+      "package": "com.tweovoice.app",
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#161028",
@@ -55,7 +55,7 @@
       [
         "@config-plugins/react-native-webrtc",
         {
-          "microphonePermission": "Allow Sweety to access your microphone for voice rooms."
+          "microphonePermission": "Allow Tweo to access your microphone for voice rooms."
         }
       ],
       "./plugins/withCmakeObjectPathMax",
@@ -63,7 +63,7 @@
         "expo-splash-screen",
         {
           "backgroundColor": "#161028",
-          "image": "./assets/images/sweety-splash.png",
+          "image": "./assets/images/tweo-icon.png",
           "imageWidth": 300
         }
       ],
@@ -78,7 +78,7 @@
           }
         }
       ],
-      "./plugins/withSweetyFirebaseAuth"
+      "./plugins/withTweoFirebaseAuth"
     ],
     "experiments": {
       "typedRoutes": true
@@ -104,7 +104,7 @@
       "url": "https://u.expo.dev/38841e37-f70a-4bdb-9c60-54e1853f08c2"
     },
     "ios": {
-      "bundleIdentifier": "com.sweetyvoice.app",
+      "bundleIdentifier": "com.tweovoice.app",
       "bitcode": false
     }
   }

@@ -1,36 +1,26 @@
 {
   "project_info": {
-    "project_number": "691615625905",
-    "project_id": "sweety-6a2f2",
-    "storage_bucket": "sweety-6a2f2.firebasestorage.app"
+    "project_number": "1067857940718",
+    "project_id": "tweo-7913f",
+    "storage_bucket": "tweo-7913f.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:691615625905:android:3997e52cd094fbcdaa6890",
+        "mobilesdk_app_id": "1:1067857940718:android:cd4653c575f686d82163ff",
         "android_client_info": {
-          "package_name": "com.sweetyvoice.app"
+          "package_name": "com.tweovoice.app"
         }
       },
-      "oauth_client": [
-        {
-          "client_id": "691615625905-7kk4lo144qq7timcmjtio2rh6u42ai2u.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
+      "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyCQFREoz4wSxSHzvONCvhGw9VyD4eugxrY"
+          "current_key": "AIzaSyBkf2NvP_8wRsvkCIRYwDtN1L9K3j48Fno"
         }
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "691615625905-7kk4lo144qq7timcmjtio2rh6u42ai2u.apps.googleusercontent.com",
-              "client_type": 3
-            }
-          ]
+          "other_platform_oauth_client": []
         }
       }
     }

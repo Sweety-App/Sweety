@@ -37,9 +37,9 @@ import {
 import { leaveSharedVoiceSession } from '@/services/voice/VoiceSessionManager';
 
 const STORAGE_KEYS = {
-  accessToken: 'sweety_access_token',
-  refreshToken: 'sweety_refresh_token',
-  recentSearches: 'sweety_recent_searches',
+  accessToken: 'tweo_access_token',
+  refreshToken: 'tweo_refresh_token',
+  recentSearches: 'tweo_recent_searches',
 } as const;
 
 export interface ActiveRoomSession {
@@ -139,8 +139,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setActiveRoom(null);
     setPendingAccountLink(null);
     await Promise.all([
-      leaveSharedVoiceSession({ skipBackendReport: true }).catch(() => {}),
-      signOutFirebase().catch(() => {}),
+      leaveSharedVoiceSession({ skipBackendReport: true }).catch(() => { }),
+      signOutFirebase().catch(() => { }),
     ]);
     await Promise.all([
       writeStorage(STORAGE_KEYS.accessToken, null),
@@ -168,7 +168,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         const fresh = await getFreshFirebaseIdToken(true);
         if (fresh) {
           accessTokenRef.current = fresh;
-          await writeStorage(STORAGE_KEYS.accessToken, fresh).catch(() => {});
+          await writeStorage(STORAGE_KEYS.accessToken, fresh).catch(() => { });
         }
         return fresh;
       },
@@ -243,7 +243,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (fresh && firebaseUserRef.current?.uid === nextFbUser.uid) {
           accessTokenRef.current = fresh;
           setHasStoredCredentials(true);
-          void writeStorage(STORAGE_KEYS.accessToken, fresh).catch(() => {});
+          void writeStorage(STORAGE_KEYS.accessToken, fresh).catch(() => { });
         }
       });
     });

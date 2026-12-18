@@ -24,7 +24,7 @@ export interface DiscoverHeaderProps {
 }
 
 /**
- * Custom branded Discover header featuring Sweety's Midnight Velvet studio identity,
+ * Custom branded Discover header featuring Tweo's Midnight Velvet studio identity,
  * interactive Wallet coin balance pill, and expressive full-width Search shortcut.
  */
 export function DiscoverHeader({
@@ -43,12 +43,12 @@ export function DiscoverHeader({
           <View style={styles.brandGlyph}>
             <Image
               style={styles.image}
-              source={require('../../../assets/images/sweety-splash.png')}
+              source={require('../../../assets/images/tweo-icon.png')}
             />
           </View>
           <View>
             <View style={styles.titleRow}>
-              <Text style={styles.brandName}>Sweety</Text>
+              <Text style={styles.brandName}>Tweo</Text>
 
             </View>
             <Text numberOfLines={1} style={styles.subtitle}>

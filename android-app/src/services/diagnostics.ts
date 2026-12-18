@@ -20,7 +20,11 @@ export interface ConfigValidationIssue {
   | 'LOCALHOST_ON_ANDROID'
   | 'EMULATOR_LOOPBACK_NOTICE'
   | 'CLEARTEXT_HTTP_NOTICE'
-  | 'WS_HOST_MISMATCH';
+  | 'WS_HOST_MISMATCH'
+  | 'WS_INVALID_URL'
+  | 'WS_PATH_NOTICE'
+  | 'LIVEKIT_INVALID_URL'
+  | 'LIVEKIT_LOCALHOST_ON_ANDROID';
   severity: 'error' | 'warning';
   message: string;
 }
@@ -187,6 +191,7 @@ export function validateApiUrlConfig(
   rawApiUrl: string | undefined,
   options: {
     wsUrl?: string | undefined;
+    livekitUrl?: string | undefined;
     isDev?: boolean;
     platform?: string;
   } = {},
@@ -278,6 +283,14 @@ export function validateApiUrlConfig(
   if (options.wsUrl?.trim()) {
     try {
       const wsParsed = new URL(options.wsUrl.trim());
+      const wsProto = wsParsed.protocol.toLowerCase();
+      if (wsProto !== 'ws:' && wsProto !== 'wss:' && wsProto !== 'http:' && wsProto !== 'https:') {
+        issues.push({
+          code: 'WS_INVALID_URL',
+          severity: 'warning',
+          message: `Unsupported protocol "${wsParsed.protocol}" in EXPO_PUBLIC_WS_URL. Expected ws:// or wss://.`,
+        });
+      }
       if (wsParsed.hostname !== parsed.hostname) {
         issues.push({
           code: 'WS_HOST_MISMATCH',
@@ -285,11 +298,49 @@ export function validateApiUrlConfig(
           message: `EXPO_PUBLIC_WS_URL host (${wsParsed.hostname}) differs from EXPO_PUBLIC_API_URL host (${parsed.hostname}).`,
         });
       }
+      const cleanPath = wsParsed.pathname.replace(/\/+$/, '');
+      if (cleanPath !== '/ws' && cleanPath !== '/api/v1/ws') {
+        issues.push({
+          code: 'WS_PATH_NOTICE',
+          severity: 'warning',
+          message: `EXPO_PUBLIC_WS_URL path "${wsParsed.pathname || '/'}" should end with "/ws" (auto-normalized at runtime).`,
+        });
+      }
     } catch {
       issues.push({
-        code: 'WS_HOST_MISMATCH',
+        code: 'WS_INVALID_URL',
         severity: 'warning',
         message: `EXPO_PUBLIC_WS_URL ("${options.wsUrl.trim()}") is not a valid URL.`,
+      });
+    }
+  }
+
+  if (options.livekitUrl?.trim()) {
+    try {
+      const lkParsed = new URL(options.livekitUrl.trim());
+      const lkProto = lkParsed.protocol.toLowerCase();
+      const lkHost = lkParsed.hostname.toLowerCase();
+      if (lkProto !== 'ws:' && lkProto !== 'wss:') {
+        issues.push({
+          code: 'LIVEKIT_INVALID_URL',
+          severity: 'warning',
+          message: `EXPO_PUBLIC_LIVEKIT_URL must use ws:// or wss:// (received "${lkParsed.protocol}").`,
+        });
+      } else if (
+        platform.toLowerCase() !== 'web' &&
+        (lkHost === 'localhost' || lkHost === '127.0.0.1' || lkHost === '::1')
+      ) {
+        issues.push({
+          code: 'LIVEKIT_LOCALHOST_ON_ANDROID',
+          severity: 'warning',
+          message: `EXPO_PUBLIC_LIVEKIT_URL host "${lkParsed.hostname}" refers to the Android device itself.`,
+        });
+      }
+    } catch {
+      issues.push({
+        code: 'LIVEKIT_INVALID_URL',
+        severity: 'warning',
+        message: `EXPO_PUBLIC_LIVEKIT_URL ("${options.livekitUrl.trim()}") is not a valid WebSocket URL.`,
       });
     }
   }
@@ -386,6 +437,7 @@ export function classifyApiError(params: {
 export function logAppStartup(options: { platform?: string } = {}): ConfigValidationResult {
   const rawApiUrl = process.env.EXPO_PUBLIC_API_URL;
   const rawWsUrl = process.env.EXPO_PUBLIC_WS_URL;
+  const rawLivekitUrl = process.env.EXPO_PUBLIC_LIVEKIT_URL;
   const platformLabel =
     options.platform?.toLowerCase() === 'android'
       ? 'Android'
@@ -397,6 +449,7 @@ export function logAppStartup(options: { platform?: string } = {}): ConfigValida
 
   const validation = validateApiUrlConfig(rawApiUrl, {
     wsUrl: rawWsUrl,
+    livekitUrl: rawLivekitUrl,
     platform: platformLabel,
   });
 

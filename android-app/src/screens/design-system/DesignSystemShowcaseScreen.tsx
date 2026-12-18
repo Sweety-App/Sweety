@@ -51,7 +51,7 @@ export function DesignSystemShowcaseScreen() {
         </Pressable>
         <View style={styles.headerCopy}>
           <Text style={styles.headerEyebrow}>DEV DESIGN FOUNDATION</Text>
-          <Text style={styles.headerTitle}>Sweety Studio System</Text>
+          <Text style={styles.headerTitle}>Tweo Studio System</Text>
         </View>
         <View style={styles.liveTag}>
           <View style={styles.liveDot} />

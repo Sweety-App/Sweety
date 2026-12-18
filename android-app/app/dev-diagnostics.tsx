@@ -45,6 +45,7 @@ export default function DevDiagnosticsScreen() {
     () =>
       validateApiUrlConfig(process.env.EXPO_PUBLIC_API_URL, {
         wsUrl: process.env.EXPO_PUBLIC_WS_URL,
+        livekitUrl: process.env.EXPO_PUBLIC_LIVEKIT_URL,
         isDev,
         platform: Platform.OS,
       }),

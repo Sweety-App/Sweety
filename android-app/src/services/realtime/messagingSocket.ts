@@ -114,13 +114,16 @@ export function deriveWebSocketUrl(
   if (configured) {
     try {
       const parsed = new URL(configured);
-      if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') {
-        return parsed.toString().replace(/\/+$/, '');
-      }
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
         parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+      }
+      if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') {
+        if (!parsed.pathname || parsed.pathname === '/') {
+          parsed.pathname = '/ws';
+        }
         return parsed.toString().replace(/\/+$/, '');
       }
+      return null;
     } catch {
       return null;
     }

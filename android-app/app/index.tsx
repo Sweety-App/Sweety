@@ -91,7 +91,7 @@ export default function SplashRoute() {
         <View style={styles.logoMark}>
           <Radio size={28} strokeWidth={iconTokens.strokeWidth} color={colors.accent.primary} />
         </View>
-        <Text style={styles.brandName}>Sweety</Text>
+        <Text style={styles.brandName}>Tweo</Text>
         <Text style={styles.tagline}>Live voice rooms and real community</Text>
         <ActivityIndicator size="small" color={colors.accent.primary} style={styles.spinner} />
       </View>
