@@ -11,7 +11,7 @@ import { AppError, mapPgError } from '../../utils/errors.js';
 
 export type FirebaseTokenVerifier = (idToken: string) => Promise<VerifiedFirebaseIdentity>;
 
-export const AUTH_PROVIDERS = ['password', 'google', 'facebook'] as const;
+export const AUTH_PROVIDERS = ['password', 'google'] as const;
 export type AuthProvider = (typeof AUTH_PROVIDERS)[number];
 
 export const DB_AUTH_PROVIDERS = ['password', 'google', 'facebook', 'legacy_phone'] as const;
@@ -97,11 +97,10 @@ function mapFirebaseSignInProvider(rawProvider: unknown): AuthProvider {
   }
   if (rawProvider === 'password') return 'password';
   if (rawProvider === 'google.com') return 'google';
-  if (rawProvider === 'facebook.com') return 'facebook';
   throw new AppError(
     401,
     'UNSUPPORTED_AUTH_PROVIDER',
-    'Only Email/Password, Google Sign-In, and Facebook Sign-In are supported.',
+    'Only Email/Password and Google Sign-In are supported.',
   );
 }
 

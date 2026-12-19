@@ -8,8 +8,9 @@ import { buildApp } from '../src/app.js';
 import { parseEnv } from '../src/config/env.js';
 import { runMigrations } from '../src/database/connection/migrator.js';
 import { checkDbHealth } from '../src/database/connection/pool.js';
-import type { VerifiedFirebaseIdentity } from '../src/modules/auth/auth.model.js';
+import { type VerifiedFirebaseIdentity } from '../src/modules/auth/auth.model.js';
 import { verifyFirebaseIdTokenWithAdmin } from '../src/modules/auth/auth.routes.js';
+import { AppError } from '../src/utils/errors.js';
 
 const { mockAdminVerifyIdToken } = vi.hoisted(() => ({
   mockAdminVerifyIdToken: vi.fn(),
@@ -116,12 +117,16 @@ describe('Firebase authentication environment & Admin SDK token verification', (
     mockAdminVerifyIdToken.mockResolvedValueOnce({
       uid: 'fb_uid_fb_1',
       email: 'arjun.fb@example.com',
-      email_verified: false,
+      email_verified: true,
       name: 'Arjun FB',
       firebase: { sign_in_provider: 'facebook.com' },
     });
-    const facebookIdentity = await verifyFirebaseIdTokenWithAdmin('valid-fb-id-token-123456', env);
-    expect(facebookIdentity.provider).toBe('facebook');
+    await expect(
+      verifyFirebaseIdTokenWithAdmin('valid-fb-id-token-123456', env),
+    ).rejects.toMatchObject({
+      code: 'UNSUPPORTED_AUTH_PROVIDER',
+      statusCode: 401,
+    });
 
     mockAdminVerifyIdToken.mockResolvedValueOnce({
       uid: 'fb_uid_phone_disallowed',
@@ -553,7 +558,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
     }
   });
 
-  it('supports Google & Facebook direct login, blocks provider conflicts, and secures PG backup recovery', async () => {
+  it('supports Google direct login, rejects Facebook login, preserves historical Facebook PG records, blocks provider conflicts, and secures PG backup recovery', async () => {
     const identities = new Map<string, VerifiedFirebaseIdentity>([
       [
         'google-token-maya-123456',
@@ -564,17 +569,6 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
           provider: 'google',
           displayName: 'Maya Singh',
           photoUrl: 'https://lh3.googleusercontent.com/maya.jpg',
-        },
-      ],
-      [
-        'facebook-token-no-email-123',
-        {
-          firebaseUid: 'fb_facebook_ravi',
-          email: null,
-          emailVerified: false,
-          provider: 'facebook',
-          displayName: 'Ravi Verma',
-          photoUrl: 'https://graph.facebook.com/ravi/picture',
         },
       ],
       [
@@ -604,6 +598,13 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
       pool,
       checkReadiness: () => checkDbHealth(pool),
       verifyFirebaseToken: async (idToken) => {
+        if (idToken === 'facebook-token-blocked-123') {
+          throw new AppError(
+            401,
+            'UNSUPPORTED_AUTH_PROVIDER',
+            'Only Email/Password and Google Sign-In are supported.',
+          );
+        }
         const match = identities.get(idToken);
         if (!match) {
           throw new Error('Unknown test token');
@@ -630,23 +631,24 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
         },
       });
 
-      // 2. Facebook sign-in succeeds directly even with emailVerified: false / missing email
+      // 2. Facebook login is disabled for MVP, while historical PostgreSQL 'facebook' rows remain readable
       const fbRes = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/firebase',
-        payload: { idToken: 'facebook-token-no-email-123' },
+        payload: { idToken: 'facebook-token-blocked-123' },
       });
-      expect(fbRes.statusCode).toBe(200);
+      expect(fbRes.statusCode).toBe(401);
       expect(fbRes.json()).toMatchObject({
-        isNewUser: true,
-        user: {
-          firebaseUid: 'fb_facebook_ravi',
-          email: null,
-          authProvider: 'facebook',
-          displayName: 'Ravi Verma',
-          profilePhotoUrl: 'https://graph.facebook.com/ravi/picture',
-        },
+        code: 'UNSUPPORTED_AUTH_PROVIDER',
+        message: 'Only Email/Password and Google Sign-In are supported.',
       });
+
+      const historicalFb = await pool.query<{ auth_provider: string }>(
+        `INSERT INTO users (firebase_uid, email, email_verified, auth_provider)
+         VALUES ('fb_historical_ravi', 'ravi.legacy@cadence.app', false, 'facebook')
+         RETURNING auth_provider`,
+      );
+      expect(historicalFb.rows[0]?.auth_provider).toBe('facebook');
 
       // 3. Provider/email conflict rejects different Firebase UID trying to use existing email
       const conflictRes = await app.inject({

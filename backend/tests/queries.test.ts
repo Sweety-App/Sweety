@@ -171,7 +171,7 @@ describe('feature-specific native pg query layer integration', () => {
     });
     await deactivatePushDeviceToken(pool, authA.user.id, 'fcm-token-user-a');
 
-    // Create User B (Google) and User C (Facebook)
+    // Create User B (Google) and User C (Google)
     const authB = await syncFirebaseUserAndCreateSession(pool, {
       identity: {
         firebaseUid: 'fb_dal_user_b',
@@ -188,8 +188,8 @@ describe('feature-specific native pg query layer integration', () => {
       identity: {
         firebaseUid: 'fb_dal_user_c',
         email: 'rohan_dal@cadence.app',
-        emailVerified: false,
-        provider: 'facebook',
+        emailVerified: true,
+        provider: 'google',
         displayName: 'Rohan',
       },
       refreshToken: 'refresh-c-1',
