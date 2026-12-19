@@ -6,9 +6,8 @@ import type {
   User,
 } from '@react-native-firebase/auth';
 import type * as GoogleSigninModule from '@react-native-google-signin/google-signin';
-import type * as FbsdkModule from 'react-native-fbsdk-next';
 
-export type SocialAuthProviderName = 'google' | 'facebook';
+export type SocialAuthProviderName = 'google';
 
 export type EmailSignInOutcome =
   | { status: 'verified'; idToken: string; email: string | null; firebaseUid: string; user: User }
@@ -40,7 +39,6 @@ export interface FirebaseNativeSdkAdapters {
   getApp?: () => ReactNativeFirebase.FirebaseApp;
   authModule?: typeof RnFirebaseAuthModule;
   googleSignin?: typeof GoogleSigninModule;
-  facebookSdk?: typeof FbsdkModule;
   getExtraConfig?: () => Record<string, unknown>;
 }
 
@@ -118,14 +116,6 @@ function loadGoogleSigninModule(): typeof GoogleSigninModule {
   return require('@react-native-google-signin/google-signin') as typeof GoogleSigninModule;
 }
 
-function loadFacebookSdkModule(): typeof FbsdkModule {
-  if (testAdapters?.facebookSdk) {
-    return testAdapters.facebookSdk;
-  }
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('react-native-fbsdk-next') as typeof FbsdkModule;
-}
-
 export function getGoogleWebClientIdFromNativeConfig(): string | undefined {
   const extra = getExpoExtra();
   const value = extra.firebaseGoogleWebClientId;
@@ -133,17 +123,6 @@ export function getGoogleWebClientIdFromNativeConfig(): string | undefined {
     return value.trim();
   }
   return undefined;
-}
-
-export function isFacebookNativeConfigured(): boolean {
-  const extra = getExpoExtra();
-  const fb = extra.facebook as { appID?: unknown; clientToken?: unknown } | undefined;
-  return (
-    typeof fb?.appID === 'string' &&
-    Boolean(fb.appID.trim()) &&
-    typeof fb?.clientToken === 'string' &&
-    Boolean(fb.clientToken.trim())
-  );
 }
 
 export function getFirebaseAuthInstance(authOverride?: Auth): Auth {
@@ -219,7 +198,7 @@ async function handleCredentialConflictError(
 
   const providerList = existingMethods.length > 0 ? ` (${existingMethods.join(', ')})` : '';
   throw new AccountConflictNeedsLinkingError(
-    `An account already exists for ${email ?? 'this email'}${providerList}. Sign in with your original method first to link ${attemptedProvider === 'google' ? 'Google' : 'Facebook'}.`,
+    `An account already exists for ${email ?? 'this email'}${providerList}. Sign in with your original method first to link ${attemptedProvider === 'google' ? 'Google' : attemptedProvider}.`,
     pendingLink,
   );
 }
@@ -327,16 +306,44 @@ export async function checkEmailVerificationStatus(
   };
 }
 
+
 function ensureGoogleSigninConfigured(): void {
   const googleMod = loadGoogleSigninModule();
   const webClientId = getGoogleWebClientIdFromNativeConfig();
-  if (googleConfiguredForWebClientId !== undefined && googleConfiguredForWebClientId === (webClientId ?? '')) {
+
+  console.log('[GOOGLE_AUTH][CONFIG]', {
+    hasWebClientId: Boolean(webClientId),
+    webClientIdFormatValid:
+      Boolean(webClientId?.endsWith('.apps.googleusercontent.com')),
+    configurationSource: 'expo.extra.firebaseGoogleWebClientId',
+  });
+
+  if (!webClientId) {
+    throw new Error(
+      'Google Web OAuth Client ID is missing. Check google-services.json and Tweo Expo config plugin.',
+    );
+  }
+
+  if (!webClientId.endsWith('.apps.googleusercontent.com')) {
+    throw new Error('Invalid Google Web OAuth Client ID format.');
+  }
+
+  if (
+    googleConfiguredForWebClientId !== undefined &&
+    googleConfiguredForWebClientId === webClientId
+  ) {
     return;
   }
+
   googleMod.GoogleSignin.configure({
-    ...(webClientId ? { webClientId } : {}),
+    webClientId,
   });
-  googleConfiguredForWebClientId = webClientId ?? '';
+
+  googleConfiguredForWebClientId = webClientId;
+
+  console.log('[GOOGLE_AUTH][CONFIGURED]', {
+    webClientIdConfigured: true,
+  });
 }
 
 export async function signInWithGoogleNative(
@@ -346,80 +353,141 @@ export async function signInWithGoogleNative(
   const authMod = loadAuthModule();
   const auth = getFirebaseAuthInstance(authOverride);
 
-  ensureGoogleSigninConfigured();
-  await googleMod.GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+  console.log('[GOOGLE_AUTH][NATIVE] Initializing');
 
-  let signInResult: GoogleSigninModule.SignInResponse;
   try {
-    signInResult = await googleMod.GoogleSignin.signIn();
-  } catch (error) {
-    if (
-      extractAuthErrorCode(error) === googleMod.statusCodes.SIGN_IN_CANCELLED ||
-      extractAuthErrorCode(error) === 'SIGN_IN_CANCELLED'
-    ) {
+    console.log('[GOOGLE_AUTH][NATIVE] Configuring Google');
+    ensureGoogleSigninConfigured();
+
+    console.log('[GOOGLE_AUTH][NATIVE] Checking Play Services');
+
+    await googleMod.GoogleSignin.hasPlayServices({
+      showPlayServicesUpdateDialog: true,
+    });
+
+    console.log('[GOOGLE_AUTH][NATIVE] Play Services available');
+
+    let signInResult: GoogleSigninModule.SignInResponse;
+
+    try {
+      console.log('[GOOGLE_AUTH][NATIVE] Opening Google account selector');
+
+      signInResult = await googleMod.GoogleSignin.signIn();
+
+      console.log('[GOOGLE_AUTH][NATIVE] Google selector completed', {
+        responseType: signInResult?.type,
+      });
+    } catch (error) {
+      console.error('[GOOGLE_AUTH][NATIVE] Google SDK failed', {
+        code: extractAuthErrorCode(error),
+        message: error instanceof Error ? error.message : String(error),
+      });
+
+      if (
+        extractAuthErrorCode(error) ===
+        googleMod.statusCodes.SIGN_IN_CANCELLED ||
+        extractAuthErrorCode(error) === 'SIGN_IN_CANCELLED'
+      ) {
+        return { status: 'cancelled' };
+      }
+
+      throw error;
+    }
+
+    // Handle cancellation.
+    if (googleMod.isCancelledResponse(signInResult)) {
+      console.log('[GOOGLE_AUTH][NATIVE] User cancelled Google Sign-In');
       return { status: 'cancelled' };
     }
+
+    // Validate successful Google response.
+    if (!googleMod.isSuccessResponse(signInResult)) {
+      throw new Error('Google Sign-In did not return a successful response.');
+    }
+
+
+    console.log('[GOOGLE_AUTH][NATIVE] Retrieving Google ID token');
+
+    // The successful sign-in response normally contains the ID token.
+    let googleIdToken = signInResult.data.idToken;
+
+    // Fallback to getTokens() only when the response does not contain one.
+    if (!googleIdToken) {
+      console.log('[GOOGLE_AUTH][NATIVE] ID token missing from response; using token fallback');
+
+      const tokens = await googleMod.GoogleSignin.getTokens();
+      googleIdToken = tokens?.idToken;
+    }
+
+    if (!googleIdToken) {
+      throw new Error(
+        'Google Sign-In succeeded, but no Google ID token was returned.',
+      );
+    }
+
+    console.log('[GOOGLE_AUTH][NATIVE] Google ID token received');
+
+
+    if (!googleIdToken) {
+      throw new Error(
+        'Google Sign-In succeeded, but no Google ID token was returned.',
+      );
+    }
+
+    console.log('[GOOGLE_AUTH][NATIVE] Google ID token received');
+
+    // Create Firebase credential.
+    const credential = authMod.GoogleAuthProvider.credential(
+      googleIdToken,
+    );
+
+    console.log('[GOOGLE_AUTH][NATIVE] Exchanging Google credential with Firebase');
+
+    let firebaseCredential;
+
+    try {
+      firebaseCredential = await authMod.signInWithCredential(
+        auth,
+        credential,
+      );
+    } catch (error) {
+      return await handleCredentialConflictError(
+        auth,
+        error,
+        'google',
+        credential,
+      );
+    }
+
+    console.log('[GOOGLE_AUTH][NATIVE] Firebase authentication successful', {
+      uid: firebaseCredential.user.uid,
+      email: firebaseCredential.user.email,
+    });
+
+    // Retrieve Firebase ID token for your existing backend session flow.
+    const firebaseIdToken = await authMod.getIdToken(
+      firebaseCredential.user,
+      true,
+    );
+
+    if (!firebaseIdToken) {
+      throw new Error('Firebase authentication succeeded but ID token is missing.');
+    }
+
+    console.log('[GOOGLE_AUTH][NATIVE] Firebase ID token received');
+
+    return {
+      status: 'signed_in',
+      idToken: firebaseIdToken,
+      user: firebaseCredential.user,
+    };
+  } catch (error) {
+    console.error('[GOOGLE_AUTH][NATIVE] Authentication stage failed', {
+      code: extractAuthErrorCode(error),
+      message: error instanceof Error ? error.message : String(error),
+    });
+
     throw error;
-  }
-
-  if (googleMod.isCancelledResponse(signInResult)) {
-    return { status: 'cancelled' };
-  }
-  if (!googleMod.isSuccessResponse(signInResult)) {
-    throw new Error('Google Sign-In did not return a user account.');
-  }
-
-  let googleIdToken = signInResult.data.idToken;
-  if (!googleIdToken) {
-    const tokens = await googleMod.GoogleSignin.getTokens();
-    googleIdToken = tokens.idToken;
-  }
-  if (!googleIdToken) {
-    throw new Error(
-      'Google Sign-In did not return an ID token. Verify google-services.json includes an OAuth Web Client ID and your app SHA-1/SHA-256 certificate in Firebase Console.',
-    );
-  }
-
-  const credential = authMod.GoogleAuthProvider.credential(googleIdToken);
-  try {
-    const userCredential = await authMod.signInWithCredential(auth, credential);
-    const firebaseIdToken = await authMod.getIdToken(userCredential.user, true);
-    return { status: 'signed_in', idToken: firebaseIdToken, user: userCredential.user };
-  } catch (error) {
-    return handleCredentialConflictError(auth, error, 'google', credential);
-  }
-}
-
-export async function signInWithFacebookNative(
-  authOverride?: Auth,
-): Promise<NativeSocialSignInOutcome> {
-  const fbSdk = loadFacebookSdkModule();
-  const authMod = loadAuthModule();
-  const auth = getFirebaseAuthInstance(authOverride);
-
-  if (!isFacebookNativeConfigured() && !testAdapters?.facebookSdk) {
-    throw new Error(
-      'Facebook Login native SDK is not configured in app.json yet. Add your public Meta App ID & Client Token under expo.extra.facebook.',
-    );
-  }
-
-  const loginResult = await fbSdk.LoginManager.logInWithPermissions(['public_profile', 'email']);
-  if (loginResult.isCancelled) {
-    return { status: 'cancelled' };
-  }
-
-  const tokenData = await fbSdk.AccessToken.getCurrentAccessToken();
-  if (!tokenData?.accessToken) {
-    throw new Error('Facebook Login did not return a valid access token.');
-  }
-
-  const credential = authMod.FacebookAuthProvider.credential(tokenData.accessToken);
-  try {
-    const userCredential = await authMod.signInWithCredential(auth, credential);
-    const firebaseIdToken = await authMod.getIdToken(userCredential.user, true);
-    return { status: 'signed_in', idToken: firebaseIdToken, user: userCredential.user };
-  } catch (error) {
-    return handleCredentialConflictError(auth, error, 'facebook', credential);
   }
 }
 
@@ -524,13 +592,6 @@ export async function signOutFirebase(authOverride?: Auth): Promise<void> {
     await googleMod.GoogleSignin.signOut();
   } catch {
     // Ignore when Google Sign-In wasn't used or native module absent in unit tests
-  }
-
-  try {
-    const fbSdk = loadFacebookSdkModule();
-    fbSdk.LoginManager.logOut();
-  } catch {
-    // Ignore when Facebook SDK wasn't used or native module absent in unit tests
   }
 }
 

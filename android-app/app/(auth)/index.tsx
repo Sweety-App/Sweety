@@ -59,7 +59,6 @@ type BusyAction =
   | 'email_login'
   | 'email_register'
   | 'google'
-  | 'facebook'
   | 'check_verify'
   | 'resend_verify'
   | 'send_reset'
@@ -163,7 +162,6 @@ export default function ConsolidatedAuthScreen() {
     signUpWithEmail,
     signInWithEmail,
     signInWithGoogle,
-    signInWithFacebook,
     sendPasswordResetEmail,
     confirmPasswordReset,
     sendEmailVerification,
@@ -400,37 +398,90 @@ export default function ConsolidatedAuthScreen() {
     }
   };
 
+
   const handleGoogleSignIn = async () => {
-    setErrorMessage(null);
-    setInfoMessage(null);
-    setBusyAction('google');
+    const diagnosticId = `google_${Date.now()}`;
+    let currentStage = 'initialization';
+
+    const log = (stage: string, details?: unknown) => {
+      console.log(`[GOOGLE_AUTH][${diagnosticId}][${stage}]`, details ?? '');
+    };
+
     try {
+      setErrorMessage(null);
+      setInfoMessage(null);
+      setBusyAction('google');
+
+      currentStage = 'starting_google_sign_in';
+      log('START', {
+        timestamp: new Date().toISOString(),
+        platform: 'android',
+        action: 'google_sign_in',
+      });
+
+      currentStage = 'calling_sign_in_with_google';
+      log('CALL_SIGN_IN_WITH_GOOGLE');
+
       const outcome = await signInWithGoogle();
+
+      currentStage = 'google_sign_in_completed';
+
+      log('SIGN_IN_RESULT', {
+        status: outcome.status,
+        hasTokens: outcome.status === 'authenticated' && Boolean(outcome.tokens),
+        timestamp: new Date().toISOString(),
+      });
+
       if (outcome.status === 'authenticated') {
+        currentStage = 'navigation_after_auth';
+
+        log('AUTHENTICATED_NAVIGATION_START');
+
         navigateAfterAuth(outcome.tokens);
+
+        log('AUTHENTICATED_NAVIGATION_TRIGGERED');
+      } else {
+        log('AUTH_FLOW_NOT_AUTHENTICATED', {
+          status: outcome?.status,
+        });
       }
-    } catch (error) {
+    } catch (error: unknown) {
+      const err = (typeof error === 'object' && error !== null ? error : {}) as {
+        name?: unknown;
+        message?: unknown;
+        code?: unknown;
+        nativeErrorCode?: unknown;
+        nativeErrorMessage?: unknown;
+        domain?: unknown;
+        stack?: unknown;
+      };
+
+      const diagnosticError = {
+        name: err?.name,
+        message: err?.message,
+        code: err?.code,
+        nativeErrorCode: err?.nativeErrorCode,
+        nativeErrorMessage: err?.nativeErrorMessage,
+        domain: err?.domain,
+        stack: err?.stack,
+        stage: currentStage,
+        diagnosticId,
+        timestamp: new Date().toISOString(),
+      };
+
+      console.error(
+        `[GOOGLE_AUTH][${diagnosticId}][FATAL_ERROR]`,
+        diagnosticError
+      );
+
+      // Keep your existing friendly error handling.
       setErrorMessage(getFriendlyError(error));
     } finally {
+      log('FINALLY_BUSY_ACTION_RESET');
       setBusyAction(null);
     }
   };
 
-  const handleFacebookSignIn = async () => {
-    setErrorMessage(null);
-    setInfoMessage(null);
-    setBusyAction('facebook');
-    try {
-      const outcome = await signInWithFacebook();
-      if (outcome.status === 'authenticated') {
-        navigateAfterAuth(outcome.tokens);
-      }
-    } catch (error) {
-      setErrorMessage(getFriendlyError(error));
-    } finally {
-      setBusyAction(null);
-    }
-  };
 
   const renderSocialProviders = () => (
     <View style={styles.socialSection}>
@@ -440,54 +491,28 @@ export default function ConsolidatedAuthScreen() {
         <View style={styles.dividerLine} />
       </View>
 
-      <View style={styles.socialButtonsRow}>
-        <Pressable
-          onPress={() => void handleGoogleSignIn()}
-          disabled={isBusy}
-          accessibilityRole="button"
-          accessibilityLabel="Continue with Google"
-          style={({ pressed }) => [
-            styles.socialBtn,
-            pressed && !isBusy && styles.pressed,
-            isBusy && styles.disabledBtn,
-          ]}
-        >
-          {busyAction === 'google' ? (
-            <ActivityIndicator size="small" color={colors.text.primary} />
-          ) : (
-            <>
-              <View style={[styles.providerBadge, { backgroundColor: '#FFFFFF' }]}>
-                <Text style={styles.googleGlyph}>G</Text>
-              </View>
-              <Text style={styles.socialBtnText}>Google</Text>
-            </>
-          )}
-        </Pressable>
-
-        <Pressable
-          onPress={() => void handleFacebookSignIn()}
-          disabled={isBusy}
-          accessibilityRole="button"
-          accessibilityLabel="Continue with Facebook"
-          style={({ pressed }) => [
-            styles.socialBtn,
-            styles.facebookBtn,
-            pressed && !isBusy && styles.pressed,
-            isBusy && styles.disabledBtn,
-          ]}
-        >
-          {busyAction === 'facebook' ? (
-            <ActivityIndicator size="small" color={colors.text.primary} />
-          ) : (
-            <>
-              <View style={[styles.providerBadge, { backgroundColor: '#1877F2' }]}>
-                <Text style={styles.facebookGlyph}>f</Text>
-              </View>
-              <Text style={styles.socialBtnText}>Facebook</Text>
-            </>
-          )}
-        </Pressable>
-      </View>
+      <Pressable
+        onPress={() => void handleGoogleSignIn()}
+        disabled={isBusy}
+        accessibilityRole="button"
+        accessibilityLabel="Continue with Google"
+        style={({ pressed }) => [
+          styles.socialBtn,
+          pressed && !isBusy && styles.pressed,
+          isBusy && styles.disabledBtn,
+        ]}
+      >
+        {busyAction === 'google' ? (
+          <ActivityIndicator size="small" color={colors.text.primary} />
+        ) : (
+          <>
+            <View style={[styles.providerBadge, { backgroundColor: '#FFFFFF' }]}>
+              <Text style={styles.googleGlyph}>G</Text>
+            </View>
+            <Text style={styles.socialBtnText}>Continue with Google</Text>
+          </>
+        )}
+      </Pressable>
     </View>
   );
 
@@ -567,7 +592,9 @@ export default function ConsolidatedAuthScreen() {
                   <Text style={styles.infoBannerText}>
                     Sign in with your original method for{' '}
                     {pendingAccountLink.email ?? 'this account'} to safely link{' '}
-                    {pendingAccountLink.attemptedProvider === 'google' ? 'Google' : 'Facebook'}.
+                    {pendingAccountLink.attemptedProvider === 'google'
+                      ? 'Google'
+                      : 'your linked account'}.
                   </Text>
                 </View>
                 <Pressable onPress={clearPendingProviderLink} hitSlop={8} accessibilityRole="button">
@@ -580,7 +607,7 @@ export default function ConsolidatedAuthScreen() {
               <>
                 <Text style={styles.cardTitle}>Welcome back</Text>
                 <Text style={styles.cardDesc}>
-                  Sign in with your verified email or continue directly via Google or Facebook.
+                  Sign in with your verified email or continue directly with Google.
                 </Text>
 
                 <EmailField
@@ -744,7 +771,7 @@ export default function ConsolidatedAuthScreen() {
                     {busyAction === 'check_verify' ? (
                       <ActivityIndicator size="small" color={colors.brand.onPrimary} />
                     ) : (
-                      <Text style={styles.primaryCtaText}>I&apos;ve Verified — Continue</Text>
+                      <Text style={styles.primaryCtaText}>I've Verified — Continue</Text>
                     )}
                   </SoftGradientSurface>
                 </Pressable>
@@ -976,8 +1003,8 @@ export default function ConsolidatedAuthScreen() {
             </View>
             <ScrollView contentContainerStyle={styles.sheetBody}>
               <Text style={styles.sheetParagraph}>
-                Tweo uses Firebase Authentication to secure your email, Google, or Facebook
-                sign-in. We never store your Firebase password or expose your email publicly.
+                Tweo uses Firebase Authentication to secure your email and Google sign-in.
+                We never store your Firebase password or expose your email publicly.
               </Text>
               <Text style={styles.sheetParagraph}>
                 Respect fellow participants across rooms and direct messages. Abusive conduct,
@@ -1210,30 +1237,25 @@ const styles = StyleSheet.create({
     ...typography.micro,
     color: colors.text.muted,
   },
-  socialButtonsRow: {
-    flexDirection: 'row',
-    gap: spacing.compact,
-  },
   socialBtn: {
-    flex: 1,
+    width: '100%',
     minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 10,
     borderRadius: radii.sm,
     backgroundColor: colors.bg.surface,
     borderWidth: 1,
     borderColor: colors.border.subtle,
     ...shadows.card,
   },
-  facebookBtn: {
-    borderColor: 'rgba(24, 119, 242, 0.45)',
-  },
   providerBadge: {
     width: 24,
     height: 24,
     borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1241,11 +1263,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: fontWeights.bold,
     color: '#111827',
-  },
-  facebookGlyph: {
-    fontSize: 14,
-    fontWeight: fontWeights.bold,
-    color: '#FFFFFF',
   },
   socialBtnText: {
     ...typography.label,

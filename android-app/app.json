@@ -89,10 +89,6 @@
           "web": true
         }
       },
-      "facebook": {
-        "appID": "",
-        "clientToken": ""
-      },
       "eas": {
         "projectId": "38841e37-f70a-4bdb-9c60-54e1853f08c2"
       }

@@ -7,39 +7,68 @@ const { AndroidConfig, createRunOncePlugin, withPlugins } = require('expo/config
  * `google-services.json` so native `@react-native-google-signin/google-signin` never requires
  * duplicate `EXPO_PUBLIC_GOOGLE_*` entries inside `.env`.
  *
- * Also configures `@react-native-firebase/app`, `@react-native-firebase/auth`,
- * `@react-native-google-signin/google-signin`, and `react-native-fbsdk-next` cleanly for
- * Android-first builds (applying iOS plist plugins only once `GoogleService-Info.plist` exists).
+ * Also configures `@react-native-firebase/app`, `@react-native-firebase/auth`, and
+ * `@react-native-google-signin/google-signin` cleanly for Android-first builds
+ * (applying iOS plist plugins only once `GoogleService-Info.plist` exists).
  */
-function extractWebClientIdFromGoogleServices(googleServicesPath) {
+
+function extractWebClientIdFromGoogleServices(
+  googleServicesPath,
+  expectedPackageName,
+) {
   if (!fs.existsSync(googleServicesPath)) {
-    return null;
+    throw new Error(
+      `[Tweo Firebase] google-services.json not found: ${googleServicesPath}`,
+    );
   }
 
-  try {
-    const raw = JSON.parse(fs.readFileSync(googleServicesPath, 'utf8'));
-    const clients = Array.isArray(raw?.client) ? raw.client : [];
-    for (const client of clients) {
-      const oauthClients = Array.isArray(client?.oauth_client) ? client.oauth_client : [];
-      const webClient = oauthClients.find(
-        (entry) => Number(entry?.client_type) === 3 && typeof entry?.client_id === 'string',
-      );
-      if (webClient?.client_id) {
-        return String(webClient.client_id).trim();
-      }
-    }
-  } catch {
-    return null;
+  const raw = JSON.parse(
+    fs.readFileSync(googleServicesPath, 'utf8'),
+  );
+
+  const clients = Array.isArray(raw?.client) ? raw.client : [];
+
+  const matchingClient = clients.find(
+    (client) =>
+      client?.client_info?.android_client_info?.package_name ===
+      expectedPackageName,
+  );
+
+  if (!matchingClient) {
+    throw new Error(
+      `[Tweo Firebase] No Android client found for package: ${expectedPackageName}`,
+    );
   }
 
-  return null;
+  const oauthClients = Array.isArray(matchingClient.oauth_client)
+    ? matchingClient.oauth_client
+    : [];
+
+  const webClient = oauthClients.find(
+    (entry) =>
+      Number(entry?.client_type) === 3 &&
+      typeof entry?.client_id === 'string' &&
+      entry.client_id.trim().endsWith('.apps.googleusercontent.com'),
+  );
+
+  if (!webClient) {
+    throw new Error(
+      '[Tweo Firebase] Web OAuth client (client_type 3) missing from matching Android client.',
+    );
+  }
+
+  return webClient.client_id.trim();
 }
+
 
 function withTweoFirebaseAuth(config) {
   const projectRoot = config._internal?.projectRoot || '.';
   const googleServicesFile = config.android?.googleServicesFile || './google-services.json';
   const resolvedGoogleServicesPath = path.resolve(projectRoot, googleServicesFile);
-  const webClientId = extractWebClientIdFromGoogleServices(resolvedGoogleServicesPath);
+  const webClientId = extractWebClientIdFromGoogleServices(
+    resolvedGoogleServicesPath,
+    config.android?.package,
+  );
   const iosPlistPath = path.resolve(projectRoot, './GoogleService-Info.plist');
   const hasIosPlist = fs.existsSync(iosPlistPath);
 
@@ -71,22 +100,6 @@ function withTweoFirebaseAuth(config) {
       AndroidConfig.GoogleServices.withApplyPlugin,
       AndroidConfig.GoogleServices.withGoogleServicesFile,
     ]);
-  }
-
-  const fbAppId = String(nextConfig.extra?.facebook?.appID || '').trim();
-  const fbClientToken = String(nextConfig.extra?.facebook?.clientToken || '').trim();
-
-  if (fbAppId && fbClientToken) {
-    const withFacebook = require('react-native-fbsdk-next/app.plugin.js');
-    nextConfig = withFacebook(nextConfig, {
-      appID: fbAppId,
-      clientToken: fbClientToken,
-      displayName: nextConfig.name || 'Tweo',
-      scheme: `fb${fbAppId}`,
-      advertiserIDCollectionEnabled: false,
-      autoLogAppEventsEnabled: false,
-      isAutoInitEnabled: true,
-    });
   }
 
   return nextConfig;

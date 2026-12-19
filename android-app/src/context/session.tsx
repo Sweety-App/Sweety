@@ -28,7 +28,6 @@ import {
   sendPasswordReset,
   sendVerificationEmailToCurrentUser,
   signInWithEmailPassword,
-  signInWithFacebookNative,
   signInWithGoogleNative,
   signOutFirebase,
   subscribeFirebaseAuthState,
@@ -79,7 +78,6 @@ interface SessionContextValue {
   signUpWithEmail: (email: string, password: string) => Promise<EmailRegisterOutcome>;
   signInWithEmail: (email: string, password: string) => Promise<EmailSignInContextOutcome>;
   signInWithGoogle: () => Promise<SocialAuthContextOutcome>;
-  signInWithFacebook: () => Promise<SocialAuthContextOutcome>;
   sendPasswordResetEmail: (email: string) => Promise<void>;
   confirmPasswordReset: (oobCode: string, newPassword: string) => Promise<void>;
   sendEmailVerification: () => Promise<void>;
@@ -344,29 +342,6 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     }
   }, [exchangeFirebaseTokenWithBackend]);
 
-  const signInWithFacebook = useCallback(async (): Promise<SocialAuthContextOutcome> => {
-    setIsAuthBusy(true);
-    try {
-      const res = await signInWithFacebookNative();
-      if (res.status === 'cancelled') {
-        return { status: 'cancelled' };
-      }
-      if (getPendingAccountLink()) {
-        const linked = await linkPendingCredentialToCurrentUser();
-        setPendingAccountLink(null);
-        const tokens = await exchangeFirebaseTokenWithBackend(linked.idToken ?? res.idToken);
-        return { status: 'authenticated', tokens };
-      }
-      const tokens = await exchangeFirebaseTokenWithBackend(res.idToken);
-      return { status: 'authenticated', tokens };
-    } catch (error) {
-      setPendingAccountLink(getPendingAccountLink());
-      throw error;
-    } finally {
-      setIsAuthBusy(false);
-    }
-  }, [exchangeFirebaseTokenWithBackend]);
-
   const sendPasswordResetEmailAction = useCallback(async (email: string) => {
     setIsAuthBusy(true);
     try {
@@ -518,7 +493,6 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         signUpWithEmail,
         signInWithEmail,
         signInWithGoogle,
-        signInWithFacebook,
         sendPasswordResetEmail: sendPasswordResetEmailAction,
         confirmPasswordReset: confirmPasswordResetAction,
         sendEmailVerification: sendEmailVerificationAction,

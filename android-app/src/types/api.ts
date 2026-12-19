@@ -77,7 +77,7 @@ export type ReportReason = (typeof REPORT_REASONS)[number];
 export const PRIVACY_AUDIENCE = ['everyone', 'friends'] as const;
 export type PrivacyAudience = (typeof PRIVACY_AUDIENCE)[number];
 
-export const AUTH_PROVIDERS = ['password', 'google', 'facebook'] as const;
+export const AUTH_PROVIDERS = ['password', 'google'] as const;
 export type AuthProvider = (typeof AUTH_PROVIDERS)[number];
 
 export const DB_AUTH_PROVIDERS = ['password', 'google', 'facebook', 'legacy_phone'] as const;
