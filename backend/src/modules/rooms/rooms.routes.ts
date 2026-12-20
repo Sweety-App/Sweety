@@ -22,15 +22,18 @@ import {
   listRoomParticipants,
   listSpeakerRequests,
   listTrendingRooms,
+  reconnectRoomMembership,
   regenerateRoomInviteLink,
   rejectSpeakerRequest,
   requestToSpeak,
+  requireActiveRoomMembership,
   resolveRoomInviteLink,
   revokeRoomInviteLink,
   transferHostOwnership,
 } from '../../database/queries/rooms.queries.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
 import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
+import { resolveRoomPermissions } from './room-permissions.service.js';
 import {
   createRoomInvitationSchema,
   createRoomSchema,
@@ -43,9 +46,35 @@ import {
 } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
 import type { MessagingRealtimeHub } from '../realtime/messaging.ws.js';
+import type { Room2RedisLayer } from '../room2/redis.services.js';
+import { syncLegacyRoomProjection } from '../room2/legacy-sync.js';
+import type { RoomEventBus } from './room-events.service.js';
+import type { RoomPresenceService } from './room-presence.service.js';
 import { approveSpeakerRequestWithLiveKit } from '../voice/livekit/livekit.moderation.service.js';
 import { registerVoiceControllerRoutes } from '../voice/voice.controller.js';
 import { issueVoiceRoomToken } from '../voice/voice.service.js';
+
+const heartbeatBodySchema = z
+  .object({
+    connectionId: z
+      .string()
+      .trim()
+      .min(4, 'Connection ID must be at least 4 characters.')
+      .max(128, 'Connection ID cannot exceed 128 characters.'),
+    deviceLabel: z.string().trim().max(80).optional(),
+    isTyping: z.boolean().optional(),
+  })
+  .strict();
+
+const disconnectPresenceBodySchema = z
+  .object({
+    connectionId: z
+      .string()
+      .trim()
+      .min(4, 'Connection ID must be at least 4 characters.')
+      .max(128, 'Connection ID cannot exceed 128 characters.'),
+  })
+  .strict();
 
 const roomIdParamSchema = z.object({
   roomId: z.string().uuid('Invalid room ID.'),
@@ -105,39 +134,42 @@ export interface RoomRoutesDeps {
   livekitAdapter: LiveKitAdapter;
   inviteResolveMaxPerMinute?: number;
   realtimeHub?: MessagingRealtimeHub;
+  roomPresence?: RoomPresenceService;
+  roomEventBus?: RoomEventBus;
+  room2RedisLayer?: Room2RedisLayer;
   verifyFirebaseToken?: FirebaseTokenVerifier;
 }
 
 export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): void {
-  const { pool, env, livekitAdapter, realtimeHub } = deps;
+  const { pool, env, livekitAdapter, realtimeHub, roomPresence, roomEventBus, room2RedisLayer } = deps;
   const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
 
   const createRoomRateLimit =
     env.NODE_ENV === 'test'
       ? undefined
       : {
-          rateLimit: {
-            max: 10,
-            timeWindow: '1 minute',
-          },
-        };
+        rateLimit: {
+          max: 10,
+          timeWindow: '1 minute',
+        },
+      };
 
   const inviteRateLimit =
     deps.inviteResolveMaxPerMinute !== undefined
       ? {
-          rateLimit: {
-            max: deps.inviteResolveMaxPerMinute,
-            timeWindow: '1 minute',
-          },
-        }
+        rateLimit: {
+          max: deps.inviteResolveMaxPerMinute,
+          timeWindow: '1 minute',
+        },
+      }
       : env.NODE_ENV === 'test'
         ? undefined
         : {
-            rateLimit: {
-              max: 20,
-              timeWindow: '1 minute',
-            },
-          };
+          rateLimit: {
+            max: 20,
+            timeWindow: '1 minute',
+          },
+        };
 
   const handleDiscoverRooms = async (request: FastifyRequest) => {
     const query = listRoomsQuerySchema.parse(request.query);
@@ -183,6 +215,27 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
         },
         livekitAdapter,
       );
+      if (roomEventBus) {
+        await roomEventBus.publish({
+          type: 'room.created',
+          roomId: room.id,
+          version: room.version ?? 1,
+          data: {
+            hostUserId: room.host.id,
+            status: room.status,
+            visibility: room.visibility,
+          },
+        });
+        if (room.status === 'live') {
+          await roomEventBus.publish({
+            type: 'room.started',
+            roomId: room.id,
+            version: room.version ?? 1,
+            data: { hostUserId: room.host.id },
+          });
+        }
+      }
+      await syncLegacyRoomProjection(pool, room.id).catch(() => {});
       return reply.code(201).send({ room });
     },
   );
@@ -192,7 +245,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     const q = roomDetailQuerySchema.parse(request.query ?? {});
     const headerToken =
       typeof request.headers['x-room-invitation'] === 'string' &&
-      request.headers['x-room-invitation'].trim().length >= 16
+        request.headers['x-room-invitation'].trim().length >= 16
         ? request.headers['x-room-invitation'].trim()
         : undefined;
     const invitationToken = q.invitationToken ?? headerToken;
@@ -212,6 +265,15 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
       emptyLifecycleActionSchema.parse(request.body);
     }
     const room = await activateRoom(pool, roomId, request.authUser!.userId, livekitAdapter);
+    if (roomEventBus) {
+      await roomEventBus.publish({
+        type: 'room.started',
+        roomId: room.id,
+        version: room.version ?? 1,
+        data: { hostUserId: room.host.id },
+      });
+    }
+    await syncLegacyRoomProjection(pool, room.id).catch(() => {});
     return { room };
   });
 
@@ -220,7 +282,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     const body = request.body === undefined ? {} : joinRoomSchema.parse(request.body);
     const headerToken =
       typeof request.headers['x-room-invitation'] === 'string' &&
-      request.headers['x-room-invitation'].trim().length >= 16
+        request.headers['x-room-invitation'].trim().length >= 16
         ? request.headers['x-room-invitation'].trim()
         : undefined;
     const idempotencyKey = readIdempotencyKey(request, body.idempotencyKey);
@@ -233,10 +295,42 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     });
 
     const tokenPayload = await issueVoiceRoomToken(
-      { pool, env, livekitAdapter },
+      { pool, env, livekitAdapter, roomPresence, roomEventBus },
       { roomId: room.id, userId: request.authUser!.userId },
     );
 
+    if (roomEventBus) {
+      const ver = room.version ?? 1;
+      await roomEventBus.publish({
+        type: 'participant.joined',
+        roomId: room.id,
+        version: ver,
+        data: {
+          userId: request.authUser!.userId,
+          role: tokenPayload.role,
+          seatIndex: room.mySeatIndex,
+        },
+      });
+      await roomEventBus.publish({
+        type: 'room.participants_updated',
+        roomId: room.id,
+        version: ver,
+        data: { reason: 'participant_joined' },
+      });
+      await roomEventBus.publish({
+        type: 'room.capacity_updated',
+        roomId: room.id,
+        version: ver,
+        data: {
+          participantCount: room.participantCount,
+          maxParticipants: room.maxParticipants,
+          speakerCount: room.speakerCount,
+          maxSpeakers: room.maxSpeakers,
+        },
+      });
+    }
+
+    await syncLegacyRoomProjection(pool, room.id).catch(() => {});
     return {
       room,
       ...tokenPayload,
@@ -251,8 +345,36 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
       if (request.body !== undefined) {
         emptyLifecycleActionSchema.parse(request.body);
       }
-      await leaveRoom(pool, roomId, request.authUser!.userId);
+      await roomPresence?.clearAllUserConnectionsInRoom(roomId, request.authUser!.userId).catch(() => { });
+      const leftOutcome = await leaveRoom(pool, roomId, request.authUser!.userId);
       realtimeHub?.unsubscribeUserFromRoom(request.authUser!.userId, roomId, 'left');
+      if (leftOutcome.left && roomEventBus) {
+        const roomSnap = await getRoomDetail(pool, roomId, request.authUser!.userId).catch(() => null);
+        const ver = roomSnap?.version ?? 1;
+        await roomEventBus.publish({
+          type: 'participant.left',
+          roomId,
+          version: ver,
+          data: {
+            userId: request.authUser!.userId,
+            reason: 'explicit_leave',
+            remainingParticipants: leftOutcome.remainingParticipants,
+          },
+        });
+        await roomEventBus.publish({
+          type: 'room.participants_updated',
+          roomId,
+          version: ver,
+          data: { reason: 'participant_left' },
+        });
+        await roomEventBus.publish({
+          type: 'room.capacity_updated',
+          roomId,
+          version: ver,
+          data: { participantCount: leftOutcome.remainingParticipants },
+        });
+      }
+      await syncLegacyRoomProjection(pool, roomId).catch(() => {});
       return reply.code(204).send();
     },
   );
@@ -263,7 +385,17 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
       emptyLifecycleActionSchema.parse(request.body);
     }
     const room = await closeRoomByHost(pool, roomId, request.authUser!.userId, livekitAdapter);
-    realtimeHub?.broadcastRoomEnded(roomId);
+    if (roomEventBus) {
+      await roomEventBus.publish({
+        type: 'room.ended',
+        roomId,
+        version: room.version ?? 1,
+        data: { endedByUserId: request.authUser!.userId },
+      });
+    } else {
+      realtimeHub?.broadcastRoomEnded(roomId);
+    }
+    await syncLegacyRoomProjection(pool, roomId).catch(() => {});
     return { room };
   };
 
@@ -287,7 +419,177 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
         },
         livekitAdapter,
       );
+      if (roomEventBus) {
+        const ver = room.version ?? 1;
+        await roomEventBus.publish({
+          type: 'participant.promoted',
+          roomId,
+          version: ver,
+          data: {
+            userId: body.targetUserId,
+            role: 'host',
+            reason: 'host_transferred',
+          },
+        });
+        await roomEventBus.publish({
+          type: 'participant.role_changed',
+          roomId,
+          version: ver,
+          data: {
+            userId: body.targetUserId,
+            role: 'host',
+          },
+        });
+        await roomEventBus.publish({
+          type: 'room.participants_updated',
+          roomId,
+          version: ver,
+          data: { reason: 'host_transferred' },
+        });
+      }
+      await syncLegacyRoomProjection(pool, roomId).catch(() => {});
       return { room };
+    },
+  );
+
+  app.post(
+    '/api/v1/rooms/:roomId/reconnect',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { roomId } = roomIdParamSchema.parse(request.params);
+      if (request.body !== undefined) {
+        emptyLifecycleActionSchema.parse(request.body);
+      }
+      const { room, roomVersion, role, seatIndex } = await reconnectRoomMembership(
+        pool,
+        roomId,
+        request.authUser!.userId,
+        livekitAdapter,
+      );
+      const tokenPayload = await issueVoiceRoomToken(
+        { pool, env, livekitAdapter, roomPresence, roomEventBus },
+        { roomId: room.id, userId: request.authUser!.userId },
+      );
+      if (roomEventBus) {
+        await roomEventBus.publish({
+          type: 'participant.reconnected',
+          roomId: room.id,
+          version: roomVersion,
+          data: {
+            userId: request.authUser!.userId,
+            role,
+            seatIndex,
+          },
+        });
+        await roomEventBus.publish({
+          type: 'room.participants_updated',
+          roomId: room.id,
+          version: roomVersion,
+          data: { reason: 'participant_reconnected' },
+        });
+      }
+      return {
+        room,
+        ...tokenPayload,
+      };
+    },
+  );
+
+  app.post(
+    '/api/v1/rooms/:roomId/heartbeat',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { roomId } = roomIdParamSchema.parse(request.params);
+      const body = heartbeatBodySchema.parse(request.body);
+      if (!roomPresence) {
+        throw new AppError(
+          503,
+          'PRESENCE_UNAVAILABLE',
+          'Real-time presence service is not configured.',
+        );
+      }
+      return roomPresence.heartbeat({
+        roomId,
+        userId: request.authUser!.userId,
+        connectionId: body.connectionId,
+        deviceLabel: body.deviceLabel,
+        isTyping: body.isTyping,
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/rooms/:roomId/presence/disconnect',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { roomId } = roomIdParamSchema.parse(request.params);
+      const body = disconnectPresenceBodySchema.parse(request.body);
+      await requireActiveRoomMembership(pool, roomId, request.authUser!.userId, {
+        allowedRoomStatuses: ['live', 'ended', 'expired'],
+        requireMember: true,
+      });
+      if (!roomPresence) {
+        return { removed: false, remainingConnectionsForUser: 0 };
+      }
+      return roomPresence.disconnectDeviceConnection({
+        roomId,
+        userId: request.authUser!.userId,
+        connectionId: body.connectionId,
+      });
+    },
+  );
+
+  const enrichParticipantsWithPresence = async <T extends { userId: string }>(
+    roomId: string,
+    items: T[],
+  ) => {
+    if (!roomPresence) return items;
+    const snap = await roomPresence.getRoomPresenceSnapshot(roomId);
+    if (!snap.available) return items;
+    return items.map((item) => ({
+      ...item,
+      isOnline: snap.onlineUserIds.has(item.userId),
+      activeConnectionsCount: snap.connectionCountsByUser.get(item.userId) ?? 0,
+    }));
+  };
+
+  app.get(
+    '/api/v1/rooms/:roomId/snapshot',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { roomId } = roomIdParamSchema.parse(request.params);
+      const membership = await requireActiveRoomMembership(pool, roomId, request.authUser!.userId, {
+        allowedRoomStatuses: ['created', 'live', 'ended', 'expired'],
+        requireMember: true,
+        notMemberMessage: 'Join the room before requesting a room snapshot.',
+      });
+      const [room, participantDir] = await Promise.all([
+        getRoomDetail(pool, roomId, request.authUser!.userId),
+        listRoomParticipants(pool, roomId, request.authUser!.userId),
+      ]);
+      if (!room) {
+        throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
+      }
+      const [speakers, listeners] = await Promise.all([
+        enrichParticipantsWithPresence(roomId, participantDir.speakers),
+        enrichParticipantsWithPresence(roomId, participantDir.listeners),
+      ]);
+      const myRole = room.myRole ?? participantDir.myRole ?? membership.role;
+      const myPermissions = myRole
+        ? resolveRoomPermissions(myRole, {
+          seatIndex: room.mySeatIndex ?? membership.seatIndex,
+          moderatorCanPublish: env.MODERATOR_CAN_PUBLISH_AUDIO,
+        })
+        : null;
+      return {
+        room,
+        speakers,
+        listeners,
+        myRole,
+        myPermissions,
+        version: room.version ?? membership.roomVersion,
+        serverTime: new Date().toISOString(),
+      };
     },
   );
 
@@ -296,11 +598,21 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     { preHandler: requireUserAuth },
     async (request) => {
       const { roomId } = roomIdParamSchema.parse(request.params);
-      const room = await getRoomDetail(pool, roomId, request.authUser!.userId);
-      if (!room) {
-        throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
-      }
-      return listRoomParticipants(pool, roomId, request.authUser!.userId);
+      await requireActiveRoomMembership(pool, roomId, request.authUser!.userId, {
+        allowedRoomStatuses: ['created', 'live', 'ended', 'expired'],
+        requireMember: true,
+        notMemberMessage: 'Join the room before viewing participants.',
+      });
+      const dir = await listRoomParticipants(pool, roomId, request.authUser!.userId);
+      const [speakers, listeners] = await Promise.all([
+        enrichParticipantsWithPresence(roomId, dir.speakers),
+        enrichParticipantsWithPresence(roomId, dir.listeners),
+      ]);
+      return {
+        speakers,
+        listeners,
+        myRole: dir.myRole,
+      };
     },
   );
 
@@ -309,11 +621,12 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     { preHandler: requireUserAuth },
     async (request) => {
       const { roomId } = roomIdParamSchema.parse(request.params);
-      const room = await getRoomDetail(pool, roomId, request.authUser!.userId);
-      if (!room) throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
-      if (room.myRole !== 'host' && room.myRole !== 'moderator') {
-        throw new AppError(403, 'FORBIDDEN', 'Only host or moderators can review speaker requests.');
-      }
+      await requireActiveRoomMembership(pool, roomId, request.authUser!.userId, {
+        allowedRoomStatuses: ['created', 'live'],
+        requireMember: true,
+        allowedRoles: ['host', 'moderator'],
+        forbiddenMessage: 'Only host or moderators can review speaker requests.',
+      });
       return listSpeakerRequests(pool, roomId);
     },
   );
@@ -327,15 +640,37 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
       roomId,
       userId: request.authUser!.userId,
     });
+    if (!result.alreadyPending && roomEventBus) {
+      const roomSnap = await getRoomDetail(pool, roomId, request.authUser!.userId).catch(() => null);
+      await roomEventBus.publish({
+        type: 'speaker_request.created',
+        roomId,
+        version: roomSnap?.version ?? 1,
+        data: {
+          requestId: result.requestId,
+          userId: request.authUser!.userId,
+          requestedAt: result.requestedAt,
+        },
+      });
+    }
     return reply.code(result.alreadyPending ? 200 : 201).send(result);
   };
 
   const handleCancelRaiseHand = async (request: FastifyRequest, reply: FastifyReply) => {
     const { roomId } = roomIdParamSchema.parse(request.params);
-    await cancelSpeakerRequest(pool, {
+    const out = await cancelSpeakerRequest(pool, {
       roomId,
       userId: request.authUser!.userId,
     });
+    if (out.cancelled && roomEventBus) {
+      const roomSnap = await getRoomDetail(pool, roomId, request.authUser!.userId).catch(() => null);
+      await roomEventBus.publish({
+        type: 'room.participants_updated',
+        roomId,
+        version: roomSnap?.version ?? 1,
+        data: { reason: 'speaker_request_cancelled', userId: request.authUser!.userId },
+      });
+    }
     return reply.code(204).send();
   };
 
@@ -344,13 +679,55 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     if (request.body !== undefined) {
       emptyLifecycleActionSchema.parse(request.body);
     }
-    return approveSpeakerRequestWithLiveKit({
+    const approved = await approveSpeakerRequestWithLiveKit({
       pool,
       livekitAdapter,
       roomId,
       requestId,
       reviewerUserId: request.authUser!.userId,
     });
+    if (roomEventBus) {
+      const roomSnap = await getRoomDetail(pool, roomId, request.authUser!.userId).catch(() => null);
+      const ver = roomSnap?.version ?? 1;
+      await roomEventBus.publish({
+        type: 'speaker_request.approved',
+        roomId,
+        version: ver,
+        data: {
+          requestId,
+          userId: approved.promotedUserId,
+          seatIndex: approved.seatIndex,
+          reviewedByUserId: request.authUser!.userId,
+        },
+      });
+      await roomEventBus.publish({
+        type: 'participant.promoted',
+        roomId,
+        version: ver,
+        data: {
+          userId: approved.promotedUserId,
+          role: 'speaker',
+          seatIndex: approved.seatIndex,
+        },
+      });
+      await roomEventBus.publish({
+        type: 'participant.role_changed',
+        roomId,
+        version: ver,
+        data: {
+          userId: approved.promotedUserId,
+          role: 'speaker',
+          seatIndex: approved.seatIndex,
+        },
+      });
+      await roomEventBus.publish({
+        type: 'room.participants_updated',
+        roomId,
+        version: ver,
+        data: { reason: 'speaker_request_approved' },
+      });
+    }
+    return approved;
   };
 
   app.post('/api/v1/rooms/:roomId/speaker-requests', { preHandler: requireUserAuth }, handleRaiseHand);
@@ -378,11 +755,25 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
       if (request.body !== undefined) {
         emptyLifecycleActionSchema.parse(request.body);
       }
-      return rejectSpeakerRequest(pool, {
+      const rejected = await rejectSpeakerRequest(pool, {
         roomId,
         requestId,
         reviewerUserId: request.authUser!.userId,
       });
+      if (roomEventBus) {
+        const roomSnap = await getRoomDetail(pool, roomId, request.authUser!.userId).catch(() => null);
+        await roomEventBus.publish({
+          type: 'speaker_request.rejected',
+          roomId,
+          version: roomSnap?.version ?? 1,
+          data: {
+            requestId,
+            userId: rejected.targetUserId,
+            reviewedByUserId: request.authUser!.userId,
+          },
+        });
+      }
+      return rejected;
     },
   );
 
@@ -392,14 +783,11 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     async (request) => {
       const { roomId } = roomIdParamSchema.parse(request.params);
       const query = messageHistoryQuerySchema.parse(request.query);
-      const room = await getRoomDetail(pool, roomId, request.authUser!.userId);
-      if (!room) throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
-      if (room.isBannedFromRoom) {
-        throw new AppError(403, 'ROOM_BANNED', 'You have been removed from this room.');
-      }
-      if (!room.myRole) {
-        throw new AppError(403, 'NOT_ROOM_MEMBER', 'Join the room before viewing chat messages.');
-      }
+      await requireActiveRoomMembership(pool, roomId, request.authUser!.userId, {
+        allowedRoomStatuses: ['created', 'live', 'ended', 'expired'],
+        requireMember: true,
+        notMemberMessage: 'Join the room before viewing chat messages.',
+      });
       return listRoomMessages(pool, roomId, request.authUser!.userId, query);
     },
   );
@@ -411,16 +799,11 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
       const { roomId } = roomIdParamSchema.parse(request.params);
       const body = sendMessageSchema.parse(request.body);
       const idempotencyKey = readIdempotencyKey(request, body.idempotencyKey);
-      const room = await getRoomDetail(pool, roomId, request.authUser!.userId);
-      if (!room || room.status !== 'live') {
-        throw new AppError(404, 'ROOM_NOT_FOUND', 'Live room not found.');
-      }
-      if (room.isBannedFromRoom) {
-        throw new AppError(403, 'ROOM_BANNED', 'You have been removed from this room.');
-      }
-      if (!room.myRole) {
-        throw new AppError(403, 'NOT_ROOM_MEMBER', 'Join the room before sending chat messages.');
-      }
+      await requireActiveRoomMembership(pool, roomId, request.authUser!.userId, {
+        allowedRoomStatuses: ['live'],
+        requireMember: true,
+        notMemberMessage: 'Join the room before sending chat messages.',
+      });
       const result = await insertRoomMessageResult(pool, {
         roomId,
         senderUserId: request.authUser!.userId,
@@ -429,7 +812,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
       });
 
       if (result.created && realtimeHub) {
-        void realtimeHub.broadcastRoomMessage(roomId, result.message, result.cursor).catch(() => {});
+        void realtimeHub.broadcastRoomMessage(roomId, result.message, result.cursor).catch(() => { });
       }
 
       return reply.code(result.created ? 201 : 200).send({ message: result.message });
@@ -521,6 +904,9 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     pool,
     env,
     livekitAdapter,
+    roomPresence,
+    roomEventBus,
+    room2RedisLayer,
     requireUserAuth,
     onParticipantRemoved: (roomId, userId, reason) => {
       realtimeHub?.unsubscribeUserFromRoom(userId, roomId, reason);

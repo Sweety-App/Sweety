@@ -26,6 +26,7 @@ import {
   withTransaction,
 } from '../connection/pool.js';
 import { enqueueOutboxEventTx, isUserBannedFromRoom } from './room-helpers.js';
+import { bumpSessionVersionTx, enqueueRoom2OutboxTx, recordSessionEventTx } from '../../modules/room2/outbox.service.js';
 
 const GIFT_CATEGORY_META: Record<GiftCategory, { label: string; order: number }> = {
   appreciation: { label: 'Appreciation', order: 1 },
@@ -1150,8 +1151,8 @@ async function listGiftHistoryByRole(
     db,
     `SELECT
        gt.id,
-       gt.room_id,
-       r.title AS room_title,
+       COALESCE(gt.room_id, gt.session_id) AS room_id,
+       COALESCE(r.title, vs.title, sp2.name, 'Voice Session') AS room_title,
        gt.gift_id,
        g.name AS gift_name,
        g.description AS gift_description,
@@ -1172,7 +1173,9 @@ async function listGiftHistoryByRole(
        rp.display_name AS recipient_display_name,
        rp.avatar_id AS recipient_avatar_id
      FROM gift_transactions gt
-     JOIN rooms r ON r.id = gt.room_id
+     LEFT JOIN rooms r ON r.id = gt.room_id
+     LEFT JOIN voice_sessions vs ON vs.id = gt.session_id
+     LEFT JOIN spaces sp2 ON sp2.id = vs.space_id
      JOIN gifts g ON g.id = gt.gift_id
      JOIN users su ON su.id = gt.sender_user_id
      JOIN user_profiles sp ON sp.user_id = su.id
@@ -1271,8 +1274,8 @@ export async function getGiftTransactionById(
     db,
     `SELECT
        gt.id,
-       gt.room_id,
-       r.title AS room_title,
+       COALESCE(gt.room_id, gt.session_id) AS room_id,
+       COALESCE(r.title, vs.title, sp2.name, 'Voice Session') AS room_title,
        gt.gift_id,
        g.name AS gift_name,
        g.description AS gift_description,
@@ -1293,7 +1296,9 @@ export async function getGiftTransactionById(
        rp.display_name AS recipient_display_name,
        rp.avatar_id AS recipient_avatar_id
      FROM gift_transactions gt
-     JOIN rooms r ON r.id = gt.room_id
+     LEFT JOIN rooms r ON r.id = gt.room_id
+     LEFT JOIN voice_sessions vs ON vs.id = gt.session_id
+     LEFT JOIN spaces sp2 ON sp2.id = vs.space_id
      JOIN gifts g ON g.id = gt.gift_id
      JOIN users su ON su.id = gt.sender_user_id
      JOIN user_profiles sp ON sp.user_id = su.id
@@ -1337,4 +1342,535 @@ export async function getGiftTransactionById(
     },
     createdAt: r.created_at.toISOString(),
   };
+}
+
+export async function listSessionEligibleGiftRecipients(
+  db: SqlExecutor,
+  sessionId: string,
+  viewerUserId: string,
+): Promise<Array<{
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarId: ReturnType<typeof resolveAvatarId>;
+  role: string;
+  seatNumber: number | null;
+  isMuted: boolean;
+  livekitIdentity: string;
+}>> {
+  const res = await query<{
+    user_id: string;
+    username: string | null;
+    display_name: string;
+    avatar_id: string | null;
+    role: string;
+    seat_number: number | null;
+    is_muted: boolean;
+    livekit_identity: string;
+  }>(
+    db,
+    `SELECT
+       u.id AS user_id,
+       u.username,
+       COALESCE(up.display_name, u.username, 'User') AS display_name,
+       up.avatar_id,
+       sp.role,
+       ss.seat_number,
+       sp.is_muted,
+       sp.livekit_identity
+     FROM session_participants sp
+     JOIN users u ON u.id = sp.user_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN session_seats ss ON ss.session_id = sp.session_id AND ss.occupant_user_id = sp.user_id
+     WHERE sp.session_id = $1
+       AND sp.left_at IS NULL
+       AND sp.status IN ('PENDING', 'JOINED', 'DISCONNECTED')
+       AND sp.user_id <> $2
+       AND u.status = 'active'
+       AND NOT EXISTS (
+         SELECT 1 FROM user_blocks b
+         WHERE (b.blocker_user_id = $2 AND b.blocked_user_id = sp.user_id)
+            OR (b.blocker_user_id = sp.user_id AND b.blocked_user_id = $2)
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM space_members sm
+         WHERE sm.space_id = sp.space_id
+           AND sm.user_id = sp.user_id
+           AND sm.status = 'BANNED'
+           AND (sm.ban_expires_at IS NULL OR sm.ban_expires_at > now())
+       )
+     ORDER BY
+       CASE sp.role WHEN 'HOST' THEN 0 WHEN 'CO_HOST' THEN 1 WHEN 'MODERATOR' THEN 2 WHEN 'SPEAKER' THEN 3 ELSE 4 END ASC,
+       COALESCE(ss.seat_number, 99) ASC,
+       sp.joined_at ASC`,
+    [sessionId, viewerUserId],
+  );
+
+  return res.rows.map((r) => ({
+    userId: r.user_id,
+    username: r.username ?? '',
+    displayName: r.display_name,
+    avatarId: resolveAvatarId(r.avatar_id),
+    role: r.role,
+    seatNumber: r.seat_number,
+    isMuted: r.is_muted,
+    livekitIdentity: r.livekit_identity,
+  }));
+}
+
+export async function listSessionGiftFeed(
+  db: SqlExecutor,
+  sessionId: string,
+  viewerUserId: string,
+  options: { cursor?: string | null; limit?: number } = {},
+): Promise<{ gifts: RoomGiftFeedItem[]; nextCursor: string | null }> {
+  const limit = Math.min(Math.max(options.limit ?? 30, 1), 100);
+  const cursor = decodeCursor(options.cursor);
+
+  const res = await query<{
+    id: string;
+    target_room_id: string;
+    gift_id: string;
+    gift_name: string;
+    icon_key: string;
+    category: GiftCategory;
+    quantity: number;
+    unit_coin_cost: number;
+    total_coin_cost: number;
+    delivery_status: GiftDeliveryStatus;
+    created_at: Date;
+    sender_id: string;
+    sender_username: string | null;
+    sender_display_name: string;
+    sender_avatar_id: string | null;
+    recipient_id: string;
+    recipient_username: string | null;
+    recipient_display_name: string;
+    recipient_avatar_id: string | null;
+  }>(
+    db,
+    `SELECT
+       gt.id,
+       COALESCE(gt.session_id, gt.room_id) AS target_room_id,
+       gt.gift_id,
+       g.name AS gift_name,
+       g.icon_key,
+       g.category,
+       gt.quantity,
+       gt.unit_coin_cost,
+       gt.total_coin_cost,
+       gt.delivery_status,
+       gt.created_at,
+       su.id AS sender_id,
+       su.username AS sender_username,
+       COALESCE(sp.display_name, su.username, 'User') AS sender_display_name,
+       sp.avatar_id AS sender_avatar_id,
+       ru.id AS recipient_id,
+       ru.username AS recipient_username,
+       COALESCE(rp.display_name, ru.username, 'User') AS recipient_display_name,
+       rp.avatar_id AS recipient_avatar_id
+     FROM gift_transactions gt
+     JOIN gifts g ON g.id = gt.gift_id
+     JOIN users su ON su.id = gt.sender_user_id
+     LEFT JOIN user_profiles sp ON sp.user_id = su.id
+     JOIN users ru ON ru.id = gt.recipient_user_id
+     LEFT JOIN user_profiles rp ON rp.user_id = ru.id
+     WHERE gt.session_id = $1
+       AND NOT EXISTS (
+         SELECT 1 FROM user_blocks b
+         WHERE (b.blocker_user_id = $2 AND b.blocked_user_id = gt.sender_user_id)
+            OR (b.blocker_user_id = gt.sender_user_id AND b.blocked_user_id = $2)
+       )
+       AND ($3::TIMESTAMPTZ IS NULL OR (gt.created_at, gt.id) < ($3::TIMESTAMPTZ, $4::UUID))
+     ORDER BY gt.created_at DESC, gt.id DESC
+     LIMIT $5`,
+    [sessionId, viewerUserId, cursor?.ts ?? null, cursor?.id ?? null, limit + 1],
+  );
+
+  const hasMore = res.rows.length > limit;
+  const slice = hasMore ? res.rows.slice(0, limit) : res.rows;
+  const last = slice.at(-1);
+
+  return {
+    gifts: slice.map((r) => ({
+      id: r.id,
+      roomId: r.target_room_id,
+      giftId: r.gift_id,
+      giftName: r.gift_name,
+      iconKey: r.icon_key,
+      category: r.category,
+      quantity: r.quantity,
+      unitCoinCost: r.unit_coin_cost,
+      totalCoinCost: r.total_coin_cost,
+      deliveryStatus: r.delivery_status,
+      sender: {
+        id: r.sender_id,
+        username: r.sender_username ?? '',
+        displayName: r.sender_display_name,
+        avatarId: resolveAvatarId(r.sender_avatar_id),
+      },
+      recipient: {
+        id: r.recipient_id,
+        username: r.recipient_username ?? '',
+        displayName: r.recipient_display_name,
+        avatarId: resolveAvatarId(r.recipient_avatar_id),
+      },
+      createdAt: r.created_at.toISOString(),
+    })),
+    nextCursor:
+      hasMore && last ? encodeCursor({ ts: last.created_at.toISOString(), id: last.id }) : null,
+  };
+}
+
+export async function sendSessionGift(
+  pool: Pool,
+  input: {
+    sessionId: string;
+    senderUserId: string;
+    recipientUserId: string;
+    giftId: string;
+    quantity: number;
+    idempotencyKey: string;
+  },
+): Promise<SendRoomGiftResult & { spaceId: string; sessionVersion: number }> {
+  if (input.senderUserId === input.recipientUserId) {
+    throw new AppError(400, 'SELF_GIFT', 'You cannot send a gift to yourself.');
+  }
+  if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 99) {
+    throw new AppError(400, 'INVALID_QUANTITY', 'Gift quantity must be an integer between 1 and 99.');
+  }
+
+  const payloadDigest = computeGiftRequestDigest({
+    roomId: input.sessionId,
+    recipientUserId: input.recipientUserId,
+    giftId: input.giftId,
+    quantity: input.quantity,
+  });
+
+  try {
+    return await withTransaction(pool, async (client) => {
+      const walletRes = await client.query<{ coin_balance: number }>(
+        `SELECT coin_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
+        [input.senderUserId],
+      );
+      const currentBalance = walletRes.rows[0]?.coin_balance;
+      if (currentBalance === undefined) {
+        throw new AppError(404, 'WALLET_NOT_FOUND', 'Wallet account not found.');
+      }
+
+      const sessMeta = await client.query<{ space_id: string; legacy_room_id: string | null; status: string }>(
+        `SELECT space_id, legacy_room_id, status FROM voice_sessions WHERE id = $1 FOR UPDATE`,
+        [input.sessionId],
+      );
+      const session = sessMeta.rows[0];
+      if (!session) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+      if (session.status === 'CLOSED') {
+        throw new AppError(410, 'SESSION_ENDED', 'This voice session has ended.');
+      }
+
+      const existingGiftRes = await client.query<{
+        id: string;
+        session_id: string | null;
+        recipient_user_id: string;
+        gift_id: string;
+        quantity: number;
+        unit_coin_cost: number;
+        total_coin_cost: number;
+        wallet_transaction_id: string;
+        delivery_status: GiftDeliveryStatus;
+        request_payload_hash: string | null;
+        gift_name: string;
+        icon_key: string;
+        category: GiftCategory;
+        balance_before: number;
+        balance_after: number;
+      }>(
+        `SELECT gt.id, gt.session_id, gt.recipient_user_id, gt.gift_id, gt.quantity,
+                gt.unit_coin_cost, gt.total_coin_cost, gt.wallet_transaction_id, gt.delivery_status,
+                gt.request_payload_hash, g.name AS gift_name, g.icon_key, g.category,
+                wt.balance_before, wt.balance_after
+         FROM gift_transactions gt
+         JOIN gifts g ON g.id = gt.gift_id
+         JOIN wallet_transactions wt ON wt.id = gt.wallet_transaction_id
+         WHERE gt.sender_user_id = $1 AND gt.idempotency_key = $2`,
+        [input.senderUserId, input.idempotencyKey],
+      );
+
+      if (existingGiftRes.rows[0]) {
+        const prev = existingGiftRes.rows[0];
+        const prevMatches =
+          prev.request_payload_hash !== null
+            ? prev.request_payload_hash === payloadDigest
+            : prev.session_id === input.sessionId &&
+              prev.recipient_user_id === input.recipientUserId &&
+              prev.gift_id === input.giftId &&
+              prev.quantity === input.quantity;
+        if (!prevMatches) {
+          throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency key already used with another payload.');
+        }
+        return {
+          giftTransactionId: prev.id,
+          walletTransactionId: prev.wallet_transaction_id,
+          balanceBefore: prev.balance_before,
+          newBalance: currentBalance,
+          giftName: prev.gift_name,
+          iconKey: prev.icon_key,
+          category: prev.category,
+          unitCoinCost: prev.unit_coin_cost,
+          totalCost: prev.total_coin_cost,
+          idempotentReplay: true,
+          deliveryStatus: prev.delivery_status,
+          spaceId: session.space_id,
+          sessionVersion: 1,
+        };
+      }
+
+      const checkRes = await client.query<{
+        sender_active: boolean;
+        sender_in_sess: boolean;
+        sender_banned: boolean;
+        recipient_exists: boolean;
+        recipient_active: boolean;
+        recipient_in_sess: boolean;
+        recipient_banned: boolean;
+        is_blocked: boolean;
+        sender_username: string | null;
+        sender_display_name: string | null;
+        sender_avatar_id: string | null;
+        recipient_username: string | null;
+        recipient_display_name: string | null;
+        recipient_avatar_id: string | null;
+      }>(
+        `SELECT
+           EXISTS (SELECT 1 FROM users WHERE id = $2 AND status = 'active') AS sender_active,
+           EXISTS (
+             SELECT 1 FROM session_participants
+             WHERE session_id = $1 AND user_id = $2 AND left_at IS NULL AND status IN ('PENDING', 'JOINED', 'DISCONNECTED')
+           ) AS sender_in_sess,
+           EXISTS (
+             SELECT 1 FROM space_members
+             WHERE space_id = $4 AND user_id = $2 AND status = 'BANNED' AND (ban_expires_at IS NULL OR ban_expires_at > now())
+           ) AS sender_banned,
+           EXISTS (SELECT 1 FROM users WHERE id = $3) AS recipient_exists,
+           EXISTS (SELECT 1 FROM users WHERE id = $3 AND status = 'active') AS recipient_active,
+           EXISTS (
+             SELECT 1 FROM session_participants
+             WHERE session_id = $1 AND user_id = $3 AND left_at IS NULL AND status IN ('PENDING', 'JOINED', 'DISCONNECTED')
+           ) AS recipient_in_sess,
+           EXISTS (
+             SELECT 1 FROM space_members
+             WHERE space_id = $4 AND user_id = $3 AND status = 'BANNED' AND (ban_expires_at IS NULL OR ban_expires_at > now())
+           ) AS recipient_banned,
+           EXISTS (
+             SELECT 1 FROM user_blocks
+             WHERE (blocker_user_id = $2 AND blocked_user_id = $3)
+                OR (blocker_user_id = $3 AND blocked_user_id = $2)
+           ) AS is_blocked,
+           (SELECT username FROM users WHERE id = $2) AS sender_username,
+           (SELECT display_name FROM user_profiles WHERE user_id = $2) AS sender_display_name,
+           (SELECT avatar_id FROM user_profiles WHERE user_id = $2) AS sender_avatar_id,
+           (SELECT username FROM users WHERE id = $3) AS recipient_username,
+           (SELECT display_name FROM user_profiles WHERE user_id = $3) AS recipient_display_name,
+           (SELECT avatar_id FROM user_profiles WHERE user_id = $3) AS recipient_avatar_id`,
+        [input.sessionId, input.senderUserId, input.recipientUserId, session.space_id],
+      );
+
+      const flags = checkRes.rows[0]!;
+      if (!flags.sender_active) throw new AppError(403, 'ACCOUNT_RESTRICTED', 'Your account cannot send virtual gifts.');
+      if (!flags.sender_in_sess) throw new AppError(403, 'NOT_SESSION_PARTICIPANT', 'Join the voice session before sending a gift.');
+      if (flags.sender_banned) throw new AppError(403, 'SPACE_BANNED', 'You have been removed from this Space.');
+      if (!flags.recipient_exists) throw new AppError(404, 'RECIPIENT_NOT_FOUND', 'Selected gift recipient does not exist.');
+      if (!flags.recipient_active || flags.recipient_banned) {
+        throw new AppError(403, 'RECIPIENT_INELIGIBLE', 'This participant cannot receive gifts.');
+      }
+      if (!flags.recipient_in_sess) throw new AppError(409, 'RECIPIENT_LEFT', 'Recipient is no longer in this session.');
+      if (flags.is_blocked) throw new AppError(403, 'USER_BLOCKED', 'Gifting is blocked between these users.');
+
+      const giftRes = await client.query<{
+        id: string;
+        name: string;
+        icon_key: string;
+        category: GiftCategory;
+        coin_cost: number;
+        active: boolean;
+      }>(`SELECT id, name, icon_key, category, coin_cost, active FROM gifts WHERE id = $1 FOR SHARE`, [input.giftId]);
+      const gift = giftRes.rows[0];
+      if (!gift) throw new AppError(404, 'GIFT_NOT_FOUND', 'Virtual gift is unavailable.');
+      if (!gift.active) throw new AppError(409, 'GIFT_INACTIVE', 'This virtual gift is currently inactive.');
+
+      const totalCost = gift.coin_cost * input.quantity;
+      if (!Number.isSafeInteger(totalCost) || totalCost <= 0) {
+        throw new AppError(400, 'INVALID_TOTAL_COST', 'Calculated coin cost is invalid.');
+      }
+      if (currentBalance < totalCost) {
+        throw new AppError(409, 'INSUFFICIENT_COINS', 'Insufficient demo coin balance.');
+      }
+
+      const nextBalance = currentBalance - totalCost;
+      const recipientDisplayName = flags.recipient_display_name ?? flags.recipient_username ?? 'Member';
+      const senderDisplayName = flags.sender_display_name ?? flags.sender_username ?? 'Member';
+
+      await client.query(`UPDATE wallet_accounts SET coin_balance = $1, updated_at = now() WHERE user_id = $2`, [
+        nextBalance,
+        input.senderUserId,
+      ]);
+
+      const walletTxRes = await client.query<{ id: string }>(
+        `INSERT INTO wallet_transactions
+           (user_id, entry_type, status, delta, balance_before, balance_after, description, reference_id, idempotency_key, actor_user_id, request_payload_hash, metadata)
+         VALUES ($1, 'gift_sent', 'completed', $2, $3, $4, $5, $6, $7, $1, $8, $9::jsonb)
+         RETURNING id`,
+        [
+          input.senderUserId,
+          -totalCost,
+          currentBalance,
+          nextBalance,
+          `Sent ${input.quantity}x ${gift.name} to ${recipientDisplayName}`,
+          input.sessionId,
+          input.idempotencyKey,
+          payloadDigest,
+          JSON.stringify({
+            sessionId: input.sessionId,
+            spaceId: session.space_id,
+            recipientUserId: input.recipientUserId,
+            giftId: gift.id,
+            giftName: gift.name,
+            quantity: input.quantity,
+            unitCoinCost: gift.coin_cost,
+            totalCoinCost: totalCost,
+          }),
+        ],
+      );
+      const walletTransactionId = walletTxRes.rows[0]!.id;
+
+      const giftTxRes = await client.query<{ id: string; created_at: Date }>(
+        `INSERT INTO gift_transactions
+           (room_id, space_id, session_id, sender_user_id, recipient_user_id, gift_id, quantity, unit_coin_cost, total_coin_cost, wallet_transaction_id, idempotency_key, delivery_status, request_payload_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'delivered', $12)
+         RETURNING id, created_at`,
+        [
+          session.legacy_room_id,
+          session.space_id,
+          input.sessionId,
+          input.senderUserId,
+          input.recipientUserId,
+          gift.id,
+          input.quantity,
+          gift.coin_cost,
+          totalCost,
+          walletTransactionId,
+          input.idempotencyKey,
+          payloadDigest,
+        ],
+      );
+      const giftTxRow = giftTxRes.rows[0]!;
+
+      await client.query(`UPDATE wallet_transactions SET gift_transaction_id = $1 WHERE id = $2`, [
+        giftTxRow.id,
+        walletTransactionId,
+      ]);
+
+      const chatBody = `sent ${input.quantity}x ${gift.name} to ${recipientDisplayName}`;
+      const msgRes = await client.query<{ id: string; created_at: Date }>(
+        `INSERT INTO room_messages (room_id, space_id, session_id, sender_user_id, kind, body)
+         VALUES ($1, $2, $3, $4, 'gift', $5)
+         RETURNING id, created_at`,
+        [session.legacy_room_id, session.space_id, input.sessionId, input.senderUserId, chatBody],
+      );
+
+      await client.query(
+        `INSERT INTO notifications (user_id, type, title, body, target_route)
+         VALUES ($1, 'gift_received', 'Virtual gift received', $2, $3)`,
+        [
+          input.recipientUserId,
+          `${senderDisplayName} sent you ${input.quantity}x ${gift.name}.`,
+          `/room/${input.sessionId}`,
+        ],
+      );
+
+      const sessionVersion = await bumpSessionVersionTx(client, input.sessionId);
+      const chatRow = msgRes.rows[0]!;
+      const chatMessage: RoomChatMessage = {
+        id: chatRow.id,
+        roomId: input.sessionId,
+        kind: 'gift',
+        sender: {
+          id: input.senderUserId,
+          username: flags.sender_username ?? '',
+          displayName: senderDisplayName,
+          avatarId: resolveAvatarId(flags.sender_avatar_id),
+        },
+        body: chatBody,
+        createdAt: chatRow.created_at.toISOString(),
+      };
+
+      const deliveryEvent: RoomGiftDeliveredEvent = {
+        giftTransactionId: giftTxRow.id,
+        roomId: input.sessionId,
+        giftId: gift.id,
+        giftName: gift.name,
+        iconKey: gift.icon_key,
+        category: gift.category,
+        quantity: input.quantity,
+        unitCoinCost: gift.coin_cost,
+        totalCoinCost: totalCost,
+        sender: {
+          id: input.senderUserId,
+          username: flags.sender_username ?? '',
+          displayName: senderDisplayName,
+          avatarId: resolveAvatarId(flags.sender_avatar_id),
+        },
+        recipient: {
+          id: input.recipientUserId,
+          username: flags.recipient_username ?? '',
+          displayName: recipientDisplayName,
+          avatarId: resolveAvatarId(flags.recipient_avatar_id),
+        },
+        deliveredAt: giftTxRow.created_at.toISOString(),
+      };
+
+      const evtId = await recordSessionEventTx(client, {
+        sessionId: input.sessionId,
+        spaceId: session.space_id,
+        actorId: input.senderUserId,
+        targetUserId: input.recipientUserId,
+        eventType: 'session.gift.delivered',
+        sessionVersion,
+        metadata: { giftTransactionId: giftTxRow.id, giftName: gift.name, totalCost },
+      });
+
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: input.sessionId,
+        spaceId: session.space_id,
+        sessionId: input.sessionId,
+        eventType: 'ws.session.gift.delivered',
+        targetUserId: input.recipientUserId,
+        payload: { eventId: evtId, actorId: input.senderUserId, version: sessionVersion, deliveryEvent, chatMessage },
+      });
+
+      return {
+        giftTransactionId: giftTxRow.id,
+        walletTransactionId,
+        balanceBefore: currentBalance,
+        newBalance: nextBalance,
+        giftName: gift.name,
+        iconKey: gift.icon_key,
+        category: gift.category,
+        unitCoinCost: gift.coin_cost,
+        totalCost,
+        idempotentReplay: false,
+        deliveryStatus: 'delivered',
+        deliveryEvent,
+        chatMessage,
+        spaceId: session.space_id,
+        sessionVersion,
+      };
+    });
+  } catch (error) {
+    mapPgError(error, {
+      uq_gift_transactions_idempotency: { code: 'IDEMPOTENCY_CONFLICT', message: 'Duplicate gift transaction rejected.' },
+      uq_wallet_transactions_idempotency: { code: 'IDEMPOTENCY_CONFLICT', message: 'Duplicate wallet transaction rejected.' },
+    });
+  }
 }

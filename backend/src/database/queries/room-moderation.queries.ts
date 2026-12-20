@@ -1,8 +1,10 @@
 import type { Pool } from 'pg';
+import { assertCanModerateParticipant } from '../../modules/rooms/room-permissions.service.js';
 import type { RoomModerationAction, RoomRole, RoomStatus } from '../../types/contracts.js';
 import { AppError, mapPgError } from '../../utils/errors.js';
 import { withTransaction } from '../connection/pool.js';
 import {
+  bumpRoomVersionTx,
   enqueueOutboxEventTx,
   recordRoomEventTx,
   syncCachedParticipantCountTx,
@@ -20,6 +22,7 @@ export interface ModerateParticipantResult {
   nextRole: RoomRole | null;
   seatIndex: number | null;
   isMuted: boolean;
+  roomVersion: number;
 }
 
 /** Apply server-authorized moderation action inside a PostgreSQL transaction and queue LiveKit sync. */
@@ -101,22 +104,14 @@ export async function moderateRoomParticipant(
         throw new AppError(404, 'PARTICIPANT_NOT_FOUND', 'Target user is not active in this room.');
       }
 
-      if (!isSelf && target && (target.role === 'host' || input.targetUserId === room.host_user_id)) {
-        throw new AppError(403, 'FORBIDDEN', 'Cannot moderate the room host.');
-      }
-      if (
-        !isSelf &&
-        actorRole === 'moderator' &&
-        (target?.role === 'moderator' ||
-          input.action === 'grant_moderator' ||
-          input.action === 'revoke_moderator')
-      ) {
-        throw new AppError(
-          403,
-          'FORBIDDEN',
-          'Only the room host can assign or moderate moderators.',
-        );
-      }
+      assertCanModerateParticipant({
+        actorRole,
+        actorUserId: input.actorUserId,
+        targetUserId: input.targetUserId,
+        targetRole: target?.role ?? null,
+        roomHostUserId: room.host_user_id,
+        action: input.action,
+      });
 
       let nextRole: RoomRole | null = target?.role ?? null;
       let nextSeatIndex: number | null = target?.seat_index ?? null;
@@ -140,9 +135,12 @@ export async function moderateRoomParticipant(
             await enqueueOutboxEventTx(client, {
               roomId: input.roomId,
               eventType: 'livekit.mute_participant',
+              targetUserId: input.targetUserId,
+              targetIdentity: target!.livekit_identity,
               payload: {
                 livekitRoomName: room.livekit_room_name,
                 identity: target!.livekit_identity,
+                userId: input.targetUserId,
                 muted: true,
               },
             });
@@ -175,9 +173,14 @@ export async function moderateRoomParticipant(
 
           await client.query(
             `UPDATE room_participants
-             SET role = $2, seat_index = $3, is_muted = TRUE, updated_at = now()
+             SET role = $2,
+                 seat_index = $3,
+                 is_muted = TRUE,
+                 role_updated_at = now(),
+                 role_updated_by = $4,
+                 updated_at = now()
              WHERE id = $1`,
-            [target!.id, nextRole, nextSeatIndex],
+            [target!.id, nextRole, nextSeatIndex, input.actorUserId],
           );
           await client.query(
             `UPDATE room_speaker_requests
@@ -188,9 +191,12 @@ export async function moderateRoomParticipant(
           await enqueueOutboxEventTx(client, {
             roomId: input.roomId,
             eventType: 'livekit.update_participant',
+            targetUserId: input.targetUserId,
+            targetIdentity: target!.livekit_identity,
             payload: {
               livekitRoomName: room.livekit_room_name,
               identity: target!.livekit_identity,
+              userId: input.targetUserId,
               role: nextRole,
             },
           });
@@ -203,9 +209,14 @@ export async function moderateRoomParticipant(
           nextMuted = true;
           await client.query(
             `UPDATE room_participants
-             SET role = 'listener', seat_index = NULL, is_muted = TRUE, updated_at = now()
+             SET role = 'listener',
+                 seat_index = NULL,
+                 is_muted = TRUE,
+                 role_updated_at = now(),
+                 role_updated_by = $2,
+                 updated_at = now()
              WHERE id = $1`,
-            [target!.id],
+            [target!.id, input.actorUserId],
           );
           await client.query(
             `UPDATE room_speaker_requests
@@ -216,9 +227,12 @@ export async function moderateRoomParticipant(
           await enqueueOutboxEventTx(client, {
             roomId: input.roomId,
             eventType: 'livekit.update_participant',
+            targetUserId: input.targetUserId,
+            targetIdentity: target!.livekit_identity,
             payload: {
               livekitRoomName: room.livekit_room_name,
               identity: target!.livekit_identity,
+              userId: input.targetUserId,
               role: 'listener',
             },
           });
@@ -243,16 +257,23 @@ export async function moderateRoomParticipant(
           nextRole = 'moderator';
           await client.query(
             `UPDATE room_participants
-             SET role = 'moderator', seat_index = $2, updated_at = now()
+             SET role = 'moderator',
+                 seat_index = $2,
+                 role_updated_at = now(),
+                 role_updated_by = $3,
+                 updated_at = now()
              WHERE id = $1`,
-            [target!.id, nextSeatIndex],
+            [target!.id, nextSeatIndex, input.actorUserId],
           );
           await enqueueOutboxEventTx(client, {
             roomId: input.roomId,
             eventType: 'livekit.update_participant',
+            targetUserId: input.targetUserId,
+            targetIdentity: target!.livekit_identity,
             payload: {
               livekitRoomName: room.livekit_room_name,
               identity: target!.livekit_identity,
+              userId: input.targetUserId,
               role: 'moderator',
             },
           });
@@ -263,16 +284,22 @@ export async function moderateRoomParticipant(
           nextRole = target!.seat_index !== null ? 'speaker' : 'listener';
           await client.query(
             `UPDATE room_participants
-             SET role = $2, updated_at = now()
+             SET role = $2,
+                 role_updated_at = now(),
+                 role_updated_by = $3,
+                 updated_at = now()
              WHERE id = $1`,
-            [target!.id, nextRole],
+            [target!.id, nextRole, input.actorUserId],
           );
           await enqueueOutboxEventTx(client, {
             roomId: input.roomId,
             eventType: 'livekit.update_participant',
+            targetUserId: input.targetUserId,
+            targetIdentity: target!.livekit_identity,
             payload: {
               livekitRoomName: room.livekit_room_name,
               identity: target!.livekit_identity,
+              userId: input.targetUserId,
               role: nextRole,
             },
           });
@@ -291,6 +318,8 @@ export async function moderateRoomParticipant(
                  left_at = now(),
                  seat_index = NULL,
                  pending_expires_at = NULL,
+                 disconnected_at = NULL,
+                 reconnect_grace_expires_at = NULL,
                  updated_at = now()
              WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL`,
             [input.roomId, input.targetUserId],
@@ -331,9 +360,12 @@ export async function moderateRoomParticipant(
             await enqueueOutboxEventTx(client, {
               roomId: input.roomId,
               eventType: 'livekit.remove_participant',
+              targetUserId: input.targetUserId,
+              targetIdentity: target.livekit_identity,
               payload: {
                 livekitRoomName: room.livekit_room_name,
                 identity: target.livekit_identity,
+                userId: input.targetUserId,
               },
             });
           }
@@ -356,19 +388,37 @@ export async function moderateRoomParticipant(
         [input.roomId],
       );
 
+      const roomVersion = await bumpRoomVersionTx(client, input.roomId);
+
       await client.query(
         `INSERT INTO room_moderation_events (room_id, actor_user_id, target_user_id, action, reason)
          VALUES ($1, $2, $3, $4, $5)`,
         [input.roomId, input.actorUserId, input.targetUserId, input.action, input.reason ?? null],
       );
 
+      const canonicalEventTypeMap: Record<RoomModerationAction, string> = {
+        mute: 'participant.muted',
+        unmute: 'participant.unmuted',
+        promote_speaker: 'participant.promoted',
+        grant_moderator: 'participant.promoted',
+        demote_listener: 'participant.demoted',
+        revoke_moderator: 'participant.demoted',
+        kick: 'participant.removed',
+        room_ban: 'participant.banned',
+        room_unban: 'participant.unbanned',
+      };
+
       await recordRoomEventTx(client, {
         roomId: input.roomId,
         actorId: input.actorUserId,
-        eventType: `moderation_${input.action}`,
+        userId: input.targetUserId,
+        eventType: canonicalEventTypeMap[input.action],
+        roomVersion,
         metadata: {
+          action: input.action,
           targetUserId: input.targetUserId,
           nextRole,
+          seatIndex: nextSeatIndex,
           reason: input.reason ?? null,
         },
       });
@@ -385,6 +435,7 @@ export async function moderateRoomParticipant(
         nextRole,
         seatIndex: nextSeatIndex,
         isMuted: nextMuted,
+        roomVersion,
       };
     });
   } catch (error) {

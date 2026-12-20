@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { Pool } from 'pg';
@@ -8,7 +9,10 @@ import type { AppEnv } from '../../config/env.js';
 import { encodeCursor } from '../../database/connection/pool.js';
 import { authenticateBearerToken } from '../../middleware/auth.middleware.js';
 import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
-import { getRoomDetail } from '../../database/queries/room-helpers.js';
+import { getActiveRoomMembership } from '../../database/queries/room-helpers.js';
+import { getSpaceMembershipRow } from '../../database/queries/spaces.queries.js';
+import type { RedisProvider } from '../../providers/redis.provider.js';
+import type { Room2EventEnvelope } from '../room2/room2.types.js';
 import {
   insertRoomMessageResult,
   listRoomMessages,
@@ -24,6 +28,7 @@ import {
   type DmMessage,
   type DmThreadSummary,
   type RoomChatMessage,
+  type RoomEventEnvelope,
   type RoomGiftDeliveredEvent,
 } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
@@ -41,6 +46,37 @@ const wsClientFrameSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('room.unsubscribe'),
       roomId: z.string().uuid(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('room.typing'),
+      roomId: z.string().uuid(),
+      isTyping: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('space.subscribe'),
+      spaceId: z.string().uuid(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('space.unsubscribe'),
+      spaceId: z.string().uuid(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('session.subscribe'),
+      sessionId: z.string().uuid(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('session.unsubscribe'),
+      sessionId: z.string().uuid(),
     })
     .strict(),
   z
@@ -98,6 +134,22 @@ export type WsServerEvent =
       roomId: string;
       gift: RoomGiftDeliveredEvent;
     }
+  | {
+      type: 'room.event';
+      roomId: string;
+      event: RoomEventEnvelope;
+    }
+  | { type: 'space.subscribed'; spaceId: string }
+  | { type: 'space.unsubscribed'; spaceId: string; reason?: string }
+  | { type: 'session.subscribed'; sessionId: string; spaceId: string }
+  | { type: 'session.unsubscribed'; sessionId: string; reason?: string }
+  | Room2EventEnvelope
+  | {
+      type: 'room.typing';
+      roomId: string;
+      userId: string;
+      isTyping: boolean;
+    }
   | { type: 'room.ended'; roomId: string }
   | { type: 'dm.subscribed'; threadId: string; syncCursor: string | null }
   | { type: 'dm.unsubscribed'; threadId: string }
@@ -154,6 +206,8 @@ interface ClientConnection {
   sessionId: string;
   isAlive: boolean;
   subscribedRooms: Set<string>;
+  subscribedSpaces: Set<string>;
+  subscribedSessions: Set<string>;
   subscribedThreads: Set<string>;
 }
 
@@ -166,6 +220,9 @@ export interface MessagingRealtimeHub {
     cursorOverride?: string,
   ) => Promise<void>;
   broadcastRoomGiftDelivered: (roomId: string, gift: RoomGiftDeliveredEvent) => Promise<void>;
+  deliverRoomEvent: (envelope: RoomEventEnvelope) => void;
+  deliverRoom2Event: (envelope: Room2EventEnvelope) => void;
+  unsubscribeUserFromSession: (userId: string, sessionId: string, reason?: string) => void;
   broadcastRoomEnded: (roomId: string) => void;
   unsubscribeUserFromRoom: (userId: string, roomId: string, reason?: string) => void;
   broadcastDmMessage: (input: {
@@ -195,7 +252,7 @@ export interface MessagingRealtimeHub {
   getConnectedClientCount: () => number;
 }
 
-function sendJson(ws: WebSocket, event: WsServerEvent): void {
+function sendJson(ws: WebSocket, event: WsServerEvent | Record<string, unknown>): void {
   if (ws.readyState !== WebSocket.OPEN) return;
   ws.send(JSON.stringify(event));
 }
@@ -237,14 +294,19 @@ function getUpgradePathname(request: IncomingMessage): string {
 export function createMessagingRealtimeHub(deps: {
   pool: Pool;
   env: AppEnv;
+  redis?: RedisProvider;
   heartbeatIntervalMs?: number;
   verifyFirebaseToken?: FirebaseTokenVerifier;
+  onTypingUpdate?: (roomId: string, userId: string, isTyping: boolean) => Promise<void>;
 }): MessagingRealtimeHub {
-  const { pool, env, heartbeatIntervalMs = 25_000, verifyFirebaseToken } = deps;
+  const { pool, env, redis, heartbeatIntervalMs = 25_000, verifyFirebaseToken, onTypingUpdate } = deps;
+  const hubInstanceId = randomUUID();
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
 
   const connectionsByUser = new Map<string, Set<ClientConnection>>();
   const connectionsByRoom = new Map<string, Set<ClientConnection>>();
+  const connectionsBySpace = new Map<string, Set<ClientConnection>>();
+  const connectionsBySession = new Map<string, Set<ClientConnection>>();
   const connectionsByThread = new Map<string, Set<ClientConnection>>();
   const allConnections = new Set<ClientConnection>();
 
@@ -254,6 +316,7 @@ export function createMessagingRealtimeHub(deps: {
     | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let closed = false;
+  let legacyRedisSubscribed = false;
 
   const addIndex = (map: Map<string, Set<ClientConnection>>, key: string, conn: ClientConnection) => {
     let set = map.get(key);
@@ -284,16 +347,65 @@ export function createMessagingRealtimeHub(deps: {
       removeIndex(connectionsByRoom, roomId, conn);
     }
     conn.subscribedRooms.clear();
+    for (const spaceId of conn.subscribedSpaces) {
+      removeIndex(connectionsBySpace, spaceId, conn);
+    }
+    conn.subscribedSpaces.clear();
+    for (const sessId of conn.subscribedSessions) {
+      removeIndex(connectionsBySession, sessId, conn);
+    }
+    conn.subscribedSessions.clear();
     for (const threadId of conn.subscribedThreads) {
       removeIndex(connectionsByThread, threadId, conn);
     }
     conn.subscribedThreads.clear();
   };
 
+  const verifySpaceSubscription = async (spaceId: string, userId: string): Promise<boolean> => {
+    const res = await pool.query<{ visibility: string; status: string }>(
+      `SELECT visibility, status FROM spaces WHERE id = $1`,
+      [spaceId],
+    );
+    const sp = res.rows[0];
+    if (!sp || sp.status === 'ARCHIVED') return false;
+    const member = await getSpaceMembershipRow(pool, spaceId, userId);
+    if (member.isBanned) return false;
+    if (sp.visibility !== 'PUBLIC' && member.status !== 'ACTIVE') return false;
+    return true;
+  };
+
+  const verifySessionSubscription = async (
+    sessionId: string,
+    userId: string,
+  ): Promise<{ allowed: boolean; spaceId: string | null }> => {
+    const res = await pool.query<{ space_id: string; visibility: string; status: string }>(
+      `SELECT vs.space_id, sp.visibility, vs.status
+       FROM voice_sessions vs
+       JOIN spaces sp ON sp.id = vs.space_id
+       WHERE vs.id = $1`,
+      [sessionId],
+    );
+    const sess = res.rows[0];
+    if (!sess || sess.status === 'CLOSED') return { allowed: false, spaceId: null };
+    const member = await getSpaceMembershipRow(pool, sess.space_id, userId);
+    if (member.isBanned) return { allowed: false, spaceId: null };
+    const partRes = await pool.query<{ id: string }>(
+      `SELECT id FROM session_participants
+       WHERE session_id = $1 AND user_id = $2 AND left_at IS NULL AND status IN ('PENDING', 'JOINED', 'DISCONNECTED')
+       LIMIT 1`,
+      [sessionId, userId],
+    );
+    const isActivePart = (partRes.rowCount ?? 0) > 0;
+    if (sess.visibility !== 'PUBLIC' && member.status !== 'ACTIVE' && !isActivePart) {
+      return { allowed: false, spaceId: null };
+    }
+    return { allowed: true, spaceId: sess.space_id };
+  };
+
   const verifyRoomSubscription = async (roomId: string, userId: string): Promise<boolean> => {
-    const room = await getRoomDetail(pool, roomId, userId);
-    if (!room || room.isBannedFromRoom) return false;
-    return room.myRole !== null;
+    const membership = await getActiveRoomMembership(pool, roomId, userId);
+    if (!membership || membership.userStatus !== 'active' || membership.isBanned) return false;
+    return membership.role !== null && Boolean(membership.livekitIdentity);
   };
 
   const broadcastRoomMessageInternal = async (
@@ -482,6 +594,85 @@ export function createMessagingRealtimeHub(deps: {
       return;
     }
 
+    if (msg.type === 'room.typing') {
+      const allowed = await verifyRoomSubscription(msg.roomId, conn.userId);
+      if (!allowed) {
+        sendJson(conn.ws, {
+          type: 'error',
+          code: 'NOT_ROOM_MEMBER',
+          message: 'Join the room before sending typing indicators.',
+          targetId: msg.roomId,
+        });
+        return;
+      }
+      await onTypingUpdate?.(msg.roomId, conn.userId, msg.isTyping).catch(() => {});
+      const subscribers = connectionsByRoom.get(msg.roomId);
+      if (subscribers) {
+        for (const sub of [...subscribers]) {
+          if (sub.userId === conn.userId) continue;
+          sendJson(sub.ws, {
+            type: 'room.typing',
+            roomId: msg.roomId,
+            userId: conn.userId,
+            isTyping: msg.isTyping,
+          });
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'space.subscribe') {
+      const allowed = await verifySpaceSubscription(msg.spaceId, conn.userId);
+      if (!allowed) {
+        sendJson(conn.ws, {
+          type: 'error',
+          code: 'PRIVATE_SPACE_FORBIDDEN',
+          message: 'You are not authorized to subscribe to this Space.',
+          targetId: msg.spaceId,
+        });
+        return;
+      }
+      conn.subscribedSpaces.add(msg.spaceId);
+      addIndex(connectionsBySpace, msg.spaceId, conn);
+      sendJson(conn.ws, { type: 'space.subscribed', spaceId: msg.spaceId });
+      return;
+    }
+
+    if (msg.type === 'space.unsubscribe') {
+      conn.subscribedSpaces.delete(msg.spaceId);
+      removeIndex(connectionsBySpace, msg.spaceId, conn);
+      sendJson(conn.ws, { type: 'space.unsubscribed', spaceId: msg.spaceId });
+      return;
+    }
+
+    if (msg.type === 'session.subscribe') {
+      const check = await verifySessionSubscription(msg.sessionId, conn.userId);
+      if (!check.allowed || !check.spaceId) {
+        sendJson(conn.ws, {
+          type: 'error',
+          code: 'SESSION_ACCESS_FORBIDDEN',
+          message: 'You are not authorized to subscribe to this session.',
+          targetId: msg.sessionId,
+        });
+        return;
+      }
+      conn.subscribedSessions.add(msg.sessionId);
+      addIndex(connectionsBySession, msg.sessionId, conn);
+      sendJson(conn.ws, {
+        type: 'session.subscribed',
+        sessionId: msg.sessionId,
+        spaceId: check.spaceId,
+      });
+      return;
+    }
+
+    if (msg.type === 'session.unsubscribe') {
+      conn.subscribedSessions.delete(msg.sessionId);
+      removeIndex(connectionsBySession, msg.sessionId, conn);
+      sendJson(conn.ws, { type: 'session.unsubscribed', sessionId: msg.sessionId });
+      return;
+    }
+
     if (msg.type === 'dm.subscribe') {
       const thread = await getDmThreadForUser(pool, msg.threadId, conn.userId);
       if (!thread) {
@@ -546,6 +737,11 @@ export function createMessagingRealtimeHub(deps: {
       });
       if (result.created) {
         await broadcastRoomMessageInternal(msg.roomId, result.message, result.cursor);
+        await publishLegacyRedis('legacy_room_msg', {
+          roomId: msg.roomId,
+          message: result.message,
+          cursorOverride: result.cursor,
+        });
       }
       return;
     }
@@ -585,6 +781,8 @@ export function createMessagingRealtimeHub(deps: {
       sessionId: auth.sessionId,
       isAlive: true,
       subscribedRooms: new Set(),
+      subscribedSpaces: new Set(),
+      subscribedSessions: new Set(),
       subscribedThreads: new Set(),
     };
 
@@ -646,10 +844,65 @@ export function createMessagingRealtimeHub(deps: {
     heartbeatTimer.unref();
   }
 
+  const publishLegacyRedis = async (channelSuffix: string, payload: Record<string, unknown>) => {
+    if (!redis || !redis.enabled || !redis.isReady()) return;
+    await redis
+      .publish(
+        `${redis.keyPrefix}:ws:${channelSuffix}`,
+        JSON.stringify({ instanceId: hubInstanceId, ...payload }),
+      )
+      .catch(() => {});
+  };
+
+  const ensureLegacyRedisSubscribed = () => {
+    if (legacyRedisSubscribed || closed || !redis || !redis.enabled) return;
+    legacyRedisSubscribed = true;
+    const roomChannel = `${redis.keyPrefix}:ws:legacy_room_msg`;
+    const giftChannel = `${redis.keyPrefix}:ws:legacy_gift_msg`;
+    void redis
+      .subscribe(roomChannel, (raw) => {
+        if (closed) return;
+        try {
+          const parsed = JSON.parse(raw) as {
+            instanceId?: string;
+            roomId: string;
+            message: RoomChatMessage;
+            cursorOverride?: string | null;
+          };
+          if (parsed.instanceId === hubInstanceId) return;
+          void broadcastRoomMessageInternal(
+            parsed.roomId,
+            parsed.message,
+            parsed.cursorOverride ?? undefined,
+          ).catch(() => {});
+        } catch {
+          // Ignore malformed pub/sub payload
+        }
+      })
+      .catch(() => {});
+    void redis
+      .subscribe(giftChannel, (raw) => {
+        if (closed) return;
+        try {
+          const parsed = JSON.parse(raw) as {
+            instanceId?: string;
+            roomId: string;
+            gift: RoomGiftDeliveredEvent;
+          };
+          if (parsed.instanceId === hubInstanceId) return;
+          void broadcastRoomGiftDeliveredInternal(parsed.roomId, parsed.gift).catch(() => {});
+        } catch {
+          // Ignore malformed pub/sub payload
+        }
+      })
+      .catch(() => {});
+  };
+
   return {
     attachToServer(server: HttpServer) {
       if (attachedServer === server || closed) return;
       attachedServer = server;
+      ensureLegacyRedisSubscribed();
       upgradeHandler = (request, socket, head) => {
         const pathname = getUpgradePathname(request);
         if (pathname !== '/ws' && pathname !== '/api/v1/ws') {
@@ -716,10 +969,130 @@ export function createMessagingRealtimeHub(deps: {
 
     async broadcastRoomMessage(roomId, message, cursorOverride) {
       await broadcastRoomMessageInternal(roomId, message, cursorOverride);
+      await publishLegacyRedis('legacy_room_msg', { roomId, message, cursorOverride });
     },
 
     async broadcastRoomGiftDelivered(roomId, gift) {
       await broadcastRoomGiftDeliveredInternal(roomId, gift);
+      await publishLegacyRedis('legacy_gift_msg', { roomId, gift });
+    },
+
+    deliverRoom2Event(envelope) {
+      const deliveredConn = new Set<ClientConnection>();
+      if (envelope.sessionId) {
+        const sessSubs = connectionsBySession.get(envelope.sessionId);
+        if (sessSubs) {
+          for (const conn of [...sessSubs]) {
+            deliveredConn.add(conn);
+            sendJson(conn.ws, envelope);
+            if (envelope.event === 'session.ended') {
+              conn.subscribedSessions.delete(envelope.sessionId);
+              removeIndex(connectionsBySession, envelope.sessionId, conn);
+              sendJson(conn.ws, {
+                type: 'session.unsubscribed',
+                sessionId: envelope.sessionId,
+                reason: 'session_ended',
+              });
+            }
+          }
+        }
+      }
+
+      const spaceSubs = connectionsBySpace.get(envelope.spaceId);
+      if (spaceSubs) {
+        const isSpaceBroadcastable =
+          envelope.event.startsWith('space.') ||
+          envelope.event.startsWith('family.') ||
+          envelope.event === 'session.created' ||
+          envelope.event === 'session.started' ||
+          envelope.event === 'session.ended' ||
+          envelope.event === 'session.empty' ||
+          envelope.event === 'session.participants_count_changed';
+        if (isSpaceBroadcastable) {
+          for (const conn of [...spaceSubs]) {
+            if (deliveredConn.has(conn)) continue;
+            deliveredConn.add(conn);
+            sendJson(conn.ws, envelope);
+          }
+        }
+      }
+
+      // Targeted private notifications (invitations / join request outcomes / eviction)
+      const targetUid =
+        typeof envelope.payload.inviteeUserId === 'string'
+          ? envelope.payload.inviteeUserId
+          : typeof envelope.payload.userId === 'string' &&
+              (envelope.event === 'space.join_request.approved' ||
+                envelope.event === 'space.join_request.rejected' ||
+                envelope.event === 'space.member.removed' ||
+                envelope.event === 'session.participant.removed')
+            ? envelope.payload.userId
+            : null;
+      if (targetUid) {
+        const userSockets = connectionsByUser.get(targetUid);
+        if (userSockets) {
+          for (const conn of [...userSockets]) {
+            if (!deliveredConn.has(conn)) {
+              sendJson(conn.ws, envelope);
+            }
+            if (envelope.event === 'space.member.removed') {
+              conn.subscribedSpaces.delete(envelope.spaceId);
+              removeIndex(connectionsBySpace, envelope.spaceId, conn);
+            }
+            if (envelope.event === 'session.participant.removed' && envelope.sessionId) {
+              conn.subscribedSessions.delete(envelope.sessionId);
+              removeIndex(connectionsBySession, envelope.sessionId, conn);
+            }
+          }
+        }
+      }
+    },
+
+    unsubscribeUserFromSession(userId, sessionId, reason) {
+      const userSockets = connectionsByUser.get(userId);
+      if (!userSockets) return;
+      for (const conn of [...userSockets]) {
+        if (!conn.subscribedSessions.has(sessionId)) continue;
+        conn.subscribedSessions.delete(sessionId);
+        removeIndex(connectionsBySession, sessionId, conn);
+        sendJson(conn.ws, { type: 'session.unsubscribed', sessionId, reason });
+      }
+    },
+
+    deliverRoomEvent(envelope) {
+      const subscribers = connectionsByRoom.get(envelope.roomId);
+      if (subscribers) {
+        for (const conn of [...subscribers]) {
+          sendJson(conn.ws, {
+            type: 'room.event',
+            roomId: envelope.roomId,
+            event: envelope,
+          });
+          if (envelope.type === 'room.ended') {
+            conn.subscribedRooms.delete(envelope.roomId);
+            removeIndex(connectionsByRoom, envelope.roomId, conn);
+            sendJson(conn.ws, { type: 'room.ended', roomId: envelope.roomId });
+          }
+        }
+      }
+      if (
+        (envelope.type === 'participant.removed' || envelope.type === 'participant.banned') &&
+        typeof envelope.data.userId === 'string'
+      ) {
+        const userSockets = connectionsByUser.get(envelope.data.userId);
+        if (userSockets) {
+          for (const conn of [...userSockets]) {
+            if (!conn.subscribedRooms.has(envelope.roomId)) continue;
+            conn.subscribedRooms.delete(envelope.roomId);
+            removeIndex(connectionsByRoom, envelope.roomId, conn);
+            sendJson(conn.ws, {
+              type: 'room.unsubscribed',
+              roomId: envelope.roomId,
+              reason: envelope.type === 'participant.banned' ? 'room_ban' : 'kick',
+            });
+          }
+        }
+      }
     },
 
     broadcastRoomEnded(roomId) {

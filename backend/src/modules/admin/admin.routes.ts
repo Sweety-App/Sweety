@@ -43,6 +43,8 @@ import {
   verifyAdminPassword,
 } from '../economy/admin-wallet.routes.js';
 import type { MessagingRealtimeHub } from '../realtime/messaging.ws.js';
+import type { RoomEventBus } from '../rooms/room-events.service.js';
+import type { RoomPresenceService } from '../rooms/room-presence.service.js';
 
 const userIdParamSchema = z.object({
   userId: z.string().uuid('Invalid user ID.'),
@@ -102,10 +104,12 @@ export interface AdminRoutesDeps {
   pool: Pool;
   livekitAdapter?: LiveKitAdapter;
   realtimeHub?: MessagingRealtimeHub;
+  roomEventBus?: RoomEventBus;
+  roomPresence?: RoomPresenceService;
 }
 
 export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps): void {
-  const { pool, livekitAdapter, realtimeHub } = deps;
+  const { pool, livekitAdapter, realtimeHub, roomEventBus, roomPresence } = deps;
   const requireAdminPermission = createRequireAdminPermission(pool);
 
   app.post('/api/v1/admin/auth/change-password', async (request, reply) => {
@@ -231,7 +235,16 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         roomId,
         reason: body.reason,
       });
-      realtimeHub?.broadcastRoomEnded(roomId);
+      if (roomEventBus) {
+        await roomEventBus.publish({
+          type: 'room.ended',
+          roomId,
+          version: 1,
+          data: { endedByAdminId: operator.id, reason: body.reason },
+        });
+      } else {
+        realtimeHub?.broadcastRoomEnded(roomId);
+      }
       await livekitAdapter?.deleteRoom({ livekitRoomName: closed.livekitRoomName }).catch(() => {});
       return reply.code(204).send();
     },
@@ -251,7 +264,17 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         targetUserId: userId,
         reason: body.reason,
       });
-      realtimeHub?.unsubscribeUserFromRoom(userId, roomId, 'kick');
+      await roomPresence?.clearAllUserConnectionsInRoom(roomId, userId).catch(() => {});
+      if (roomEventBus) {
+        await roomEventBus.publish({
+          type: 'participant.removed',
+          roomId,
+          version: 1,
+          data: { userId, actorAdminId: operator.id, reason: body.reason },
+        });
+      } else {
+        realtimeHub?.unsubscribeUserFromRoom(userId, roomId, 'kick');
+      }
       if (kicked.participantIdentity) {
         await livekitAdapter
           ?.removeParticipant({

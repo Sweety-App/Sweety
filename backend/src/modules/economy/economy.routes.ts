@@ -14,19 +14,29 @@ import {
   listRoomEligibleGiftRecipients,
   listRoomGiftFeed,
   listSentGiftHistory,
+  listSessionEligibleGiftRecipients,
+  listSessionGiftFeed,
   listWalletTransactions,
   processPendingGiftOutboxEvents,
   sendRoomGift,
+  sendSessionGift,
 } from '../../database/queries/economy.queries.js';
+import { getSessionDetail } from '../../database/queries/sessions.queries.js';
 import { getRoomDetail } from '../../database/queries/room-helpers.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
 import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
+import { okResponse, sendCreated } from '../room2/response.js';
+import type { RealtimeEventPublisher } from '../room2/redis.services.js';
 import { GIFT_CATEGORIES, sendGiftSchema } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
 import type { MessagingRealtimeHub } from '../realtime/messaging.ws.js';
 
 const roomIdParamSchema = z.object({
   roomId: z.string().uuid('Invalid room ID.'),
+});
+
+const sessionIdParamSchema = z.object({
+  sessionId: z.string().uuid('Invalid session ID.'),
 });
 
 const giftIdParamSchema = z.object({
@@ -60,11 +70,12 @@ export interface EconomyRoutesDeps {
   pool: Pool;
   env: AppEnv;
   realtimeHub?: MessagingRealtimeHub;
+  room2Events?: RealtimeEventPublisher;
   verifyFirebaseToken?: FirebaseTokenVerifier;
 }
 
 export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesDeps): void {
-  const { pool, env, realtimeHub } = deps;
+  const { pool, env, realtimeHub, room2Events } = deps;
   const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
 
   // Gift Catalogue & Categories
@@ -229,6 +240,111 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
       }
 
       return reply.code(201).send({
+        giftTransactionId: result.giftTransactionId,
+        walletTransactionId: result.walletTransactionId,
+        balanceBefore: result.balanceBefore,
+        newBalance: result.newBalance,
+        giftName: result.giftName,
+        iconKey: result.iconKey,
+        category: result.category,
+        unitCoinCost: result.unitCoinCost,
+        totalCost: result.totalCost,
+        idempotentReplay: result.idempotentReplay,
+        deliveryStatus: result.deliveryStatus,
+      });
+    },
+  );
+
+  // Room 2.0 Voice Session Gift Recipients, Feed & Sending
+  app.get(
+    '/api/v1/sessions/:sessionId/gift-recipients',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId } = sessionIdParamSchema.parse(request.params);
+      const viewerId = request.authUser!.userId;
+      const session = await getSessionDetail(pool, sessionId, viewerId);
+      if (!session) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+      if (!session.myRole) {
+        throw new AppError(403, 'NOT_SESSION_PARTICIPANT', 'Join the voice session to inspect recipients.');
+      }
+      const recipients = await listSessionEligibleGiftRecipients(pool, sessionId, viewerId);
+      return okResponse('Eligible session gift recipients loaded.', { recipients });
+    },
+  );
+
+  app.get(
+    '/api/v1/sessions/:sessionId/gifts',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId } = sessionIdParamSchema.parse(request.params);
+      const query = cursorHistoryQuerySchema.parse(request.query);
+      const viewerId = request.authUser!.userId;
+      const session = await getSessionDetail(pool, sessionId, viewerId);
+      if (!session) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+      const feed = await listSessionGiftFeed(pool, sessionId, viewerId, query);
+      return okResponse('Session gifts loaded.', feed);
+    },
+  );
+
+  app.post(
+    '/api/v1/sessions/:sessionId/gifts',
+    {
+      preHandler: requireUserAuth,
+      config:
+        env.NODE_ENV === 'test'
+          ? undefined
+          : {
+              rateLimit: {
+                max: 30,
+                timeWindow: '1 minute',
+              },
+            },
+    },
+    async (request, reply) => {
+      const { sessionId } = sessionIdParamSchema.parse(request.params);
+      const body = sendGiftSchema.parse(request.body);
+      const senderUserId = request.authUser!.userId;
+
+      const result = await sendSessionGift(pool, {
+        sessionId,
+        senderUserId,
+        recipientUserId: body.recipientUserId,
+        giftId: body.giftId,
+        quantity: body.quantity,
+        idempotencyKey: body.idempotencyKey,
+      });
+
+      if (!result.idempotentReplay && room2Events) {
+        if (result.deliveryEvent) {
+          await room2Events
+            .publish({
+              event: 'session.gift.delivered',
+              spaceId: result.spaceId,
+              sessionId,
+              actorId: senderUserId,
+              version: result.sessionVersion,
+              payload: {
+                deliveryEvent: result.deliveryEvent,
+                chatMessage: result.chatMessage,
+              },
+            })
+            .catch(() => {});
+        }
+        if (result.chatMessage) {
+          await room2Events
+            .publish({
+              event: 'session.chat.message_created',
+              spaceId: result.spaceId,
+              sessionId,
+              actorId: senderUserId,
+              version: result.sessionVersion,
+              payload: { message: result.chatMessage },
+            })
+            .catch(() => {});
+        }
+      }
+
+      return sendCreated(reply, 'Virtual gift sent successfully.', {
         giftTransactionId: result.giftTransactionId,
         walletTransactionId: result.walletTransactionId,
         balanceBefore: result.balanceBefore,

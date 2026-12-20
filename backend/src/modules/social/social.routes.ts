@@ -7,6 +7,7 @@ import {
   dismissRoomInvitation,
   listPendingRoomInvitations,
 } from '../../database/queries/room-invitations.queries.js';
+import { listUserSpaceInvitations } from '../../database/queries/spaces.queries.js';
 import {
   acceptFriendRequest,
   cancelFriendRequest,
@@ -240,8 +241,11 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRoutesDep
   });
 
   app.get('/api/v1/invitations', { preHandler: requireUserAuth }, async (request) => {
-    const invitations = await listPendingRoomInvitations(pool, request.authUser!.userId);
-    return { invitations };
+    const [invitations, spaceInvitations] = await Promise.all([
+      listPendingRoomInvitations(pool, request.authUser!.userId),
+      listUserSpaceInvitations(pool, request.authUser!.userId).catch(() => []),
+    ]);
+    return { invitations, spaceInvitations };
   });
 
   app.post(

@@ -61,6 +61,7 @@ export async function applyVoiceModeration(
         await revertParticipantRoleAfterSfuFailure(input.pool, {
           roomId: input.roomId,
           targetUserId: input.targetUserId,
+          targetIdentity: moderation.targetLiveKitIdentity,
           actorUserId: input.actorUserId,
           previousRole: moderation.previousRole,
           previousSeatIndex: moderation.previousSeatIndex,
@@ -81,6 +82,7 @@ export async function applyVoiceModeration(
     nextRole: moderation.nextRole,
     seatIndex: moderation.seatIndex,
     isMuted: moderation.isMuted,
+    roomVersion: moderation.roomVersion,
   };
 }
 
@@ -134,10 +136,12 @@ export async function approveSpeakerRequestWithLiveKit(input: {
         await revertParticipantRoleAfterSfuFailure(input.pool, {
           roomId: input.roomId,
           targetUserId: approved.promotedUserId,
+          targetIdentity: syncRow.livekit_identity,
           actorUserId: input.reviewerUserId,
           previousRole: 'listener',
           previousSeatIndex: null,
           previousMuted: true,
+          operationKey: `speaker_req:${input.requestId}:promote`,
         });
         await input.pool.query(
           `UPDATE room_speaker_requests

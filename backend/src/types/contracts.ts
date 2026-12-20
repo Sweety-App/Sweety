@@ -460,6 +460,20 @@ export interface RoomListItem {
   startedAt: string;
 }
 
+export interface RoomPermissionSet {
+  canJoin: boolean;
+  canPublishAudio: boolean;
+  canPublishData: boolean;
+  canSubscribe: boolean;
+  canModerate: boolean;
+  canManageRoom: boolean;
+  canTransferHost: boolean;
+  canEndRoom: boolean;
+  canReviewSpeakerRequests: boolean;
+  canRequestToSpeak: boolean;
+  canStepDownToListener: boolean;
+}
+
 export interface RoomParticipant {
   userId: string;
   username: string;
@@ -470,7 +484,12 @@ export interface RoomParticipant {
   seatIndex: number | null;
   isMuted: boolean;
   isSpeaking: boolean;
+  isOnline?: boolean;
+  isDisconnected?: boolean;
+  activeConnectionsCount?: number;
   joinedAt: string;
+  lastSeenAt?: string | null;
+  roleUpdatedAt?: string | null;
   livekitIdentity?: string;
   hasPendingSpeakerRequest?: boolean;
   pendingSpeakerRequestId?: string | null;
@@ -480,6 +499,7 @@ export interface RoomDetail extends RoomListItem {
   topicNote: string | null;
   description: string | null;
   status: RoomStatus;
+  version?: number;
   isPublic: boolean;
   visibility: RoomVisibility;
   hostLeavePolicy: HostLeavePolicy;
@@ -493,6 +513,9 @@ export interface RoomDetail extends RoomListItem {
   endedAt: string | null;
   myRole: RoomRole | null;
   myMembershipStatus: ParticipantStatus | null;
+  myPermissions?: RoomPermissionSet | null;
+  myIsDisconnected?: boolean;
+  myReconnectGraceExpiresAt?: string | null;
   mySeatIndex: number | null;
   myMuted: boolean;
   hasPendingSpeakerRequest: boolean;
@@ -502,6 +525,64 @@ export interface RoomDetail extends RoomListItem {
   speakers: RoomParticipant[];
   recentParticipants: UserSummary[];
   listenersCount: number;
+}
+
+export interface RoomSnapshotResponse {
+  room: RoomDetail;
+  speakers: RoomParticipant[];
+  listeners: RoomParticipant[];
+  myRole: RoomRole | null;
+  myPermissions: RoomPermissionSet | null;
+  version: number;
+  serverTime: string;
+}
+
+export interface RoomHeartbeatResponse {
+  ok: true;
+  roomId: string;
+  connectionId: string;
+  userId: string;
+  isOnline: boolean;
+  activeConnectionsCount: number;
+  expiresAt: string;
+  serverTime: string;
+  version: number;
+}
+
+export const ROOM_EVENT_TYPES = [
+  'room.created',
+  'room.started',
+  'room.updated',
+  'room.ended',
+  'participant.joined',
+  'participant.left',
+  'participant.reconnected',
+  'participant.online',
+  'participant.offline',
+  'participant.promoted',
+  'participant.demoted',
+  'participant.role_changed',
+  'participant.muted',
+  'participant.unmuted',
+  'participant.removed',
+  'participant.banned',
+  'participant.unbanned',
+  'speaker_request.created',
+  'speaker_request.approved',
+  'speaker_request.rejected',
+  'room.participants_updated',
+  'room.capacity_updated',
+] as const;
+
+export type RoomRealtimeEventType = (typeof ROOM_EVENT_TYPES)[number];
+
+export interface RoomEventEnvelope<TData extends Record<string, unknown> = Record<string, unknown>> {
+  eventId: string;
+  type: RoomRealtimeEventType;
+  roomId: string;
+  version: number;
+  occurredAt: string;
+  data: TData;
 }
 
 export interface RoomInviteLinkSummary {

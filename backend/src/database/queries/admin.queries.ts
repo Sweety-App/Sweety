@@ -220,6 +220,7 @@ export async function getAdminBySessionToken(
   );
 
   const row = res.rows[0];
+
   if (!row) return null;
   return {
     id: row.id,
@@ -640,12 +641,38 @@ export async function adminUpdateUserStatus(
          WHERE user_id = $1 AND revoked_at IS NULL`,
         [input.targetUserId],
       );
-      await client.query(
+      const affectedRooms = await client.query<{ room_id: string }>(
         `UPDATE room_participants
-         SET status = 'left', left_at = now(), seat_index = NULL, updated_at = now()
-         WHERE user_id = $1 AND left_at IS NULL`,
+         SET status = 'left',
+             left_at = now(),
+             seat_index = NULL,
+             pending_expires_at = NULL,
+             disconnected_at = NULL,
+             reconnect_grace_expires_at = NULL,
+             updated_at = now()
+         WHERE user_id = $1 AND left_at IS NULL
+         RETURNING room_id`,
         [input.targetUserId],
       );
+      await client.query(
+        `UPDATE room_speaker_requests
+         SET status = 'cancelled', resolved_at = now()
+         WHERE user_id = $1 AND status = 'pending'`,
+        [input.targetUserId],
+      );
+      for (const roomId of [...new Set(affectedRooms.rows.map((r) => r.room_id))]) {
+        await client.query(
+          `UPDATE rooms r
+           SET cached_participant_count = (
+                 SELECT COUNT(*)::INT FROM room_participants rp
+                 WHERE rp.room_id = $1 AND rp.left_at IS NULL AND rp.status IN ('pending', 'joined')
+               ),
+               version = version + 1,
+               updated_at = now()
+           WHERE r.id = $1`,
+          [roomId],
+        );
+      }
     }
 
     await client.query(
@@ -809,8 +836,20 @@ export async function adminForceCloseRoom(
 
     await client.query(
       `UPDATE room_participants
-       SET status = 'left', left_at = now(), seat_index = NULL, updated_at = now()
+       SET status = 'left',
+           left_at = now(),
+           seat_index = NULL,
+           pending_expires_at = NULL,
+           disconnected_at = NULL,
+           reconnect_grace_expires_at = NULL,
+           updated_at = now()
        WHERE room_id = $1 AND left_at IS NULL`,
+      [input.roomId],
+    );
+    await client.query(
+      `UPDATE room_speaker_requests
+       SET status = 'cancelled', resolved_at = now()
+       WHERE room_id = $1 AND status = 'pending'`,
       [input.roomId],
     );
 
@@ -1157,24 +1196,69 @@ export async function resolveAdminReport(
         `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
         [report.target_user_id],
       );
-      await client.query(
+      const affectedRooms = await client.query<{ room_id: string }>(
         `UPDATE room_participants
-         SET status = 'left', left_at = now(), seat_index = NULL, updated_at = now()
-         WHERE user_id = $1 AND left_at IS NULL`,
+         SET status = 'left',
+             left_at = now(),
+             seat_index = NULL,
+             pending_expires_at = NULL,
+             disconnected_at = NULL,
+             reconnect_grace_expires_at = NULL,
+             updated_at = now()
+         WHERE user_id = $1 AND left_at IS NULL
+         RETURNING room_id`,
         [report.target_user_id],
       );
+      await client.query(
+        `UPDATE room_speaker_requests
+         SET status = 'cancelled', resolved_at = now()
+         WHERE user_id = $1 AND status = 'pending'`,
+        [report.target_user_id],
+      );
+      for (const roomId of [...new Set(affectedRooms.rows.map((r) => r.room_id))]) {
+        await client.query(
+          `UPDATE rooms r
+           SET cached_participant_count = (
+                 SELECT COUNT(*)::INT FROM room_participants rp
+                 WHERE rp.room_id = $1 AND rp.left_at IS NULL AND rp.status IN ('pending', 'joined')
+               ),
+               version = version + 1,
+               updated_at = now()
+           WHERE r.id = $1`,
+          [roomId],
+        );
+      }
     }
 
     if (input.linkedAction === 'close_room' && report.target_room_id) {
       await client.query(
-        `UPDATE rooms SET status = 'ended', ended_at = now(), ended_by_admin_id = $2, last_activity_at = now()
+        `UPDATE rooms
+         SET status = 'ended',
+             ended_at = now(),
+             ended_by_admin_id = $2,
+             cached_participant_count = 0,
+             version = version + 1,
+             last_activity_at = now(),
+             updated_at = now()
          WHERE id = $1 AND status IN ('created', 'live')`,
         [report.target_room_id, input.actorAdminId],
       );
       await client.query(
         `UPDATE room_participants
-         SET status = 'left', left_at = now(), seat_index = NULL, updated_at = now()
+         SET status = 'left',
+             left_at = now(),
+             seat_index = NULL,
+             pending_expires_at = NULL,
+             disconnected_at = NULL,
+             reconnect_grace_expires_at = NULL,
+             updated_at = now()
          WHERE room_id = $1 AND left_at IS NULL`,
+        [report.target_room_id],
+      );
+      await client.query(
+        `UPDATE room_speaker_requests
+         SET status = 'cancelled', resolved_at = now()
+         WHERE room_id = $1 AND status = 'pending'`,
         [report.target_room_id],
       );
     }
