@@ -77,7 +77,7 @@ export default function SplashRoute() {
     if (!meQuery.data.profileCompleted) {
       router.replace('/(auth)/profile-setup');
     } else {
-      router.replace('/(tabs)/discover');
+      router.replace('/(tabs)');
     }
   }, [meQuery.data, router, setUser]);
 

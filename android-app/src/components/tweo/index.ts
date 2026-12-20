@@ -53,3 +53,4 @@ export {
   type ConfirmSheetProps,
   type StateViewProps,
 } from './Overlays';
+export { GiftArtwork } from './GiftArtwork';

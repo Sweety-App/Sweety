@@ -197,7 +197,7 @@ export default function ConsolidatedAuthScreen() {
     if (tokens.isNewUser || !tokens.user.profileCompleted) {
       router.replace('/(auth)/profile-setup');
     } else {
-      router.replace('/(tabs)/discover');
+      router.replace('/(tabs)');
     }
   };
 

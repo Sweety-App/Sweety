@@ -37,9 +37,9 @@ export const layoutTokens = {
 } as const;
 
 export const mobileNavigation = [
-  { key: 'discover', label: 'Discover', route: '/(tabs)/discover', icon: 'compass' },
-  { key: 'messages', label: 'Messages', route: '/(tabs)/messages', icon: 'message-circle' },
-  { key: 'create-room', label: 'Create Room', route: '/(tabs)/create-room', icon: 'plus-circle' },
-  { key: 'activity', label: 'Activity', route: '/(tabs)/activity', icon: 'bell' },
-  { key: 'profile', label: 'Profile', route: '/(tabs)/profile', icon: 'user' },
+  { key: 'index', label: 'Home', route: '/(tabs)', icon: 'home' },
+  { key: 'party', label: 'Party', route: '/(tabs)/party', icon: 'sparkles' },
+  { key: 'create', label: 'Create', route: 'create', icon: 'mic' },
+  { key: 'chat', label: 'Chat', route: '/(tabs)/chat', icon: 'message-circle' },
+  { key: 'mine', label: 'Mine', route: '/(tabs)/mine', icon: 'user' },
 ] as const;

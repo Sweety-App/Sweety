@@ -35,14 +35,11 @@ function parseRoleFromMetadata(metadata?: string, canPublish?: boolean): RoomRol
   if (metadata) {
     try {
       const parsed = JSON.parse(metadata) as { role?: string };
-      if (
-        parsed.role === 'host' ||
-        parsed.role === 'moderator' ||
-        parsed.role === 'speaker' ||
-        parsed.role === 'listener'
-      ) {
-        return parsed.role;
-      }
+      const upper = parsed.role?.toUpperCase();
+      if (upper === 'HOST') return 'host';
+      if (upper === 'CO_HOST' || upper === 'MODERATOR') return 'moderator';
+      if (upper === 'SPEAKER') return 'speaker';
+      if (upper === 'LISTENER') return 'listener';
     } catch {
       // Ignore unparseable participant metadata
     }
@@ -70,6 +67,7 @@ function resolveDisconnectOutcome(reason: unknown): {
   endedReason: string | null;
   terminal: boolean;
 } {
+
   if (reason === 4 || reason === 'participantRemoved') {
     return {
       nextState: 'ended',
@@ -403,7 +401,17 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
     });
 
     register(LIVEKIT_ROOM_EVENTS.Disconnected, (reason) => {
+      console.error('[LiveKit] DISCONNECTED', {
+        reason,
+        reasonType: typeof reason,
+        reasonString: String(reason),
+        roomId: this.activeRoomId,
+        identity: room.localParticipant?.identity,
+        timestamp: new Date().toISOString(),
+      });
+
       const outcome = resolveDisconnectOutcome(reason);
+
       if (outcome.terminal) {
         this.setConnectionState('ended');
         this.emitEvent({

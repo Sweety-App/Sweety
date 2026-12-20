@@ -26,6 +26,7 @@ export const stageColors = {
   textPrimary: '#FFF9FB',
   textSecondary: '#C9B6C3',
   textMuted: '#8F7A89',
+  navInactive: '#9C8894',
   border: '#3A2334',
   overlay: 'rgba(12, 6, 10, 0.80)',
 } as const;
@@ -88,6 +89,7 @@ export const colors = {
   },
   status: {
     live: '#E86A4A',
+    speakingCrimson: '#D92D52',
     livePressed: '#D15435',
     liveSubtle: 'rgba(232, 106, 74, 0.14)',
     liveBorder: 'rgba(232, 106, 74, 0.36)',
@@ -151,6 +153,12 @@ export const categoryPalette = {
     tint: '#FCE7F0',
     border: '#F2C1D4',
     icon: 'heart-handshake',
+  },
+  tech: {
+    accent: '#B80D48',
+    tint: '#F7E6EC',
+    border: '#E8C2D0',
+    icon: 'cpu',
   },
   music: {
     accent: '#4A1942',

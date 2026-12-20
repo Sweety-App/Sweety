@@ -28,7 +28,7 @@ import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { getPresetAvatar } from '@/constants/avatars';
 import { useSession } from '@/context/session';
-import { GiftArtwork } from '@/screens/room-gifts/GiftArtwork';
+import { GiftArtwork } from '@/components/tweo/GiftArtwork';
 import { api, getErrorMessage } from '@/services/api';
 import {
   colors,
@@ -212,7 +212,7 @@ export default function GiftCatalogueAndHistoryScreen() {
       <View style={styles.header}>
         <Pressable
           onPress={() =>
-            router.canGoBack() ? router.back() : router.replace('/(tabs)/profile')
+            router.canGoBack() ? router.back() : router.replace('/(tabs)/mine')
           }
           accessibilityRole="button"
           accessibilityLabel="Back"
@@ -349,9 +349,15 @@ export default function GiftCatalogueAndHistoryScreen() {
                   <Pressable
                     onPress={() => {
                       if (activeRoom) {
-                        router.push({ pathname: '/room/[id]/gifts', params: { id: activeRoom.id } });
+                        router.push({
+                          pathname: '/room/[sessionId]',
+                          params: {
+                            sessionId: activeRoom.id,
+                            ...(activeRoom.spaceId ? { spaceId: activeRoom.spaceId } : {}),
+                          },
+                        });
                       } else {
-                        router.replace('/(tabs)/discover');
+                        router.replace('/(tabs)');
                       }
                     }}
                     style={({ pressed }) => [styles.footerCtaWrap, pressed && styles.pressed]}

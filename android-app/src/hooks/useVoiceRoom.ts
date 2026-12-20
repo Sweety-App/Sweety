@@ -10,7 +10,8 @@ import {
   leaveSharedVoiceSession,
   setMinimizedVoiceRoom,
 } from '@/services/voice/VoiceSessionManager';
-import type { RoomRole } from '@/types/api';
+import type { RoomRole, VoiceSessionRole } from '@/types/api';
+import { mapSessionRoleToRoomRole } from '@/types/api';
 import type {
   VoiceAudioOutputRoute,
   VoiceConnectCredentials,
@@ -20,6 +21,7 @@ import type {
 
 export interface UseVoiceRoomOptions extends VoiceRoomServiceOptions {
   roomId: string;
+  mode?: 'legacy' | 'session';
   enabled?: boolean;
   initialCredentials?: VoiceConnectCredentials | null;
   directoryParticipants?: VoiceDirectoryParticipant[];
@@ -37,6 +39,7 @@ const SPEAKER_BATCH_INTERVAL_MS = 140;
 export function useVoiceRoom(options: UseVoiceRoomOptions) {
   const {
     roomId,
+    mode = 'legacy',
     enabled = true,
     initialCredentials = null,
     directoryParticipants,
@@ -53,11 +56,12 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
   if (!serviceRef.current) {
     serviceRef.current = isIsolatedTestInstanceRef.current
       ? new VoiceRoomService({
+          mode,
           provider,
           audioSession,
           backendBridge,
         })
-      : acquireSharedVoiceService();
+      : acquireSharedVoiceService(mode);
   }
 
   const [snapshot, setSnapshot] = useState<VoiceRoomSnapshot>(() =>
@@ -207,12 +211,8 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
 
   const retryConnect = useCallback(async () => {
     if (!roomId) return;
-    await serviceRef.current!.joinRoom(roomId, {
-      initialDirectory: directoryParticipants,
-      invitationToken,
-      useJoinEndpoint: false,
-    });
-  }, [directoryParticipants, invitationToken, roomId]);
+    await serviceRef.current!.reconnectRoom(roomId);
+  }, [roomId]);
 
   const leaveVoiceRoom = useCallback(async () => {
     manualLeaveReportedRef.current = true;
@@ -224,8 +224,8 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
     await serviceRef.current!.leaveRoom({ skipBackendReport: false });
   }, []);
 
-  const syncServerRole = useCallback(async (role: RoomRole | null) => {
-    await serviceRef.current!.syncServerRole(role);
+  const syncServerRole = useCallback(async (role: RoomRole | VoiceSessionRole | null) => {
+    await serviceRef.current!.syncServerRole(role ? mapSessionRoleToRoomRole(role) : null);
   }, []);
 
   const requestMicrophoneAccess = useCallback(async () => {

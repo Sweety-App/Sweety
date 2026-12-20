@@ -201,7 +201,7 @@ export default function FriendsListScreen() {
       <View style={styles.header}>
         <Pressable
           onPress={() =>
-            router.canGoBack() ? router.back() : router.replace('/(tabs)/messages')
+            router.canGoBack() ? router.back() : router.replace('/(tabs)/chat')
           }
           accessibilityRole="button"
           accessibilityLabel="Back"

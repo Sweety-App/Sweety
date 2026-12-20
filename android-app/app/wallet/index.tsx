@@ -78,7 +78,7 @@ export default function DemoWalletScreen() {
       <View style={styles.header}>
         <Pressable
           onPress={() =>
-            router.canGoBack() ? router.back() : router.replace('/(tabs)/profile')
+            router.canGoBack() ? router.back() : router.replace('/(tabs)/mine')
           }
           accessibilityRole="button"
           accessibilityLabel="Back"

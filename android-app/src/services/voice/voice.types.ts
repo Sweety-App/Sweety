@@ -37,6 +37,8 @@ export interface VoiceParticipantState {
   isMuted: boolean;
   isSpeaking: boolean;
   hasRaisedHand?: boolean;
+  isOnline?: boolean;
+  isDisconnected?: boolean;
   canPublish: boolean;
   audioLevel: number;
   networkQuality: VoiceNetworkQuality;
@@ -83,6 +85,8 @@ export interface VoiceDirectoryParticipant {
   role: RoomRole;
   seatIndex: number | null;
   isMuted: boolean;
+  isOnline?: boolean;
+  isDisconnected?: boolean;
 }
 
 export interface VoiceAudioSessionAdapter {
