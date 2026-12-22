@@ -56,11 +56,11 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
   if (!serviceRef.current) {
     serviceRef.current = isIsolatedTestInstanceRef.current
       ? new VoiceRoomService({
-          mode,
-          provider,
-          audioSession,
-          backendBridge,
-        })
+        mode,
+        provider,
+        audioSession,
+        backendBridge,
+      })
       : acquireSharedVoiceService(mode);
   }
 
@@ -215,6 +215,12 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
   }, [roomId]);
 
   const leaveVoiceRoom = useCallback(async () => {
+    console.log('[VOICE LEAVE CALLED]', {
+      roomId,
+      connectionState: serviceRef.current?.getSnapshot().connectionState,
+      timestamp: new Date().toISOString(),
+    });
+    console.trace('[VOICE LEAVE CALL STACK]');
     manualLeaveReportedRef.current = true;
     setMinimizedVoiceRoom(null);
     if (!isIsolatedTestInstanceRef.current) {

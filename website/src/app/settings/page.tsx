@@ -37,7 +37,7 @@ export default function AdminSettingsPage() {
         welcomeDemoCoins: s.welcomeDemoCoins,
         demoRefillAmount: s.demoRefillAmount,
         demoRefillCooldownHours: s.demoRefillCooldownHours,
-        // defaultMaxSpeakers: s.defaultMaxSpeakers,
+        defaultMaxSpeakers: s.defaultMaxSpeakers,
         roomChatMessagesPer10s: s.roomChatMessagesPer10s,
       });
     }
@@ -55,7 +55,7 @@ export default function AdminSettingsPage() {
         welcomeDemoCoins: settings.welcomeDemoCoins,
         demoRefillAmount: settings.demoRefillAmount,
         demoRefillCooldownHours: settings.demoRefillCooldownHours,
-        // defaultMaxSpeakers: settings.defaultMaxSpeakers,
+        defaultMaxSpeakers: settings.defaultMaxSpeakers,
         roomChatMessagesPer10s: settings.roomChatMessagesPer10s,
       });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'settings'] });

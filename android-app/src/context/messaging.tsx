@@ -60,6 +60,7 @@ type DmInboxCache = {
 
 interface MessagingContextValue {
   connectionState: MessagingSocketConnectionState;
+  subscribedSessionIds: ReadonlySet<string>;
   outbox: PendingOutboxSnapshot;
   confirmedKeys: ReadonlySet<string>;
   roomGiftAlerts: Record<string, RoomGiftDeliveredEvent[]>;
@@ -130,6 +131,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
 
   const [connectionState, setConnectionState] =
     useState<MessagingSocketConnectionState>('disconnected');
+  const [subscribedSessionIds, setSubscribedSessionIds] = useState<Set<string>>(() => new Set());
   const [outbox, setOutbox] = useState<PendingOutboxSnapshot>(EMPTY_OUTBOX);
   const [confirmedKeys, setConfirmedKeys] = useState<Set<string>>(() => new Set());
   const [roomGiftAlerts, setRoomGiftAlerts] = useState<Record<string, RoomGiftDeliveredEvent[]>>(
@@ -407,14 +409,16 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (event.type === 'session.subscribed' && event.sessionId) {
-        void queryClient.invalidateQueries({ queryKey: ['session', event.sessionId] });
-        void queryClient.invalidateQueries({ queryKey: ['session', event.sessionId, 'participants'] });
-        void queryClient.invalidateQueries({ queryKey: ['session', event.sessionId, 'seats'] });
+        setSubscribedSessionIds((prev) => new Set(prev).add(event.sessionId));
         return;
       }
 
       if (event.type === 'session.unsubscribed' && event.sessionId) {
-        void queryClient.invalidateQueries({ queryKey: ['session', event.sessionId] });
+        setSubscribedSessionIds((prev) => {
+          const next = new Set(prev);
+          next.delete(event.sessionId!);
+          return next;
+        });
         return;
       }
 
@@ -500,8 +504,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (envEvt.spaceId) {
-          void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId] });
           if (envEvt.event.startsWith('space.')) {
+            void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId] });
             void queryClient.invalidateQueries({ queryKey: ['spaces'] });
             void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'members'] });
             void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'join-requests'] });
@@ -511,9 +515,16 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
           }
         }
         if (envEvt.sessionId) {
-          void queryClient.invalidateQueries({ queryKey: ['session', envEvt.sessionId] });
-          void queryClient.invalidateQueries({ queryKey: ['session', envEvt.sessionId, 'participants'] });
-          void queryClient.invalidateQueries({ queryKey: ['session', envEvt.sessionId, 'seats'] });
+          const sessionStateChanged = [
+            'session.ended',
+            'session.host.transferred',
+            'session.participant.role_changed',
+            'session.speaker.approved',
+            'session.speaker.rejected',
+          ].includes(envEvt.event);
+          if (sessionStateChanged) {
+            void queryClient.invalidateQueries({ queryKey: ['session', envEvt.sessionId] });
+          }
           if (envEvt.event.startsWith('session.speaker.')) {
             void queryClient.invalidateQueries({ queryKey: ['session', envEvt.sessionId, 'speaker-requests'] });
           }
@@ -653,7 +664,10 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const socket = socketRef.current!;
-    const unsubState = socket.onConnectionStateChange(setConnectionState);
+    const unsubState = socket.onConnectionStateChange((next) => {
+      setConnectionState(next);
+      if (next !== 'connected') setSubscribedSessionIds(new Set());
+    });
     const unsubEvents = socket.onEvent(handleServerEvent);
 
     return () => {
@@ -872,6 +886,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
 
   const value: MessagingContextValue = {
     connectionState,
+    subscribedSessionIds,
     outbox,
     confirmedKeys,
     roomGiftAlerts,

@@ -213,6 +213,7 @@ export class VoiceRoomService {
   private readonly eventListeners = new Set<(event: VoiceRoomEvent) => void>();
 
   private activeJoinPromise: Promise<void> | null = null;
+  private credentialRefresh: { roomId: string; promise: Promise<void> } | null = null;
   private joiningRoomId: string | null = null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -580,7 +581,16 @@ export class VoiceRoomService {
     }, delayMs);
   }
 
-  private async refreshCredentials(roomId: string, reconnectIfDisconnected: boolean): Promise<void> {
+  private refreshCredentials(roomId: string, reconnectIfDisconnected: boolean): Promise<void> {
+    if (this.credentialRefresh?.roomId === roomId) return this.credentialRefresh.promise;
+    const promise = this.performCredentialRefresh(roomId, reconnectIfDisconnected).finally(() => {
+      if (this.credentialRefresh?.promise === promise) this.credentialRefresh = null;
+    });
+    this.credentialRefresh = { roomId, promise };
+    return promise;
+  }
+
+  private async performCredentialRefresh(roomId: string, reconnectIfDisconnected: boolean): Promise<void> {
     if (this.isDisposed || this.snapshot.roomId !== roomId || this.snapshot.connectionState === 'ended') {
       return;
     }

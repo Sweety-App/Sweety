@@ -14,6 +14,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Award,
   Bell,
+  BriefcaseBusiness,
   CheckCircle2,
   ChevronRight,
   CircleHelp,
@@ -317,13 +318,14 @@ export default function MineProfileTabScreen() {
         background: '#FFF0E9',
         route: '/level',
       },
-      {
-        label: 'Facebook',
-        icon: "",
-        color: '#4267B2',
-        background: '#EDF2FF',
-        route: '/settings',
-      },
+      // {
+      //   label: 'Facebook',
+      //   icon: "",
+      //   color: '#4267B2',
+      //   background: '#EDF2FF',
+      //   route: '/settings',
+      // },
+
       {
         label: 'Task',
         icon: ClipboardList,
@@ -340,7 +342,7 @@ export default function MineProfileTabScreen() {
       },
       {
         label: 'Backpack',
-        icon: "",
+        icon: BriefcaseBusiness,
         color: BRAND.secondary,
         background: '#F1EAF3',
         route: '/backpack',
@@ -507,7 +509,7 @@ export default function MineProfileTabScreen() {
   };
 
   return (
-    <StudioBackdrop>
+    <StudioBackdrop style={{ flex: 1, backgroundColor: BRAND.background }}>
       <StatusBar style="dark" />
 
       {meQuery.isPending && !profile ? (

@@ -398,7 +398,7 @@ export default function LiveRoomScreen() {
 
   const { user, activeRoom, setActiveRoom, updateActiveRoomMute } = useSession();
   const {
-    connectionState: wsState,
+    subscribedSessionIds,
     outbox,
     roomGiftAlerts,
     dismissRoomGiftAlert,
@@ -435,8 +435,14 @@ export default function LiveRoomScreen() {
   const sessionQuery = useQuery({
     queryKey: ['session', sessionId],
     queryFn: () => api.getSession(sessionId),
+    initialData: () => queryClient.getQueryData<{ session: VoiceSessionDetail }>(['session', sessionId]),
     enabled: Boolean(sessionId),
-    refetchInterval: wsState === 'connected' ? false : 7000,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    staleTime: 30_000,
+    refetchInterval: false,
+    refetchIntervalInBackground: false,
   });
 
   const session = sessionQuery.data?.session;
@@ -453,15 +459,15 @@ export default function LiveRoomScreen() {
   const speakerRequestsQuery = useQuery({
     queryKey: ['session', sessionId, 'speaker-requests'],
     queryFn: () => api.listSessionSpeakerRequests(sessionId),
-    enabled: Boolean(sessionId && session && canManageRequests),
-    refetchInterval: wsState === 'connected' ? false : 8000,
+    enabled: Boolean(sessionId && session && canManageRequests && openSheet === 'requests'),
+    refetchInterval: subscribedSessionIds.has(sessionId) ? false : 15_000,
   });
 
   const messagesQuery = useQuery({
     queryKey: ['session', sessionId, 'messages'],
     queryFn: () => api.listSessionMessages(sessionId, { limit: 40 }),
-    enabled: Boolean(sessionId && session),
-    refetchInterval: wsState === 'connected' ? false : 7000,
+    enabled: Boolean(sessionId && session && openSheet === 'chat'),
+    refetchInterval: subscribedSessionIds.has(sessionId) ? false : 15_000,
   });
 
   const walletQuery = useQuery({
@@ -491,7 +497,7 @@ export default function LiveRoomScreen() {
   const giftFeedQuery = useQuery({
     queryKey: ['session', sessionId, 'gifts'],
     queryFn: () => api.listSessionGiftFeed(sessionId),
-    enabled: Boolean(sessionId && (openSheet === 'gifts' || session !== undefined)),
+    enabled: Boolean(sessionId && openSheet === 'gifts'),
   });
 
   const suggestedUsersQuery = useQuery({
@@ -505,30 +511,33 @@ export default function LiveRoomScreen() {
     if (!sessionId) return;
     subscribeSession(sessionId);
     return () => unsubscribeSession(sessionId);
-  }, [sessionId, subscribeSession, unsubscribeSession]);
+  }, [sessionId]);
 
   useEffect(() => {
     if (!resolvedSpaceId) return;
     subscribeSpace(resolvedSpaceId);
     return () => unsubscribeSpace(resolvedSpaceId);
-  }, [resolvedSpaceId, subscribeSpace, unsubscribeSpace]);
+  }, [resolvedSpaceId]);
 
   // Directory participant sync for LiveKit voice engine
-  const directoryParticipants = useMemo<VoiceDirectoryParticipant[]>(() => {
-    if (!session) return [];
-    return session.participants.map((p) => ({
+  const participants = Array.isArray(session?.participants)
+    ? session.participants
+    : [];
+
+  const directoryParticipants = useMemo(() => {
+    return (Array.isArray(session?.participants) ? session.participants : []).map((p) => ({
       userId: p.userId,
       livekitIdentity: p.livekitIdentity,
-      username: p.username,
-      displayName: p.displayName,
-      avatarId: p.avatarId,
+      username: p.username ?? '',
+      displayName: p.displayName ?? 'User',
+      avatarId: p.avatarId ?? null,
       role: mapSessionRoleToRoomRole(p.role),
-      seatIndex: p.seatNumber,
-      isMuted: p.isMuted,
-      isOnline: p.isOnline,
+      seatIndex: p.seatNumber ?? null,
+      isMuted: Boolean(p.isMuted),
+      isOnline: Boolean(p.isOnline),
       isDisconnected: p.status === 'DISCONNECTED',
     }));
-  }, [session]);
+  }, [participants]);
 
   const initialCredentials = useMemo(() => {
     if (!activeRoom || activeRoom.id !== sessionId || !activeRoom.rtcToken || !activeRoom.rtcUrl) {
@@ -579,25 +588,73 @@ export default function LiveRoomScreen() {
     },
   });
 
+  console.log('[LIVE ROOM RENDER]', {
+    sessionId: session?.id,
+    sessionStatus: session?.status,
+    myRole: session?.myRole,
+    participantCount: session?.participants?.length,
+    activeRoomId: activeRoom?.id,
+    connectionState: voice.connectionState,
+  });
   // Sync Session context MiniBar and server role transitions cleanly
   useEffect(() => {
-    if (!session || session.status === 'CLOSED') return;
-    if (session.myRole) {
-      const nextVoiceRole = mapSessionRoleToRoomRole(session.myRole);
-      void voice.syncServerRole(session.myRole);
-      const prev = activeRoomRef.current;
-      setActiveRoom({
-        ...(prev?.id === session.id ? prev : {}),
-        id: session.id,
-        spaceId: session.spaceId,
-        apiMode: 'session',
-        title: session.title || session.spaceName,
-        role: nextVoiceRole,
-        isMuted: voice.connectionState === 'connected' ? !voice.isMicrophoneEnabled : session.myMuted,
-        livekitRoomName: session.livekitRoomName,
-      });
+    console.log('[SESSION SYNC EFFECT]', {
+      sessionId: session?.id,
+      role: session?.myRole,
+      activeRoomId: activeRoomRef.current?.id,
+    });
+    if (!session || session.status === 'CLOSED' || !session.myRole) {
+      return;
     }
-  }, [session, setActiveRoom, voice]);
+
+    const nextVoiceRole = mapSessionRoleToRoomRole(session.myRole);
+
+    // Synchronize the server role with the voice connection.
+    void voice.syncServerRole(session.myRole);
+
+    // Update the active room only when its values actually change.
+    const prev = activeRoomRef.current;
+
+    const nextActiveRoom = {
+      ...(prev?.id === session.id ? prev : {}),
+      id: session.id,
+      spaceId: session.spaceId,
+      apiMode: 'session' as const,
+      title: session.title || session.spaceName,
+      role: nextVoiceRole,
+      isMuted:
+        voice.connectionState === 'connected'
+          ? !voice.isMicrophoneEnabled
+          : session.myMuted,
+      livekitRoomName: session.livekitRoomName,
+    };
+
+    if (
+      prev?.id === nextActiveRoom.id &&
+      prev?.role === nextActiveRoom.role &&
+      prev?.isMuted === nextActiveRoom.isMuted &&
+      prev?.title === nextActiveRoom.title &&
+      prev?.spaceId === nextActiveRoom.spaceId &&
+      prev?.livekitRoomName === nextActiveRoom.livekitRoomName
+    ) {
+      return;
+    }
+
+    setActiveRoom(nextActiveRoom);
+  }, [
+    session?.id,
+    session?.status,
+    session?.myRole,
+    session?.spaceId,
+    session?.title,
+    session?.spaceName,
+    session?.myMuted,
+    session?.livekitRoomName,
+    voice.connectionState,
+    voice.isMicrophoneEnabled,
+    voice.syncServerRole,
+    setActiveRoom,
+  ]);
 
   useEffect(() => {
     if (session?.status === 'CLOSED' && !isExiting) {
@@ -613,20 +670,11 @@ export default function LiveRoomScreen() {
     return map;
   }, [voice.participants]);
 
-  const invalidateSessionAll = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
-    void queryClient.invalidateQueries({ queryKey: ['session', sessionId, 'speaker-requests'] });
-    void queryClient.invalidateQueries({ queryKey: ['session', sessionId, 'messages'] });
-    if (resolvedSpaceId) {
-      void queryClient.invalidateQueries({ queryKey: ['space', resolvedSpaceId] });
-    }
-  }, [queryClient, resolvedSpaceId, sessionId]);
-
   const followSpaceMutation = useMutation({
     mutationFn: () => api.joinSpace(resolvedSpaceId),
     onSuccess: () => {
       setFeedbackToast({ tone: 'ok', text: 'Following permanent Space!' });
-      invalidateSessionAll();
+      void queryClient.invalidateQueries({ queryKey: ['space', resolvedSpaceId] });
     },
     onError: (err) => setFeedbackToast({ tone: 'error', text: getErrorMessage(err) }),
   });
@@ -635,7 +683,9 @@ export default function LiveRoomScreen() {
     mutationFn: () => api.requestSessionSpeaker(sessionId),
     onSuccess: () => {
       setFeedbackToast({ tone: 'ok', text: 'Hand raised! Waiting for Host or Moderator approval.' });
-      invalidateSessionAll();
+      if (openSheet === 'requests' && canManageRequests) {
+        void queryClient.invalidateQueries({ queryKey: ['session', sessionId, 'speaker-requests'] });
+      }
     },
     onError: (err) => setFeedbackToast({ tone: 'error', text: getErrorMessage(err) }),
   });
@@ -650,7 +700,10 @@ export default function LiveRoomScreen() {
         tone: 'ok',
         text: vars.approve ? 'Speaker promoted onto stage!' : 'Request declined.',
       });
-      invalidateSessionAll();
+      void queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
+      if (openSheet === 'requests') {
+        void queryClient.invalidateQueries({ queryKey: ['session', sessionId, 'speaker-requests'] });
+      }
     },
     onError: (err) => setFeedbackToast({ tone: 'error', text: getErrorMessage(err) }),
   });
@@ -676,7 +729,6 @@ export default function LiveRoomScreen() {
       });
       void queryClient.invalidateQueries({ queryKey: ['wallet'] });
       void queryClient.invalidateQueries({ queryKey: ['session', sessionId, 'gifts'] });
-      void queryClient.invalidateQueries({ queryKey: ['session', sessionId, 'messages'] });
     },
     onError: (err) => setFeedbackToast({ tone: 'error', text: getErrorMessage(err) }),
   });
@@ -857,7 +909,10 @@ export default function LiveRoomScreen() {
     return list.filter((p) => {
       if (participantFilter === 'speakers' && p.role === 'LISTENER') return false;
       if (participantFilter === 'audience' && p.role !== 'LISTENER') return false;
-      if (q && !p.displayName.toLowerCase().includes(q) && !p.username.toLowerCase().includes(q)) {
+      const displayName = (p.displayName ?? '').toLowerCase();
+      const username = (p.username ?? '').toLowerCase();
+
+      if (q && !displayName.includes(q) && !username.includes(q)) {
         return false;
       }
       return true;
@@ -870,17 +925,17 @@ export default function LiveRoomScreen() {
         await action();
         setFeedbackToast({ tone: 'ok', text: okMsg });
         setSelectedParticipant(null);
-        invalidateSessionAll();
+        void queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
       } catch (err) {
         setFeedbackToast({ tone: 'error', text: getErrorMessage(err) });
       }
     },
-    [invalidateSessionAll],
+    [queryClient, sessionId],
   );
 
   if (sessionQuery.isPending) {
     return (
-      <GradientBackground style={{
+      <View style={{
         flex: 1,
         justifyContent: 'center',
         alignItems: 'center',
@@ -890,7 +945,7 @@ export default function LiveRoomScreen() {
         <StatusBar style="light" />
         <ActivityIndicator size="large" color={brandColors.primary} />
         <Text style={styles.loadingStageText}>Joining Audio Stage...</Text>
-      </GradientBackground>
+      </View>
     );
   }
 
@@ -923,13 +978,23 @@ export default function LiveRoomScreen() {
   const giftCatalog = giftCatalogQuery.data?.gifts ?? [];
   const giftFeed: RoomGiftFeedItem[] = giftFeedQuery.data?.gifts ?? [];
   const isListener = session.myRole === 'LISTENER';
-
+  console.log('[LIVE ROOM UI]', {
+    hasSession: !!session,
+    hasActiveRoom: !!activeRoom,
+    status: session?.status,
+    role: session?.myRole,
+    connectionState: voice.connectionState,
+  });
   return (
-    <GradientBackground
-
+    <View
+      style={{
+        flex: 1,
+        width: '100%',
+        backgroundColor: '#FFD6DC',
+      }}
     >
-      <StatusBar style="light" />
 
+      <StatusBar style="light" />
       {/* Compact Live Room Header */}
       <View style={[styles.headerBar, { paddingTop: Math.max(insets.top, spacing[1]) + 4 }]}>
         <Pressable
@@ -943,7 +1008,7 @@ export default function LiveRoomScreen() {
 
         <AvatarWithPresence
           name={session.spaceName}
-          avatarId={session.host.avatarId}
+          avatarId={session.host?.avatarId ?? null}
           size={36}
           online
           tone="stage"
@@ -1059,7 +1124,7 @@ export default function LiveRoomScreen() {
           }}
         />
 
-        {/* Floating Non-Blocking Live Activity Feed */}
+
         <View style={styles.floatingFeedBox}>
           {floatingMessages.map((msg) => (
             <Pressable
@@ -1274,7 +1339,14 @@ export default function LiveRoomScreen() {
                 <Pressable
                   onLongPress={() => {
                     if (canModerateChat || item.sender.id === user?.id) {
-                      void api.deleteSessionMessage(sessionId, item.id).then(invalidateSessionAll);
+                      void api.deleteSessionMessage(sessionId, item.id).then(() => {
+                        queryClient.setQueryData<{ messages: RoomChatMessage[]; nextCursor?: string | null }>(
+                          ['session', sessionId, 'messages'],
+                          (old) => old
+                            ? { ...old, messages: old.messages.filter((message) => message.id !== item.id) }
+                            : old,
+                        );
+                      });
                     }
                   }}
                   style={styles.chatBubble}
@@ -1899,7 +1971,7 @@ export default function LiveRoomScreen() {
           </View>
         </View>
       </Modal>
-    </GradientBackground>
+    </View>
   );
 }
 

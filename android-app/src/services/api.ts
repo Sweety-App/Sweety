@@ -755,8 +755,6 @@ export const api = {
     visibility?: RoomVisibility;
     topicNote?: string;
     description?: string;
-    maxSpeakers: number;
-    maxParticipants?: number;
     hostLeavePolicy?: HostLeavePolicy;
     coverImageId?: CoverImageId | null;
     activateImmediately?: boolean;
@@ -1382,8 +1380,6 @@ export const api = {
     coverImageId?: CoverImageId | null;
     spaceType?: SpaceType;
     visibility?: SpaceVisibility;
-    // defaultMaxSpeakers?: number;
-    // defaultMaxParticipants?: number;
     defaultHostLeavePolicy?: HostLeavePolicy;
     settings?: {
       joinPolicy?: SpaceJoinPolicy;
@@ -1406,8 +1402,6 @@ export const api = {
       language?: string | null;
       coverImageId?: CoverImageId | null;
       visibility?: SpaceVisibility;
-      // defaultMaxSpeakers?: number;
-      // defaultMaxParticipants?: number;
       defaultHostLeavePolicy?: HostLeavePolicy;
       settings?: {
         joinPolicy?: SpaceJoinPolicy;
@@ -1561,8 +1555,6 @@ export const api = {
     spaceId: string,
     input: {
       title?: string;
-      maxSpeakers?: number;
-      maxParticipants?: number;
       hostLeavePolicy?: HostLeavePolicy;
       idempotencyKey?: string;
     } = {},
@@ -1896,8 +1888,6 @@ export const api = {
     familyId: string,
     input: {
       title?: string;
-      maxSpeakers?: number;
-      maxParticipants?: number;
       hostLeavePolicy?: HostLeavePolicy;
       idempotencyKey?: string;
     } = {},

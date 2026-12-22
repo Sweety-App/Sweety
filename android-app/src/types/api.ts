@@ -164,22 +164,11 @@ export const createRoomSchema = z
       .trim()
       .max(500, 'Description cannot exceed 500 characters.')
       .optional(),
-    maxSpeakers: z.number().int().min(2).max(8).default(8),
-    maxParticipants: z
-      .number()
-      .int()
-      .min(MIN_PARTICIPANTS, `Capacity must be at least ${MIN_PARTICIPANTS}.`)
-      .max(MAX_PARTICIPANTS_LIMIT, `Capacity cannot exceed ${MAX_PARTICIPANTS_LIMIT}.`)
-      .default(DEFAULT_MAX_PARTICIPANTS),
     hostLeavePolicy: z.enum(HOST_LEAVE_POLICIES).default('transfer'),
     coverImageId: z.enum(COVER_IMAGE_IDS).nullable().optional(),
     activateImmediately: z.boolean().default(true),
   })
-  .strict()
-  .refine((val) => val.maxParticipants >= val.maxSpeakers, {
-    path: ['maxParticipants'],
-    message: 'Maximum participants must be at least equal to speaker seats.',
-  });
+  .strict();
 
 export const DISCOVER_PAGE_LIMIT = 15;
 export const SEARCH_PAGE_LIMIT = 15;
@@ -1110,10 +1099,13 @@ export const createSpaceSchema = z.object({
   language: z.string().trim().max(32).optional(),
   spaceType: z.enum(SPACE_TYPES).default('PUBLIC_PARTY'),
   visibility: z.enum(SPACE_VISIBILITIES).default('PUBLIC'),
-  // defaultMaxSpeakers: z.number().int().min(2).max(8).default(8),
-  // defaultMaxParticipants: z.number().int().min(2).max(500).default(50),
+  coverImageId: z.enum(COVER_IMAGE_IDS).nullable().optional(),
+  joinPolicy: z.enum(SPACE_JOIN_POLICIES).optional(),
+  discoverable: z.boolean().optional(),
+  allowGuestSessionJoin: z.boolean().optional(),
   defaultHostLeavePolicy: z.enum(HOST_LEAVE_POLICIES).default('transfer'),
-});
+  hostLeavePolicy: z.enum(HOST_LEAVE_POLICIES).optional(),
+}).strict();
 
 export const createFamilySchema = z.object({
   name: z
