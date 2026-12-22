@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "Tweo",
-    "slug": "sweety-voice",
+    "slug": "tweo",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/tweo-icon.png",
@@ -26,7 +26,9 @@
         "android.permission.FOREGROUND_SERVICE_MICROPHONE",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.INTERNET",
-        "android.permission.BLUETOOTH"
+        "android.permission.BLUETOOTH",
+        "android.permission.CAMERA",
+        "android.permission.SYSTEM_ALERT_WINDOW"
       ],
       "blockedPermissions": [
         "android.permission.CAMERA",
@@ -90,7 +92,7 @@
         }
       },
       "eas": {
-        "projectId": "38841e37-f70a-4bdb-9c60-54e1853f08c2"
+        "projectId": "d3e5d9f5-3129-4445-a534-c934ad0eaa9e"
       }
     },
     "runtimeVersion": {
@@ -102,6 +104,7 @@
     "ios": {
       "bundleIdentifier": "com.tweovoice.app",
       "bitcode": false
-    }
+    },
+    "owner": "prince_3844"
   }
 }

@@ -40,8 +40,8 @@ import {
   type SpaceVisibility,
 } from '@/types/api';
 
-const SEAT_CHOICES = [2, 4, 6, 8] as const;
-const MEMBER_LIMIT_CHOICES = [20, 50, 100, 250] as const;
+// const SEAT_CHOICES = [2, 4, 6, 8] as const;
+// const MEMBER_LIMIT_CHOICES = [20, 50, 100, 250] as const;
 
 export default function CreatePartySpaceScreen() {
   const router = useRouter();
@@ -63,8 +63,8 @@ export default function CreatePartySpaceScreen() {
   const [joinPolicy, setJoinPolicy] = useState<SpaceJoinPolicy>(
     type === 'PRIVATE_PARTY' ? 'APPROVAL' : 'OPEN',
   );
-  const [maxSpeakers, setMaxSpeakers] = useState<number>(8);
-  const [maxParticipants, setMaxParticipants] = useState<number>(50);
+  // const [maxSpeakers, setMaxSpeakers] = useState<number>(8);
+  // const [maxParticipants, setMaxParticipants] = useState<number>(50);
   const [hostLeavePolicy, setHostLeavePolicy] = useState<HostLeavePolicy>('transfer');
   const [allowGuestVoice, setAllowGuestVoice] = useState(true);
   const [discoverable, setDiscoverable] = useState(visibility === 'PUBLIC');
@@ -83,11 +83,11 @@ export default function CreatePartySpaceScreen() {
         language: language.trim() || undefined,
         spaceType: visibility === 'PUBLIC' ? 'PUBLIC_PARTY' : 'PRIVATE_PARTY',
         visibility,
-        defaultMaxSpeakers: maxSpeakers,
-        defaultMaxParticipants: maxParticipants,
+        // defaultMaxSpeakers: maxSpeakers,
+        // defaultMaxParticipants: maxParticipants,
         defaultHostLeavePolicy: hostLeavePolicy,
       }),
-    [category, description, hostLeavePolicy, language, maxParticipants, maxSpeakers, name, visibility],
+    [category, description, hostLeavePolicy, language, name, visibility],
   );
 
   const createMutation = useMutation({
@@ -118,8 +118,8 @@ export default function CreatePartySpaceScreen() {
       if (startLiveImmediately) {
         const sessionRes = await api.startSpaceSession(spaceRes.space.id, {
           title: spaceRes.space.name,
-          maxSpeakers,
-          maxParticipants,
+          // maxSpeakers,
+          // maxParticipants,
           hostLeavePolicy,
         });
         return { spaceId: spaceRes.space.id, sessionId: sessionRes.session.id };
@@ -347,23 +347,23 @@ export default function CreatePartySpaceScreen() {
                 <Text style={styles.sectionHint}>You can change these settings whenever you need.</Text>
               </View>
 
-              <Text style={styles.label}>Speaker seats</Text>
+              {/* <Text style={styles.label}>Speaker seats</Text>
               <View style={styles.pillsWrap}>
                 {SEAT_CHOICES.map((num) => (
                   <Pressable key={num} onPress={() => setMaxSpeakers(num)} style={[styles.settingPill, maxSpeakers === num && styles.settingPillActive]}>
                     <Text style={[styles.settingPillText, maxSpeakers === num && styles.settingPillTextActive]}>{num} seats</Text>
                   </Pressable>
                 ))}
-              </View>
+              </View> */}
 
-              <Text style={styles.label}>Listener capacity</Text>
+              {/* <Text style={styles.label}>Listener capacity</Text>
               <View style={styles.pillsWrap}>
                 {MEMBER_LIMIT_CHOICES.map((cap) => (
                   <Pressable key={cap} onPress={() => setMaxParticipants(cap)} style={[styles.settingPill, maxParticipants === cap && styles.settingPillActive]}>
                     <Text style={[styles.settingPillText, maxParticipants === cap && styles.settingPillTextActive]}>{cap}</Text>
                   </Pressable>
                 ))}
-              </View>
+              </View> */}
 
               <Text style={styles.label}>When you leave</Text>
               <View style={styles.optionStack}>
@@ -394,7 +394,7 @@ export default function CreatePartySpaceScreen() {
               <View style={styles.summaryCard}>
                 <Text style={styles.summaryEyebrow}>YOUR SPACE</Text>
                 <Text style={styles.summaryName}>{name.trim() || 'Your new space'}</Text>
-                <Text style={styles.summaryMeta}>{visibility === 'PUBLIC' ? 'Public' : 'Private'} · {maxSpeakers} speakers · {maxParticipants} listeners</Text>
+                {/* <Text style={styles.summaryMeta}>{visibility === 'PUBLIC' ? 'Public' : 'Private'} · {maxSpeakers} speakers · {maxParticipants} listeners</Text> */}
               </View>
             </View>
           ) : null}
