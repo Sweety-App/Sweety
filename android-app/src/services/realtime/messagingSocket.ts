@@ -2,7 +2,9 @@ import { getApiBaseUrl } from '@/services/api';
 import type {
   DmMessage,
   DmThreadSummary,
+  Room2EventEnvelope,
   RoomChatMessage,
+  RoomEventEnvelope,
   RoomGiftDeliveredEvent,
 } from '@/types/api';
 
@@ -34,7 +36,23 @@ export type MessagingServerEvent =
       roomId: string;
       gift: RoomGiftDeliveredEvent;
     }
+  | {
+      type: 'room.event';
+      roomId: string;
+      event: RoomEventEnvelope;
+    }
+  | {
+      type: 'room.typing';
+      roomId: string;
+      userId: string;
+      isTyping: boolean;
+    }
   | { type: 'room.ended'; roomId: string }
+  | { type: 'space.subscribed'; spaceId: string }
+  | { type: 'space.unsubscribed'; spaceId: string; reason?: string }
+  | { type: 'session.subscribed'; sessionId: string; spaceId: string }
+  | { type: 'session.unsubscribed'; sessionId: string; reason?: string }
+  | ({ type: 'room2.event' } & Room2EventEnvelope)
   | { type: 'dm.subscribed'; threadId: string; syncCursor: string | null }
   | { type: 'dm.unsubscribed'; threadId: string }
   | {
@@ -157,6 +175,8 @@ export class MessagingSocketClient {
   private readonly eventListeners = new Set<(event: MessagingServerEvent) => void>();
 
   private readonly roomSubscriptions = new Map<string, string | null>();
+  private readonly spaceSubscriptions = new Set<string>();
+  private readonly sessionSubscriptions = new Set<string>();
   private readonly dmSubscriptions = new Map<string, string | null>();
 
   constructor(options: MessagingSocketClientOptions) {
@@ -246,6 +266,46 @@ export class MessagingSocketClient {
     if (!cursor) return;
     if (this.roomSubscriptions.has(roomId)) {
       this.roomSubscriptions.set(roomId, cursor);
+    }
+  }
+
+  sendRoomTyping(roomId: string, isTyping: boolean): void {
+    if (this.socket && this.socket.readyState === WS_OPEN_STATE) {
+      this.sendFrame({ type: 'room.typing', roomId, isTyping });
+    }
+  }
+
+  subscribeSpace(spaceId: string): void {
+    if (!spaceId) return;
+    if (this.spaceSubscriptions.has(spaceId)) return;
+    this.spaceSubscriptions.add(spaceId);
+    if (this.socket && this.socket.readyState === WS_OPEN_STATE) {
+      this.sendFrame({ type: 'space.subscribe', spaceId });
+    }
+  }
+
+  unsubscribeSpace(spaceId: string): void {
+    if (!this.spaceSubscriptions.has(spaceId)) return;
+    this.spaceSubscriptions.delete(spaceId);
+    if (this.socket && this.socket.readyState === WS_OPEN_STATE) {
+      this.sendFrame({ type: 'space.unsubscribe', spaceId });
+    }
+  }
+
+  subscribeSession(sessionId: string): void {
+    if (!sessionId) return;
+    if (this.sessionSubscriptions.has(sessionId)) return;
+    this.sessionSubscriptions.add(sessionId);
+    if (this.socket && this.socket.readyState === WS_OPEN_STATE) {
+      this.sendFrame({ type: 'session.subscribe', sessionId });
+    }
+  }
+
+  unsubscribeSession(sessionId: string): void {
+    if (!this.sessionSubscriptions.has(sessionId)) return;
+    this.sessionSubscriptions.delete(sessionId);
+    if (this.socket && this.socket.readyState === WS_OPEN_STATE) {
+      this.sendFrame({ type: 'session.unsubscribe', sessionId });
     }
   }
 
@@ -369,6 +429,12 @@ export class MessagingSocketClient {
             ...(cursor ? { after: cursor } : {}),
           });
         }
+        for (const spaceId of this.spaceSubscriptions.values()) {
+          this.sendFrame({ type: 'space.subscribe', spaceId });
+        }
+        for (const sessionId of this.sessionSubscriptions.values()) {
+          this.sendFrame({ type: 'session.subscribe', sessionId });
+        }
         for (const [threadId, cursor] of this.dmSubscriptions.entries()) {
           this.sendFrame({
             type: 'dm.subscribe',
@@ -382,7 +448,12 @@ export class MessagingSocketClient {
         if (typeof evt.data !== 'string') return;
         let parsed: MessagingServerEvent;
         try {
-          parsed = JSON.parse(evt.data) as MessagingServerEvent;
+          const raw = JSON.parse(evt.data) as Record<string, unknown>;
+          if (!raw.type && typeof raw.event === 'string' && typeof raw.eventId === 'string') {
+            parsed = { ...(raw as unknown as Room2EventEnvelope), type: 'room2.event' };
+          } else {
+            parsed = raw as unknown as MessagingServerEvent;
+          }
         } catch {
           return;
         }
@@ -395,6 +466,12 @@ export class MessagingSocketClient {
           this.roomSubscriptions.set(parsed.roomId, parsed.cursor);
         } else if (parsed.type === 'room.ended' || parsed.type === 'room.unsubscribed') {
           this.roomSubscriptions.delete(parsed.roomId);
+        } else if (parsed.type === 'space.unsubscribed') {
+          this.spaceSubscriptions.delete(parsed.spaceId);
+        } else if (parsed.type === 'session.unsubscribed') {
+          this.sessionSubscriptions.delete(parsed.sessionId);
+        } else if (parsed.type === 'room2.event' && parsed.event === 'session.ended' && parsed.sessionId) {
+          this.sessionSubscriptions.delete(parsed.sessionId);
         } else if (parsed.type === 'dm.subscribed') {
           if (parsed.syncCursor) {
             this.dmSubscriptions.set(parsed.threadId, parsed.syncCursor);

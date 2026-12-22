@@ -51,7 +51,7 @@ export default function ResolveRoomInvitationScreen() {
       });
       void queryClient.invalidateQueries({ queryKey: ['rooms'] });
       void queryClient.setQueryData(['room', room.id], { room });
-      router.replace({ pathname: '/room/[id]', params: { id: room.id } });
+      router.replace({ pathname: '/room/[sessionId]', params: { sessionId: room.id } });
     },
   });
 
@@ -62,7 +62,7 @@ export default function ResolveRoomInvitationScreen() {
   const cover = room ? getPresetRoomCover(room.coverImageId) : null;
   const errorCode = inviteQuery.error instanceof ApiError ? inviteQuery.error.code : undefined;
 
-  const renderTopBar = (titleText: string, fallback: '/(tabs)/discover' | '/(auth)') => (
+  const renderTopBar = (titleText: string, fallback: '/(tabs)' | '/(auth)') => (
     <View style={styles.topBar}>
       <Pressable
         onPress={() => (router.canGoBack() ? router.back() : router.replace(fallback))}
@@ -79,7 +79,7 @@ export default function ResolveRoomInvitationScreen() {
   if (!isHydrated) {
     return (
       <StudioBackdrop>
-        {renderTopBar('Room Invitation', '/(tabs)/discover')}
+        {renderTopBar('Room Invitation', '/(tabs)')}
         <View style={styles.padded}>
           <StateView kind="loading" rows={3} />
         </View>
@@ -107,7 +107,7 @@ export default function ResolveRoomInvitationScreen() {
 
   return (
     <StudioBackdrop>
-      {renderTopBar('Private Room Invite', '/(tabs)/discover')}
+      {renderTopBar('Private Room Invite', '/(tabs)')}
 
       {inviteQuery.isPending ? (
         <View style={styles.padded}>
@@ -133,7 +133,7 @@ export default function ResolveRoomInvitationScreen() {
             }
             body={getErrorMessage(inviteQuery.error)}
             actionLabel="Back to Discover"
-            onAction={() => router.replace('/(tabs)/discover')}
+            onAction={() => router.replace('/(tabs)')}
           />
         </View>
       ) : !room || !invitation ? (

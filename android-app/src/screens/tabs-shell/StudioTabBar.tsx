@@ -1,7 +1,14 @@
 import React from 'react';
 import { type Tabs } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { Bell, Compass, MessageSquare, Mic, Plus, User } from 'lucide-react-native';
+import {
+  Home,
+  MessageCircle,
+  Mic,
+  Plus,
+  Sparkles,
+  User,
+} from 'lucide-react-native';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import {
   colors,
@@ -21,28 +28,29 @@ export const STUDIO_TAB_BAR_HEIGHT = layoutTokens.mobile.bottomNavHeight;
 function renderStandardIcon(routeName: string, focused: boolean) {
   const color = focused ? colors.brand.primary : colors.text.navInactive;
   const size = 20;
-  const strokeWidth = focused ? 2.15 : iconTokens.strokeWidth;
+  const strokeWidth = focused ? 2.2 : iconTokens.strokeWidth;
 
   switch (routeName) {
+    case 'index':
     case 'discover':
-      return <Compass size={size} strokeWidth={strokeWidth} color={color} />;
+      return <Home size={size} strokeWidth={strokeWidth} color={color} />;
+    case 'party':
+      return <Sparkles size={size} strokeWidth={strokeWidth} color={color} />;
+    case 'chat':
     case 'messages':
-      return <MessageSquare size={size} strokeWidth={strokeWidth} color={color} />;
-    case 'activity':
-      return <Bell size={size} strokeWidth={strokeWidth} color={color} />;
+      return <MessageCircle size={size} strokeWidth={strokeWidth} color={color} />;
+    case 'mine':
     case 'profile':
     default:
       return <User size={size} strokeWidth={strokeWidth} color={color} />;
   }
 }
 
-/**
- * Custom Midnight Velvet studio bottom navigation bar with glowing active pill indicator,
- * gradient center studio Create Room orb, and Activity unread counter badge.
- */
 export type StudioTabBarProps = Parameters<
   NonNullable<React.ComponentProps<typeof Tabs>['tabBar']>
->[0];
+>[0] & {
+  onPressCreate?: () => void;
+};
 
 export function StudioTabBar({
   state,
@@ -50,119 +58,112 @@ export function StudioTabBar({
   emitter,
   navigateToTab,
   insets,
+  onPressCreate,
 }: StudioTabBarProps) {
   const bottomPad = Math.max(insets.bottom, spacing[1]);
+  const splitIndex = Math.ceil(state.routes.length / 2);
+  const leftRoutes = state.routes.slice(0, splitIndex);
+  const rightRoutes = state.routes.slice(splitIndex);
+
+  const renderRouteTab = (route: (typeof state.routes)[number], index: number) => {
+    const descriptor = descriptors[route.key];
+    const options = descriptor?.options ?? {};
+    const isFocused = state.index === index;
+    const label =
+      typeof options.title === 'string' && options.title.length > 0
+        ? options.title
+        : route.name;
+    const badgeCount =
+      typeof options.tabBarBadge === 'number' && options.tabBarBadge > 0
+        ? options.tabBarBadge
+        : null;
+
+    const onPress = () => {
+      const event = emitter.emit({
+        type: 'tabPress',
+        target: route.key,
+        canPreventDefault: true,
+      });
+      if (!isFocused && !event.defaultPrevented) {
+        navigateToTab(route.key);
+      }
+    };
+
+    const onLongPress = () => {
+      emitter.emit({
+        type: 'tabLongPress',
+        target: route.key,
+      });
+    };
+
+    return (
+      <Pressable
+        key={route.key}
+        onPress={onPress}
+        onLongPress={onLongPress}
+        accessibilityRole="tab"
+        accessibilityState={{ selected: isFocused }}
+        accessibilityLabel={label}
+        style={({ pressed }) => [styles.tabButton, pressed && styles.pressedTab]}
+      >
+        <View style={[styles.topIndicator, isFocused && styles.topIndicatorActive]} />
+        <View style={[styles.iconCapsule, isFocused && styles.iconCapsuleActive]}>
+          {renderStandardIcon(route.name, isFocused)}
+          {badgeCount !== null ? (
+            <View style={styles.badge}>
+              <Text style={[styles.badgeText, tabularNums]}>
+                {badgeCount > 99 ? '99+' : String(badgeCount)}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        <Text
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.82}
+          style={[styles.tabLabel, isFocused && styles.tabLabelActive]}
+        >
+          {label}
+        </Text>
+      </Pressable>
+    );
+  };
 
   return (
     <View style={[styles.dock, { paddingBottom: bottomPad }]}>
       <View style={styles.topGlowHairline} />
       <View style={styles.row}>
-        {state.routes.map((route, index) => {
-          const descriptor = descriptors[route.key];
-          const options = descriptor?.options ?? {};
-          const isFocused = state.index === index;
-          const label =
-            typeof options.title === 'string' && options.title.length > 0
-              ? options.title
-              : route.name;
-          const badgeCount =
-            typeof options.tabBarBadge === 'number' && options.tabBarBadge > 0
-              ? options.tabBarBadge
-              : null;
+        {leftRoutes.map((route, i) => renderRouteTab(route, i))}
 
-          const onPress = () => {
-            const event = emitter.emit({
-              type: 'tabPress',
-              target: route.key,
-              canPreventDefault: true,
-            });
-            if (!isFocused && !event.defaultPrevented) {
-              navigateToTab(route.key);
-            }
-          };
+        <Pressable
+          onPress={onPressCreate}
+          accessibilityRole="button"
+          accessibilityLabel="Create Space or Voice Session"
+          style={({ pressed }) => [styles.tabButton, pressed && styles.pressedTab]}
+        >
+          <SoftGradientSurface
+            colors={gradients.heroBerry.colors}
+            start={gradients.heroBerry.start}
+            end={gradients.heroBerry.end}
+            borderRadius={radii.md}
+            style={styles.centerCapsule}
+          >
+            <View style={styles.micPlusCluster}>
+              <Mic size={19} strokeWidth={2.25} color={colors.brand.onPrimary} />
+              <Plus
+                size={11}
+                strokeWidth={2.8}
+                color={colors.brand.onPrimary}
+                style={styles.plusCorner}
+              />
+            </View>
+          </SoftGradientSurface>
+          <Text numberOfLines={1} style={[styles.tabLabel, styles.createLabel]}>
+            Create
+          </Text>
+        </Pressable>
 
-          const onLongPress = () => {
-            emitter.emit({
-              type: 'tabLongPress',
-              target: route.key,
-            });
-          };
-
-          if (route.name === 'create-room') {
-            return (
-              <Pressable
-                key={route.key}
-                onPress={onPress}
-                onLongPress={onLongPress}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: isFocused }}
-                accessibilityLabel={label}
-                style={({ pressed }) => [styles.tabButton, pressed && styles.pressedTab]}
-              >
-                <SoftGradientSurface
-                  colors={
-                    isFocused
-                      ? gradients.partyAura.colors
-                      : gradients.heroBerry.colors
-                  }
-                  start={gradients.heroBerry.start}
-                  end={gradients.heroBerry.end}
-                  borderRadius={radii.md}
-                  style={[
-                    styles.centerOrb,
-                    isFocused && styles.centerOrbFocused,
-                  ]}
-                >
-                  {isFocused ? (
-                    <Mic size={20} strokeWidth={2.2} color={colors.brand.onPrimary} />
-                  ) : (
-                    <Plus size={22} strokeWidth={2.3} color={colors.brand.onPrimary} />
-                  )}
-                </SoftGradientSurface>
-                <Text
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.78}
-                  style={[styles.tabLabel, isFocused && styles.tabLabelActive]}
-                >
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          }
-
-          return (
-            <Pressable
-              key={route.key}
-              onPress={onPress}
-              onLongPress={onLongPress}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: isFocused }}
-              accessibilityLabel={label}
-              style={({ pressed }) => [styles.tabButton, pressed && styles.pressedTab]}
-            >
-              <View style={[styles.topIndicator, isFocused && styles.topIndicatorActive]} />
-              <View style={[styles.iconCapsule, isFocused && styles.iconCapsuleActive]}>
-                {renderStandardIcon(route.name, isFocused)}
-                {badgeCount !== null ? (
-                  <View style={styles.badge}>
-                    <Text style={[styles.badgeText, tabularNums]}>
-                      {badgeCount > 99 ? '99+' : String(badgeCount)}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.82}
-                style={[styles.tabLabel, isFocused && styles.tabLabelActive]}
-              >
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
+        {rightRoutes.map((route, i) => renderRouteTab(route, splitIndex + i))}
       </View>
     </View>
   );
@@ -187,7 +188,6 @@ const styles = StyleSheet.create({
     right: 0,
     height: 1,
     backgroundColor: colors.border.subtle,
-    opacity: 1,
   },
   row: {
     flexDirection: 'row',
@@ -233,24 +233,29 @@ const styles = StyleSheet.create({
     backgroundColor: colors.brand.secondaryBg,
     borderColor: colors.brand.secondaryBorder,
   },
-  centerOrb: {
-    width: 46,
-    height: 46,
+  centerCapsule: {
+    width: 50,
+    height: 44,
     borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 2,
     borderColor: '#FFFFFF',
-    marginTop: -14,
+    marginTop: -16,
     shadowColor: shadows.glowBerry.shadowColor,
     shadowOffset: shadows.glowBerry.shadowOffset,
     shadowOpacity: shadows.glowBerry.shadowOpacity,
     shadowRadius: shadows.glowBerry.shadowRadius,
     elevation: shadows.glowBerry.androidElevation,
   },
-  centerOrbFocused: {
-    borderColor: colors.brand.secondaryBg,
-    transform: [{ scale: 1.04 }],
+  micPlusCluster: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+  },
+  plusCorner: {
+    marginLeft: -2,
+    marginTop: -2,
   },
   badge: {
     position: 'absolute',
@@ -278,6 +283,10 @@ const styles = StyleSheet.create({
     color: colors.text.navInactive,
   },
   tabLabelActive: {
+    fontWeight: fontWeights.bold,
+    color: colors.brand.primary,
+  },
+  createLabel: {
     fontWeight: fontWeights.bold,
     color: colors.brand.primary,
   },

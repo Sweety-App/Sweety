@@ -115,6 +115,7 @@ export async function validateInviteLinkForUserTx(
   );
 
   const row = res.rows[0];
+
   if (!row) {
     throw new AppError(404, 'INVITATION_INVALID', 'This room invitation link is invalid.');
   }

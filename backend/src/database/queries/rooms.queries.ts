@@ -23,15 +23,17 @@ import {
   query,
   withTransaction,
 } from '../connection/pool.js';
+import { assertCanRequestToSpeak, assertCanReviewSpeakerRequests } from '../../modules/rooms/room-permissions.service.js';
 import {
   type CompactRoomRow,
+  bumpRoomVersionTx,
   enqueueOutboxEventTx,
-  isUserBannedFromRoom,
   recordRoomEventTx,
+  requireActiveRoomMembership,
   toRoomListItem,
 } from './room-helpers.js';
 
-export { getRoomDetail } from './room-helpers.js';
+export { getRoomDetail, getActiveRoomMembership, requireActiveRoomMembership } from './room-helpers.js';
 export {
   type ExpirationSweepResult,
   type RoomCreationPolicyOptions,
@@ -42,10 +44,12 @@ export {
   createRoom,
   expireAbandonedRooms,
   expireAbandonedRoomsTx,
+  finalizeGraceExpiredParticipantsTx,
   joinRoom,
   leaveRoom,
   processLiveKitWebhookEvent,
   processPendingOutboxEvents,
+  reconnectRoomMembership,
   transferHostOwnership,
 } from './room-lifecycle.queries.js';
 export {
@@ -353,6 +357,9 @@ export async function listRoomParticipants(
     seat_index: number | null;
     is_muted: boolean;
     joined_at: Date;
+    last_seen_at: Date | null;
+    role_updated_at: Date | null;
+    disconnected_at: Date | null;
     pending_request_id: string | null;
   }>(
     db,
@@ -367,6 +374,9 @@ export async function listRoomParticipants(
        rp.seat_index,
        rp.is_muted,
        rp.joined_at,
+       rp.last_seen_at,
+       rp.role_updated_at,
+       rp.disconnected_at,
        sr.id AS pending_request_id
      FROM room_participants rp
      JOIN users u ON u.id = rp.user_id
@@ -396,7 +406,10 @@ export async function listRoomParticipants(
       seatIndex: r.seat_index,
       isMuted: r.is_muted,
       isSpeaking: false,
+      isDisconnected: Boolean(r.disconnected_at),
       joinedAt: r.joined_at.toISOString(),
+      lastSeenAt: r.last_seen_at ? r.last_seen_at.toISOString() : null,
+      roleUpdatedAt: r.role_updated_at ? r.role_updated_at.toISOString() : null,
       livekitIdentity: r.livekit_identity,
       hasPendingSpeakerRequest: Boolean(r.pending_request_id),
       pendingSpeakerRequestId: r.pending_request_id,
@@ -488,31 +501,13 @@ export async function requestToSpeak(
   requestedAt: string;
 }> {
   return withTransaction(pool, async (client) => {
-    const roomRes = await client.query<{ status: string }>(
-      `SELECT status FROM rooms WHERE id = $1 FOR UPDATE`,
-      [input.roomId],
-    );
-    const room = roomRes.rows[0];
-    if (!room || room.status !== 'live') {
-      throw new AppError(404, 'ROOM_NOT_FOUND', 'Live room not found.');
-    }
-
-    if (await isUserBannedFromRoom(client, input.roomId, input.userId)) {
-      throw new AppError(403, 'ROOM_BANNED', 'You have been removed from this room.');
-    }
-
-    const memberRes = await client.query<{ role: RoomRole }>(
-      `SELECT role FROM room_participants
-       WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL AND status IN ('pending', 'joined')`,
-      [input.roomId, input.userId],
-    );
-    const member = memberRes.rows[0];
-    if (!member) {
-      throw new AppError(403, 'NOT_ROOM_MEMBER', 'Join the room before requesting to speak.');
-    }
-    if (member.role !== 'listener') {
-      throw new AppError(409, 'ALREADY_SPEAKER', 'You already have speaker permissions.');
-    }
+    await client.query(`SELECT id FROM rooms WHERE id = $1 FOR UPDATE`, [input.roomId]);
+    const membership = await requireActiveRoomMembership(client, input.roomId, input.userId, {
+      allowedRoomStatuses: ['live'],
+      requireMember: true,
+      notMemberMessage: 'Join the room before requesting to speak.',
+    });
+    assertCanRequestToSpeak(membership.role);
 
     const existingRes = await client.query<{ id: string; created_at: Date }>(
       `SELECT id, created_at
@@ -537,15 +532,14 @@ export async function requestToSpeak(
       [input.roomId, input.userId],
     );
 
-    await client.query(
-      `UPDATE rooms SET last_activity_at = now(), updated_at = now() WHERE id = $1`,
-      [input.roomId],
-    );
+    const roomVersion = await bumpRoomVersionTx(client, input.roomId);
 
     await recordRoomEventTx(client, {
       roomId: input.roomId,
       actorId: input.userId,
-      eventType: 'speaker_request_raised',
+      userId: input.userId,
+      eventType: 'speaker_request.created',
+      roomVersion,
       metadata: { requestId: insertRes.rows[0]!.id },
     });
 
@@ -573,10 +567,13 @@ export async function cancelSpeakerRequest(
     );
     const cancelledId = res.rows[0]?.id;
     if (cancelledId) {
+      const roomVersion = await bumpRoomVersionTx(client, input.roomId);
       await recordRoomEventTx(client, {
         roomId: input.roomId,
         actorId: input.userId,
-        eventType: 'speaker_request_cancelled',
+        userId: input.userId,
+        eventType: 'speaker_request.cancelled',
+        roomVersion,
         metadata: { requestId: cancelledId },
       });
     }
@@ -589,24 +586,12 @@ export async function rejectSpeakerRequest(
   input: { roomId: string; requestId: string; reviewerUserId: string },
 ): Promise<{ rejected: true; targetUserId: string }> {
   return withTransaction(pool, async (client) => {
-    const roomRes = await client.query<{ status: string }>(
-      `SELECT status FROM rooms WHERE id = $1 FOR UPDATE`,
-      [input.roomId],
-    );
-    const room = roomRes.rows[0];
-    if (!room || room.status !== 'live') {
-      throw new AppError(404, 'ROOM_NOT_FOUND', 'Live room not found.');
-    }
-
-    const reviewerRes = await client.query<{ role: RoomRole }>(
-      `SELECT role FROM room_participants
-       WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL AND status IN ('pending', 'joined')`,
-      [input.roomId, input.reviewerUserId],
-    );
-    const role = reviewerRes.rows[0]?.role;
-    if (role !== 'host' && role !== 'moderator') {
-      throw new AppError(403, 'FORBIDDEN', 'Only host or moderators can reject speaker requests.');
-    }
+    await client.query(`SELECT id FROM rooms WHERE id = $1 FOR UPDATE`, [input.roomId]);
+    const reviewer = await requireActiveRoomMembership(client, input.roomId, input.reviewerUserId, {
+      allowedRoomStatuses: ['live'],
+      requireMember: true,
+    });
+    assertCanReviewSpeakerRequests(reviewer.role);
 
     const reqRes = await client.query<{ user_id: string }>(
       `UPDATE room_speaker_requests
@@ -620,15 +605,14 @@ export async function rejectSpeakerRequest(
       throw new AppError(404, 'REQUEST_NOT_FOUND', 'Pending speaker request not found.');
     }
 
-    await client.query(
-      `UPDATE rooms SET last_activity_at = now(), updated_at = now() WHERE id = $1`,
-      [input.roomId],
-    );
+    const roomVersion = await bumpRoomVersionTx(client, input.roomId);
 
     await recordRoomEventTx(client, {
       roomId: input.roomId,
       actorId: input.reviewerUserId,
-      eventType: 'speaker_request_rejected',
+      userId: targetUserId,
+      eventType: 'speaker_request.rejected',
+      roomVersion,
       metadata: { requestId: input.requestId, targetUserId },
     });
 
@@ -650,25 +634,20 @@ export async function approveSpeakerRequest(
     return await withTransaction(pool, async (client) => {
       const roomRes = await client.query<{
         max_speakers: number;
-        status: string;
         livekit_room_name: string;
-      }>(`SELECT max_speakers, status, livekit_room_name FROM rooms WHERE id = $1 FOR UPDATE`, [
+      }>(`SELECT max_speakers, livekit_room_name FROM rooms WHERE id = $1 FOR UPDATE`, [
         input.roomId,
       ]);
       const room = roomRes.rows[0];
-      if (!room || room.status !== 'live') {
-        throw new AppError(404, 'ROOM_NOT_FOUND', 'Live room not found.');
+      if (!room) {
+        throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
       }
 
-      const reviewerRes = await client.query<{ role: RoomRole }>(
-        `SELECT role FROM room_participants
-         WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL AND status IN ('pending', 'joined')`,
-        [input.roomId, input.reviewerUserId],
-      );
-      const reviewerRole = reviewerRes.rows[0]?.role;
-      if (reviewerRole !== 'host' && reviewerRole !== 'moderator') {
-        throw new AppError(403, 'FORBIDDEN', 'Only host or moderator can approve speakers.');
-      }
+      const reviewer = await requireActiveRoomMembership(client, input.roomId, input.reviewerUserId, {
+        allowedRoomStatuses: ['live'],
+        requireMember: true,
+      });
+      assertCanReviewSpeakerRequests(reviewer.role);
 
       const occupiedRes = await client.query<{ seat_index: number }>(
         `SELECT seat_index FROM room_participants
@@ -708,23 +687,32 @@ export async function approveSpeakerRequest(
          SET role = CASE WHEN role = 'listener' THEN 'speaker' ELSE role END,
              seat_index = $3,
              is_muted = TRUE,
+             role_updated_at = now(),
+             role_updated_by = $4,
              updated_at = now()
          WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL AND status IN ('pending', 'joined')
          RETURNING id, role, livekit_identity`,
-        [input.roomId, targetUserId, openSeat],
+        [input.roomId, targetUserId, openSeat, input.reviewerUserId],
       );
       const promotedRow = partRes.rows[0];
       if (!promotedRow) {
         throw new AppError(409, 'USER_NOT_IN_ROOM', 'Requester is no longer in the room.');
       }
 
+      const roomVersion = await bumpRoomVersionTx(client, input.roomId);
+
       await enqueueOutboxEventTx(client, {
         roomId: input.roomId,
         eventType: 'livekit.update_participant',
+        targetUserId,
+        targetIdentity: promotedRow.livekit_identity,
+        operationKey: `speaker_req:${input.requestId}:promote`,
         payload: {
           livekitRoomName: room.livekit_room_name,
           identity: promotedRow.livekit_identity,
+          userId: targetUserId,
           role: promotedRow.role,
+          seatIndex: openSeat,
         },
       });
 
@@ -737,8 +725,10 @@ export async function approveSpeakerRequest(
       await recordRoomEventTx(client, {
         roomId: input.roomId,
         actorId: input.reviewerUserId,
-        eventType: 'speaker_request_approved',
-        metadata: { targetUserId, seatIndex: openSeat },
+        userId: targetUserId,
+        eventType: 'speaker_request.approved',
+        roomVersion,
+        metadata: { requestId: input.requestId, targetUserId, role: promotedRow.role, seatIndex: openSeat },
       });
 
       await client.query(
@@ -873,39 +863,11 @@ export async function insertRoomMessageResult(
   const idempotencyKey = input.idempotencyKey?.trim() || null;
 
   return withTransaction(pool, async (client) => {
-    const authRes = await client.query<{
-      room_live: boolean;
-      is_member: boolean;
-      is_banned: boolean;
-    }>(
-      `SELECT
-         EXISTS (SELECT 1 FROM rooms WHERE id = $1 AND status = 'live') AS room_live,
-         EXISTS (
-           SELECT 1 FROM room_participants
-           WHERE room_id = $1
-             AND user_id = $2
-             AND left_at IS NULL
-             AND status IN ('pending', 'joined')
-         ) AS is_member,
-         EXISTS (
-           SELECT 1 FROM room_bans
-           WHERE room_id = $1
-             AND user_id = $2
-             AND revoked_at IS NULL
-             AND (expires_at IS NULL OR expires_at > now())
-         ) AS is_banned`,
-      [input.roomId, input.senderUserId],
-    );
-    const authFlags = authRes.rows[0];
-    if (!authFlags?.room_live) {
-      throw new AppError(404, 'ROOM_NOT_FOUND', 'Live room not found.');
-    }
-    if (authFlags.is_banned) {
-      throw new AppError(403, 'ROOM_BANNED', 'You have been removed from this room.');
-    }
-    if (!authFlags.is_member) {
-      throw new AppError(403, 'NOT_ROOM_MEMBER', 'Join the room before sending chat messages.');
-    }
+    await requireActiveRoomMembership(client, input.roomId, input.senderUserId, {
+      allowedRoomStatuses: ['live'],
+      requireMember: true,
+      notMemberMessage: 'Join the room before sending chat messages.',
+    });
 
     const selectExisting = async (): Promise<{ message: RoomChatMessage; cursor: string } | null> => {
       if (!idempotencyKey) return null;

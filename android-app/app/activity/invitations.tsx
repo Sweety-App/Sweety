@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Mail, Users } from 'lucide-react-native';
+import { ArrowLeft, Mail, Sparkles, Users } from 'lucide-react-native';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import {
   AvatarWithPresence,
@@ -26,7 +26,11 @@ import {
   spacing,
   typography,
 } from '@/theme';
-import { type RoomInvitationItem } from '@/types/api';
+import { type RoomInvitationItem, type SpaceInvitationItem } from '@/types/api';
+
+type CombinedInviteEntry =
+  | { kind: 'space'; item: SpaceInvitationItem }
+  | { kind: 'room'; item: RoomInvitationItem };
 
 export default function InvitationsScreen() {
   const router = useRouter();
@@ -35,7 +39,7 @@ export default function InvitationsScreen() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyInvite, setBusyInvite] = useState<{
     id: string;
-    kind: 'join' | 'dismiss';
+    kind: 'accept' | 'decline' | 'join' | 'dismiss';
   } | null>(null);
 
   const invitationsQuery = useQuery({
@@ -43,12 +47,50 @@ export default function InvitationsScreen() {
     queryFn: api.listInvitations,
   });
 
-  const joinMutation = useMutation({
+  const acceptSpaceMutation = useMutation({
+    mutationFn: async (item: SpaceInvitationItem) => {
+      setBusyInvite({ id: item.id, kind: 'accept' });
+      return api.acceptSpaceInvitation(item.id);
+    },
+    onSuccess: (res, item) => {
+      setBusyInvite(null);
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ['invitations'] });
+      void queryClient.invalidateQueries({ queryKey: ['spaces'] });
+      void queryClient.invalidateQueries({ queryKey: ['me'] });
+      router.replace({
+        pathname: '/party/[spaceId]',
+        params: { spaceId: res.spaceId || item.spaceId },
+      });
+    },
+    onError: (e) => {
+      setBusyInvite(null);
+      setActionError(getErrorMessage(e));
+    },
+  });
+
+  const rejectSpaceMutation = useMutation({
+    mutationFn: async (id: string) => {
+      setBusyInvite({ id, kind: 'decline' });
+      return api.rejectSpaceInvitation(id);
+    },
+    onSuccess: () => {
+      setBusyInvite(null);
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey: ['invitations'] });
+    },
+    onError: (e) => {
+      setBusyInvite(null);
+      setActionError(getErrorMessage(e));
+    },
+  });
+
+  const joinRoomMutation = useMutation({
     mutationFn: async (item: RoomInvitationItem) => {
       setBusyInvite({ id: item.id, kind: 'join' });
       return api.joinRoom(item.roomId);
     },
-    onSuccess: ({ room }) => {
+    onSuccess: ({ room, rtcToken, rtcUrl }) => {
       setBusyInvite(null);
       setActionError(null);
       setActiveRoom({
@@ -56,9 +98,13 @@ export default function InvitationsScreen() {
         title: room.title,
         role: room.myRole ?? 'listener',
         isMuted: room.myMuted,
+        apiMode: 'legacy',
+        livekitRoomName: room.livekitRoomName,
+        rtcToken,
+        rtcUrl,
       });
       void queryClient.invalidateQueries({ queryKey: ['invitations'] });
-      router.replace({ pathname: '/room/[id]', params: { id: room.id } });
+      router.replace({ pathname: '/room/[sessionId]', params: { sessionId: room.id } });
     },
     onError: (e) => {
       setBusyInvite(null);
@@ -82,9 +128,71 @@ export default function InvitationsScreen() {
     },
   });
 
-  const invitations = invitationsQuery.data?.invitations ?? [];
+  const combined = useMemo<CombinedInviteEntry[]>(() => {
+    const spaces = (invitationsQuery.data?.spaceInvitations ?? []).map((item) => ({
+      kind: 'space' as const,
+      item,
+    }));
+    const rooms = (invitationsQuery.data?.invitations ?? []).map((item) => ({
+      kind: 'room' as const,
+      item,
+    }));
+    return [...spaces, ...rooms];
+  }, [invitationsQuery.data?.invitations, invitationsQuery.data?.spaceInvitations]);
 
-  const renderItem = ({ item }: { item: RoomInvitationItem }) => {
+  const renderItem = ({ item: entry }: { item: CombinedInviteEntry }) => {
+    if (entry.kind === 'space') {
+      const { item } = entry;
+      const isRowBusy = busyInvite?.id === item.id;
+      const isAccepting = isRowBusy && busyInvite?.kind === 'accept';
+      const isDeclining = isRowBusy && busyInvite?.kind === 'decline';
+      return (
+        <View style={styles.card}>
+          <View style={styles.inviterRow}>
+            <AvatarWithPresence
+              name={item.inviter.displayName}
+              avatarId={item.inviter.avatarId}
+              size="sm"
+            />
+            <Text style={styles.inviterText}>
+              <Text style={styles.bold}>{item.inviter.displayName}</Text> invited you to join Space as{' '}
+              <Text style={styles.bold}>{item.proposedRole}</Text>
+            </Text>
+            <View style={styles.catBadge}>
+              <Text style={styles.catBadgeText}>{item.spaceType.replace(/_/g, ' ')}</Text>
+            </View>
+          </View>
+
+          <Text style={styles.roomTitle}>{item.spaceName}</Text>
+          {item.message ? <Text style={styles.roomMeta}>{item.message}</Text> : null}
+          <View style={styles.metaRow}>
+            <Sparkles size={13} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />
+            <Text style={styles.roomMeta}>Permanent Tweo Space invitation</Text>
+          </View>
+
+          <View style={styles.actions}>
+            <SecondaryButton
+              label="Decline"
+              size="sm"
+              disabled={isRowBusy}
+              loading={isDeclining}
+              onPress={() => rejectSpaceMutation.mutate(item.id)}
+              style={styles.flexBtn}
+            />
+            <PrimaryButton
+              label="Accept & Open Space"
+              size="sm"
+              disabled={isRowBusy}
+              loading={isAccepting}
+              onPress={() => acceptSpaceMutation.mutate(item)}
+              style={styles.flexBtn}
+            />
+          </View>
+        </View>
+      );
+    }
+
+    const { item } = entry;
     const isEnded = item.roomStatus === 'ended';
     const isRowBusy = busyInvite?.id === item.id;
     const isJoining = isRowBusy && busyInvite?.kind === 'join';
@@ -130,7 +238,7 @@ export default function InvitationsScreen() {
             size="sm"
             disabled={isEnded || isRowBusy}
             loading={isJoining}
-            onPress={() => joinMutation.mutate(item)}
+            onPress={() => joinRoomMutation.mutate(item)}
             style={styles.flexBtn}
           />
         </View>
@@ -144,7 +252,7 @@ export default function InvitationsScreen() {
       <View style={styles.header}>
         <Pressable
           onPress={() =>
-            router.canGoBack() ? router.back() : router.replace('/(tabs)/activity')
+            router.canGoBack() ? router.back() : router.replace('/(tabs)/mine')
           }
           accessibilityRole="button"
           accessibilityLabel="Back"
@@ -153,8 +261,8 @@ export default function InvitationsScreen() {
           <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
         </Pressable>
         <View style={styles.headerCopy}>
-          <Text style={styles.headerTitle}>Room Invitations</Text>
-          <Text style={styles.headerSub}>Invites from hosts and friends</Text>
+          <Text style={styles.headerTitle}>Invitations</Text>
+          <Text style={styles.headerSub}>Space & live session invites</Text>
         </View>
       </View>
 
@@ -180,11 +288,11 @@ export default function InvitationsScreen() {
         </View>
       ) : (
         <FlatList
-          data={invitations}
-          keyExtractor={(item) => item.id}
+          data={combined}
+          keyExtractor={(entry) => `${entry.kind}:${entry.item.id}`}
           renderItem={renderItem}
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={invitations.length === 0 ? styles.emptyGrow : styles.listContent}
+          contentContainerStyle={combined.length === 0 ? styles.emptyGrow : styles.listContent}
           refreshControl={
             <RefreshControl
               refreshing={invitationsQuery.isRefetching}
@@ -201,10 +309,10 @@ export default function InvitationsScreen() {
                 icon={
                   <Mail size={26} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />
                 }
-                title="No room invitations"
-                body="When friends invite you into an active voice room, those invitations appear here."
-                actionLabel="Browse Live Rooms"
-                onAction={() => router.replace('/(tabs)/discover')}
+                title="No invitations"
+                body="When friends invite you to a permanent Party Space or live voice session, those invitations appear here."
+                actionLabel="Browse Discover"
+                onAction={() => router.replace('/(tabs)')}
               />
             </View>
           }

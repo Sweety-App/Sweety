@@ -1,4 +1,6 @@
 import type { RoomModerationAction, RoomRole } from '../../types/contracts.js';
+import type { VoiceSessionRole } from '../room2/room2.types.js';
+import { resolveSessionLiveKitGrants } from '../room2/permissions.service.js';
 
 export const LIVEKIT_DEFAULT_TOKEN_TTL_SECONDS = 600;
 export const LIVEKIT_MIN_TOKEN_TTL_SECONDS = 60;
@@ -11,16 +13,14 @@ export interface VoiceRoleGrants {
 }
 
 /**
- * Authoritative stage-and-audience permission mapping.
+ * Authoritative stage-and-audience permission mapping delegated to the centralized permission policy.
  * Listeners are strictly receive-only (`canPublish: false`, `canPublishData: false`).
  */
-export function resolveVoiceRoleGrants(role: RoomRole): VoiceRoleGrants {
-  const canPublish = role === 'host' || role === 'moderator' || role === 'speaker';
-  return {
-    canPublish,
-    canSubscribe: true,
-    canPublishData: canPublish,
-  };
+export function resolveVoiceRoleGrants(
+  role: RoomRole | VoiceSessionRole,
+  options: { moderatorCanPublish?: boolean } = {},
+): VoiceRoleGrants {
+  return resolveSessionLiveKitGrants(role, options);
 }
 
 export interface LiveKitWebhookEvent {
@@ -41,7 +41,7 @@ export interface SignParticipantTokenInput {
   /** Legacy caller alias retained cleanly for test compatibility; never exposed if identity set. */
   userId?: string;
   username: string;
-  role: RoomRole;
+  role: RoomRole | VoiceSessionRole;
   ttlSeconds?: number;
 }
 
@@ -56,7 +56,7 @@ export interface LiveKitAdapter {
   updateParticipantPermissions(input: {
     livekitRoomName: string;
     identity: string;
-    role: RoomRole;
+    role: RoomRole | VoiceSessionRole;
   }): Promise<void>;
   muteParticipantAudio?(input: {
     livekitRoomName: string;
@@ -103,4 +103,5 @@ export interface VoiceModerationResult {
   nextRole: RoomRole | null;
   seatIndex: number | null;
   isMuted: boolean;
+  roomVersion?: number;
 }

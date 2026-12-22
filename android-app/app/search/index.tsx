@@ -47,7 +47,7 @@ export default function SearchScreen() {
             }}
             onSubmit={() => navigateWithQuery(query)}
             onBack={() =>
-              router.canGoBack() ? router.back() : router.replace('/(tabs)/discover')
+              router.canGoBack() ? router.back() : router.replace('/(tabs)')
             }
           />
 

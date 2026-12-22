@@ -273,22 +273,44 @@ export async function getPublicUserProfile(
            AND fr.status = 'pending'
          LIMIT 1
        ) AS incoming_request_id,
-       (
-         SELECT rp.room_id
-         FROM room_participants rp
-         JOIN rooms r ON r.id = rp.room_id
-         WHERE rp.user_id = u.id
-           AND rp.left_at IS NULL
-           AND r.status = 'live'
-           AND (
-             r.is_public = TRUE
-             OR r.host_user_id = $1
-             OR EXISTS (
-               SELECT 1 FROM room_participants mp
-               WHERE mp.room_id = r.id AND mp.user_id = $1 AND mp.left_at IS NULL
+       COALESCE(
+         (
+           SELECT rp.room_id
+           FROM room_participants rp
+           JOIN rooms r ON r.id = rp.room_id
+           WHERE rp.user_id = u.id
+             AND rp.left_at IS NULL
+             AND r.status = 'live'
+             AND (
+               r.is_public = TRUE
+               OR r.host_user_id = $1
+               OR EXISTS (
+                 SELECT 1 FROM room_participants mp
+                 WHERE mp.room_id = r.id AND mp.user_id = $1 AND mp.left_at IS NULL
+               )
              )
-           )
-         LIMIT 1
+           LIMIT 1
+         ),
+         (
+           SELECT sp.session_id
+           FROM session_participants sp
+           JOIN voice_sessions vs ON vs.id = sp.session_id
+           JOIN spaces s ON s.id = vs.space_id
+           WHERE sp.user_id = u.id
+             AND sp.left_at IS NULL
+             AND sp.status IN ('PENDING', 'JOINED', 'DISCONNECTED')
+             AND vs.status IN ('OPEN', 'LIVE', 'EMPTY')
+             AND s.status = 'ACTIVE'
+             AND (
+               s.visibility = 'PUBLIC'
+               OR s.owner_user_id = $1
+               OR EXISTS (
+                 SELECT 1 FROM space_members sm
+                 WHERE sm.space_id = s.id AND sm.user_id = $1 AND sm.status = 'ACTIVE'
+               )
+             )
+           LIMIT 1
+         )
        ) AS active_room_id
      FROM users u
      JOIN user_profiles up ON up.user_id = u.id
@@ -581,4 +603,196 @@ export async function unblockUser(
      WHERE blocker_user_id = $1 AND blocked_user_id = $2`,
     [blockerUserId, targetUserId],
   );
+}
+
+export interface DiscoveryPersonItem {
+  id: string;
+  username: string;
+  displayName: string;
+  bio: string;
+  avatarId: ReturnType<typeof resolveAvatarId>;
+  isOnline: boolean;
+  activeSessionId: string | null;
+  activeSpaceId: string | null;
+  activeSpaceName: string | null;
+  relationship: UserSummary['relationship'];
+  friendRequestId: string | null;
+  interests: string[];
+  createdAt: string;
+}
+
+export async function listDiscoveryPeople(
+  db: SqlExecutor,
+  viewerUserId: string,
+  options: {
+    tab?: 'for_you' | 'online' | 'following' | 'new' | 'suggested';
+    cursor?: string | null;
+    limit?: number;
+  } = {},
+): Promise<{ people: DiscoveryPersonItem[]; nextCursor: string | null }> {
+  const tab = options.tab ?? 'for_you';
+  const limit = clampPageLimit(options.limit, 15, 30);
+  const cursor = decodeCursor(options.cursor);
+
+  const conditions = [
+    `u.status = 'active'`,
+    `u.profile_completed = TRUE`,
+    `u.username IS NOT NULL`,
+    `u.id <> $1`,
+    `NOT EXISTS (
+      SELECT 1 FROM user_blocks b
+      WHERE (b.blocker_user_id = $1 AND b.blocked_user_id = u.id)
+         OR (b.blocker_user_id = u.id AND b.blocked_user_id = $1)
+    )`,
+  ];
+
+  const activeSubquery = `EXISTS (
+    SELECT 1
+    FROM session_participants sp
+    JOIN voice_sessions vs ON vs.id = sp.session_id
+    WHERE sp.user_id = u.id
+      AND sp.left_at IS NULL
+      AND sp.status IN ('PENDING', 'JOINED', 'DISCONNECTED')
+      AND vs.status IN ('OPEN', 'LIVE', 'EMPTY')
+  )`;
+
+  if (tab === 'online') {
+    conditions.push(activeSubquery);
+  } else if (tab === 'following') {
+    conditions.push(`EXISTS (
+      SELECT 1 FROM friendships f
+      WHERE f.user_low_id = LEAST($1::UUID, u.id)
+        AND f.user_high_id = GREATEST($1::UUID, u.id)
+    )`);
+  } else if (tab === 'suggested') {
+    conditions.push(`NOT EXISTS (
+      SELECT 1 FROM friendships f
+      WHERE f.user_low_id = LEAST($1::UUID, u.id)
+        AND f.user_high_id = GREATEST($1::UUID, u.id)
+    )`);
+  }
+
+  if (cursor) {
+    conditions.push(`(u.created_at, u.id) < ($2::TIMESTAMPTZ, $3::UUID)`);
+  }
+
+  const params: unknown[] = [
+    viewerUserId,
+    cursor?.ts ?? null,
+    cursor?.id ?? null,
+    limit + 1,
+  ];
+  const orderSql =
+    tab === 'new'
+      ? `ORDER BY u.created_at DESC, u.id DESC`
+      : `ORDER BY is_online DESC, u.created_at DESC, u.id DESC`;
+
+  const res = await query<{
+    id: string;
+    username: string;
+    display_name: string;
+    bio: string;
+    avatar_id: string | null;
+    created_at: Date;
+    is_online: boolean;
+    active_session_id: string | null;
+    active_space_id: string | null;
+    active_space_name: string | null;
+    is_friend: boolean;
+    outgoing_request_id: string | null;
+    incoming_request_id: string | null;
+    interests: string[] | null;
+  }>(
+    db,
+    `SELECT
+       u.id,
+       u.username,
+       up.display_name,
+       up.bio,
+       up.avatar_id,
+       u.created_at,
+       ${activeSubquery} AS is_online,
+       act.session_id AS active_session_id,
+       act.space_id AS active_space_id,
+       act.space_name AS active_space_name,
+       EXISTS (
+         SELECT 1 FROM friendships f
+         WHERE f.user_low_id = LEAST($1::UUID, u.id)
+           AND f.user_high_id = GREATEST($1::UUID, u.id)
+       ) AS is_friend,
+       (
+         SELECT fr.id FROM friend_requests fr
+         WHERE fr.sender_user_id = $1 AND fr.receiver_user_id = u.id AND fr.status = 'pending'
+         LIMIT 1
+       ) AS outgoing_request_id,
+       (
+         SELECT fr.id FROM friend_requests fr
+         WHERE fr.sender_user_id = u.id AND fr.receiver_user_id = $1 AND fr.status = 'pending'
+         LIMIT 1
+       ) AS incoming_request_id,
+       COALESCE((
+         SELECT ARRAY_AGG(DISTINCT spc.category ORDER BY spc.category)
+         FROM space_members sm2
+         JOIN spaces spc ON spc.id = sm2.space_id
+         WHERE sm2.user_id = u.id AND sm2.status = 'ACTIVE' AND spc.status = 'ACTIVE'
+       ), ARRAY[]::TEXT[]) AS interests
+     FROM users u
+     JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN LATERAL (
+       SELECT vs.id AS session_id, vs.space_id, s.name AS space_name
+       FROM session_participants sp
+       JOIN voice_sessions vs ON vs.id = sp.session_id
+       JOIN spaces s ON s.id = vs.space_id
+       WHERE sp.user_id = u.id
+         AND sp.left_at IS NULL
+         AND sp.status IN ('PENDING', 'JOINED', 'DISCONNECTED')
+         AND vs.status IN ('OPEN', 'LIVE', 'EMPTY')
+         AND s.status = 'ACTIVE'
+         AND (
+           s.visibility = 'PUBLIC'
+           OR s.owner_user_id = $1
+           OR EXISTS (
+             SELECT 1 FROM space_members smv
+             WHERE smv.space_id = s.id AND smv.user_id = $1 AND smv.status = 'ACTIVE'
+           )
+         )
+       ORDER BY sp.joined_at DESC
+       LIMIT 1
+     ) act ON TRUE
+     WHERE ${conditions.filter((c) => !c.startsWith('(u.created_at')).join(' AND ')}
+       AND ($2::TIMESTAMPTZ IS NULL OR (u.created_at, u.id) < ($2::TIMESTAMPTZ, $3::UUID))
+     ${orderSql}
+     LIMIT $4`,
+    params,
+  );
+
+  const hasMore = res.rows.length > limit;
+  const slice = hasMore ? res.rows.slice(0, limit) : res.rows;
+  const last = slice.at(-1);
+
+  return {
+    people: slice.map((r) => ({
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      bio: r.bio ?? '',
+      avatarId: resolveAvatarId(r.avatar_id),
+      isOnline: Boolean(r.is_online && r.active_session_id),
+      activeSessionId: r.active_session_id,
+      activeSpaceId: r.active_space_id,
+      activeSpaceName: r.active_space_name,
+      relationship: r.is_friend
+        ? 'friends'
+        : r.outgoing_request_id
+          ? 'outgoing_pending'
+          : r.incoming_request_id
+            ? 'incoming_pending'
+            : 'none',
+      friendRequestId: r.outgoing_request_id ?? r.incoming_request_id ?? null,
+      interests: Array.isArray(r.interests) ? r.interests.slice(0, 4) : [],
+      createdAt: r.created_at.toISOString(),
+    })),
+    nextCursor:
+      hasMore && last ? encodeCursor({ ts: last.created_at.toISOString(), id: last.id }) : null,
+  };
 }

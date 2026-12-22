@@ -686,7 +686,7 @@ describe('Social Voice Room Full Lifecycle, Security, Invitations, Webhooks & Co
           payload: {},
         }),
       ]);
-      expect(endRace.statusCode).toBe(200);
+      expect(endRace.statusCode, endRace.body).toBe(200);
       expect([200, 410]).toContain(joinEndRace.statusCode);
       // Either ended occurred first (join got 410) or join occurred first and end disconnected everyone cleanly:
       const postEndCount = await pool.query<{ cnt: number; status: string }>(

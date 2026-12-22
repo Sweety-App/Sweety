@@ -13,6 +13,7 @@ import {
   updateMyProfile,
   updatePrivacySettings,
 } from '../../database/queries/users.queries.js';
+import { RedisProvider } from '../../providers/redis.provider.js';
 
 const userIdParamSchema = z.object({
   userId: z.string().uuid('Invalid user ID.'),
@@ -21,12 +22,13 @@ const userIdParamSchema = z.object({
 export interface UserRoutesDeps {
   pool: Pool;
   env: AppEnv;
+  redis: RedisProvider;
   verifyFirebaseToken?: FirebaseTokenVerifier;
 }
 
 export function registerUserRoutes(app: FastifyInstance, deps: UserRoutesDeps): void {
   const { pool, env } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.redis, deps.verifyFirebaseToken);
 
   app.get('/api/v1/users/me', { preHandler: requireUserAuth }, async (request) => {
     const user = await getUserMe(pool, request.authUser!.userId);

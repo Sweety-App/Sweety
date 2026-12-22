@@ -54,12 +54,40 @@ export const envSchema = z
       .enum(['true', 'false'])
       .optional()
       .transform((val) => val === 'true'),
+    REDIS_URL: z
+      .string()
+      .trim()
+      .optional()
+      .transform((val) => (val && val.length > 0 ? val : undefined))
+      .refine((url) => {
+        if (!url) return true;
+        try {
+          const parsed = new URL(url);
+          return parsed.protocol === 'redis:' || parsed.protocol === 'rediss:';
+        } catch {
+          return false;
+        }
+      }, 'REDIS_URL must be a valid redis:// or rediss:// URL.'),
+    REDIS_KEY_PREFIX: z.string().trim().min(1).max(32).default('tweo'),
+    REDIS_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
+    REDIS_REQUIRED: z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((val) => val === 'true'),
     PUBLIC_APP_LINK_BASE_URL: z.string().trim().url().default('https://yourapp.com'),
     ROOM_CREATED_TTL_SECONDS: z.coerce.number().int().min(30).max(86400).default(900),
     ROOM_IDLE_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(1800),
     ROOM_EMPTY_GRACE_SECONDS: z.coerce.number().int().min(30).max(86400).default(300),
     ROOM_HOST_RECONNECT_GRACE_SECONDS: z.coerce.number().int().min(10).max(3600).default(120),
     ROOM_PENDING_JOIN_TTL_SECONDS: z.coerce.number().int().min(5).max(300).default(30),
+    ROOM_HEARTBEAT_INTERVAL_SECONDS: z.coerce.number().int().min(5).max(300).default(20),
+    ROOM_PRESENCE_TTL_SECONDS: z.coerce.number().int().min(10).max(600).default(60),
+    ROOM_RECONNECT_GRACE_SECONDS: z.coerce.number().int().min(10).max(1800).default(60),
+    ROOM_PRESENCE_SWEEP_INTERVAL_MS: z.coerce.number().int().min(0).max(300000).default(10000),
+    MODERATOR_CAN_PUBLISH_AUDIO: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((val) => val === 'true'),
     ROOM_MAX_INVITATION_USES_DEFAULT: z.coerce.number().int().min(1).max(500).default(10),
     ALLOW_EVENT_HOST_MULTI_ROOM: z
       .enum(['true', 'false'])
@@ -67,6 +95,12 @@ export const envSchema = z
       .transform((val) => val === 'true'),
     EVENT_HOST_MAX_ACTIVE_ROOMS: z.coerce.number().int().min(1).max(20).default(5),
     ROOM_SWEEP_INTERVAL_MS: z.coerce.number().int().min(0).max(3600000).default(60000),
+    MAX_FAMILIES_OWNED_PER_USER: z.coerce.number().int().min(1).max(50).default(3),
+    MAX_FAMILIES_JOINED_PER_USER: z.coerce.number().int().min(1).max(100).default(15),
+    MAX_SPACES_OWNED_PER_USER: z.coerce.number().int().min(1).max(200).default(25),
+    SESSION_EMPTY_GRACE_SECONDS: z.coerce.number().int().min(10).max(86400).default(300),
+    ROOM2_RATE_LIMIT_MAX_ACTIONS: z.coerce.number().int().min(5).max(500).default(60),
+    ROOM2_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(5).max(3600).default(60),
   })
   .superRefine((val, ctx) => {
     const rawCors = (val.CORS_ORIGINS ?? val.CORS_ORIGIN)
@@ -165,13 +199,27 @@ export const envSchema = z
         });
       }
     }
+    if (val.REDIS_REQUIRED && !val.REDIS_URL) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['REDIS_URL'],
+        message: 'REDIS_URL is required when REDIS_REQUIRED=true.',
+      });
+    }
+    if (val.ROOM_PRESENCE_TTL_SECONDS < val.ROOM_HEARTBEAT_INTERVAL_SECONDS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['ROOM_PRESENCE_TTL_SECONDS'],
+        message: 'ROOM_PRESENCE_TTL_SECONDS must be greater than or equal to ROOM_HEARTBEAT_INTERVAL_SECONDS.',
+      });
+    }
   });
 
 export type AppEnv = z.infer<typeof envSchema>;
 
 export interface EnvDiagnosticEntry {
   name: string;
-  category: 'server' | 'database' | 'auth' | 'firebase' | 'livekit' | 'storage' | 'rooms';
+  category: 'server' | 'database' | 'redis' | 'auth' | 'firebase' | 'livekit' | 'storage' | 'rooms';
   configured: boolean;
   required: boolean;
   note: string;
@@ -206,6 +254,8 @@ export function getEnvDiagnosticSummary(env: AppEnv): EnvDiagnosticEntry[] {
       note: 'Optional explicit web origins; not required for native mobile clients',
     },
     { name: 'DATABASE_URL', category: 'database', configured: Boolean(env.DATABASE_URL), required: true, note: 'PostgreSQL connection URI' },
+    { name: 'REDIS_URL', category: 'redis', configured: Boolean(env.REDIS_URL), required: Boolean(env.REDIS_REQUIRED), note: 'Redis URL for temporary presence, heartbeats, and Pub/Sub' },
+    { name: 'REDIS_KEY_PREFIX', category: 'redis', configured: Boolean(env.REDIS_KEY_PREFIX), required: false, note: 'Environment namespace prefix for Redis keys' },
     { name: 'JWT_ACCESS_SECRET', category: 'auth', configured: Boolean(env.JWT_ACCESS_SECRET), required: true, note: 'Access token signing secret' },
     { name: 'JWT_REFRESH_SECRET', category: 'auth', configured: Boolean(env.JWT_REFRESH_SECRET), required: true, note: 'Refresh token secret' },
     { name: 'JWT_ACCESS_TTL_SECONDS', category: 'auth', configured: true, required: false, note: 'Access JWT TTL' },

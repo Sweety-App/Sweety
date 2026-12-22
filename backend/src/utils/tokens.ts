@@ -7,7 +7,14 @@ import { AppError } from './errors.js';
 const JWT_ISSUER = 'tweo-api';
 const JWT_AUDIENCE = 'tweo-mobile';
 
+
 export interface AccessTokenClaims {
+  userId: string;
+  sessionId: string;
+  jti: string;
+}
+
+interface AccessTokenInput {
   userId: string;
   sessionId: string;
 }
@@ -16,10 +23,19 @@ function getAccessSecretKey(env: AppEnv): Uint8Array {
   return new TextEncoder().encode(env.JWT_ACCESS_SECRET);
 }
 
-export async function signAccessToken(claims: AccessTokenClaims, env: AppEnv): Promise<string> {
-  return new SignJWT({ sid: claims.sessionId, typ: 'access' })
+export async function signAccessToken(
+  claims: AccessTokenInput,
+  env: AppEnv,
+): Promise<string> {
+  const jti = crypto.randomUUID();
+
+  return new SignJWT({
+    sid: claims.sessionId,
+    typ: 'access',
+  })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(claims.userId)
+    .setJti(jti)
     .setIssuer(JWT_ISSUER)
     .setAudience(JWT_AUDIENCE)
     .setIssuedAt()
@@ -27,17 +43,23 @@ export async function signAccessToken(claims: AccessTokenClaims, env: AppEnv): P
     .sign(getAccessSecretKey(env));
 }
 
-export async function verifyAccessToken(token: string, env: AppEnv): Promise<AccessTokenClaims> {
+export async function verifyAccessToken(
+  token: string,
+  env: AppEnv,
+): Promise<AccessTokenClaims> {
   try {
     const { payload } = await jwtVerify(token, getAccessSecretKey(env), {
       issuer: JWT_ISSUER,
       audience: JWT_AUDIENCE,
+      algorithms: ['HS256'],
     });
 
     if (
       payload.typ !== 'access' ||
       typeof payload.sub !== 'string' ||
-      typeof payload.sid !== 'string'
+      typeof payload.sid !== 'string' ||
+      typeof payload.jti !== 'string' ||
+      typeof payload.exp !== 'number'
     ) {
       throw new AppError(401, 'INVALID_TOKEN', 'Access token is invalid.');
     }
@@ -45,9 +67,11 @@ export async function verifyAccessToken(token: string, env: AppEnv): Promise<Acc
     return {
       userId: payload.sub,
       sessionId: payload.sid,
+      jti: payload.jti,
     };
   } catch (error) {
     if (error instanceof AppError) throw error;
+
     const isExpired =
       typeof error === 'object' &&
       error !== null &&
@@ -57,6 +81,7 @@ export async function verifyAccessToken(token: string, env: AppEnv): Promise<Acc
     if (isExpired) {
       throw new AppError(401, 'TOKEN_EXPIRED', 'Access token has expired.');
     }
+
     throw new AppError(401, 'INVALID_TOKEN', 'Access token is invalid.');
   }
 }

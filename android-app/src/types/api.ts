@@ -11,6 +11,17 @@ export const ROOM_CATEGORIES = [
 
 export type RoomCategory = (typeof ROOM_CATEGORIES)[number];
 
+export const SPACE_CATEGORIES = [
+  'general',
+  'friendship',
+  'tech',
+  'music',
+  'languages',
+  'gaming',
+  'chill',
+] as const;
+export type SpaceCategory = (typeof SPACE_CATEGORIES)[number];
+
 export const ROOM_VISIBILITIES = ['PUBLIC', 'PRIVATE'] as const;
 export type RoomVisibility = (typeof ROOM_VISIBILITIES)[number];
 
@@ -349,6 +360,20 @@ export interface RoomListItem {
   startedAt: string;
 }
 
+export interface RoomPermissionSet {
+  canJoin: boolean;
+  canPublishAudio: boolean;
+  canPublishData: boolean;
+  canSubscribe: boolean;
+  canModerate: boolean;
+  canManageRoom: boolean;
+  canTransferHost: boolean;
+  canEndRoom: boolean;
+  canReviewSpeakerRequests: boolean;
+  canRequestToSpeak: boolean;
+  canStepDownToListener: boolean;
+}
+
 export interface RoomParticipant {
   userId: string;
   username: string;
@@ -359,16 +384,24 @@ export interface RoomParticipant {
   seatIndex: number | null;
   isMuted: boolean;
   isSpeaking: boolean;
+  isOnline?: boolean;
+  isDisconnected?: boolean;
+  activeConnectionsCount?: number;
   joinedAt: string;
+  lastSeenAt?: string | null;
+  roleUpdatedAt?: string | null;
   livekitIdentity?: string;
   hasPendingSpeakerRequest?: boolean;
   pendingSpeakerRequestId?: string | null;
 }
 
 export interface RoomDetail extends RoomListItem {
+  spaceId?: string | null;
+  spaceName?: string | null;
   topicNote: string | null;
   description?: string | null;
   status: RoomStatus;
+  version?: number;
   isPublic: boolean;
   visibility?: RoomVisibility;
   hostLeavePolicy?: HostLeavePolicy;
@@ -382,6 +415,9 @@ export interface RoomDetail extends RoomListItem {
   endedAt?: string | null;
   myRole: RoomRole | null;
   myMembershipStatus?: ParticipantStatus | null;
+  myPermissions?: RoomPermissionSet | null;
+  myIsDisconnected?: boolean;
+  myReconnectGraceExpiresAt?: string | null;
   mySeatIndex: number | null;
   myMuted: boolean;
   hasPendingSpeakerRequest: boolean;
@@ -391,6 +427,64 @@ export interface RoomDetail extends RoomListItem {
   speakers: RoomParticipant[];
   recentParticipants?: UserSummary[];
   listenersCount: number;
+}
+
+export interface RoomSnapshotResponse {
+  room: RoomDetail;
+  speakers: RoomParticipant[];
+  listeners: RoomParticipant[];
+  myRole: RoomRole | null;
+  myPermissions: RoomPermissionSet | null;
+  version: number;
+  serverTime: string;
+}
+
+export interface RoomHeartbeatResponse {
+  ok: true;
+  roomId: string;
+  connectionId: string;
+  userId: string;
+  isOnline: boolean;
+  activeConnectionsCount: number;
+  expiresAt: string;
+  serverTime: string;
+  version: number;
+}
+
+export const ROOM_EVENT_TYPES = [
+  'room.created',
+  'room.started',
+  'room.updated',
+  'room.ended',
+  'participant.joined',
+  'participant.left',
+  'participant.reconnected',
+  'participant.online',
+  'participant.offline',
+  'participant.promoted',
+  'participant.demoted',
+  'participant.role_changed',
+  'participant.muted',
+  'participant.unmuted',
+  'participant.removed',
+  'participant.banned',
+  'participant.unbanned',
+  'speaker_request.created',
+  'speaker_request.approved',
+  'speaker_request.rejected',
+  'room.participants_updated',
+  'room.capacity_updated',
+] as const;
+
+export type RoomRealtimeEventType = (typeof ROOM_EVENT_TYPES)[number];
+
+export interface RoomEventEnvelope<TData extends Record<string, unknown> = Record<string, unknown>> {
+  eventId: string;
+  type: RoomRealtimeEventType;
+  roomId: string;
+  version: number;
+  occurredAt: string;
+  data: TData;
 }
 
 export interface RoomInviteLinkSummary {
@@ -654,4 +748,400 @@ export interface AuthSessionItem {
   lastUsedAt: string | null;
   expiresAt: string;
   isCurrent: boolean;
+}
+
+// --- Room 2.0 Types (Permanent Spaces, Families & Temporary Voice Sessions) ---
+
+export const SPACE_TYPES = ['PUBLIC_PARTY', 'PRIVATE_PARTY', 'FAMILY'] as const;
+export type SpaceType = (typeof SPACE_TYPES)[number];
+
+export const SPACE_VISIBILITIES = ['PUBLIC', 'PRIVATE', 'HIDDEN'] as const;
+export type SpaceVisibility = (typeof SPACE_VISIBILITIES)[number];
+
+export const SPACE_STATUSES = ['ACTIVE', 'SUSPENDED', 'ARCHIVED'] as const;
+export type SpaceStatus = (typeof SPACE_STATUSES)[number];
+
+export const SPACE_ROLES = ['OWNER', 'ADMIN', 'MODERATOR', 'MEMBER', 'GUEST'] as const;
+export type SpaceRole = (typeof SPACE_ROLES)[number];
+
+export const SPACE_MEMBER_STATUSES = ['ACTIVE', 'LEFT', 'REMOVED', 'BANNED'] as const;
+export type SpaceMemberStatus = (typeof SPACE_MEMBER_STATUSES)[number];
+
+export const SPACE_JOIN_POLICIES = ['OPEN', 'APPROVAL', 'INVITE_ONLY'] as const;
+export type SpaceJoinPolicy = (typeof SPACE_JOIN_POLICIES)[number];
+
+export const SESSION_STATUSES = ['CREATED', 'OPEN', 'LIVE', 'EMPTY', 'SUSPENDED', 'CLOSED'] as const;
+export type VoiceSessionStatus = (typeof SESSION_STATUSES)[number];
+
+export const SESSION_ROLES = ['HOST', 'CO_HOST', 'MODERATOR', 'SPEAKER', 'LISTENER'] as const;
+export type VoiceSessionRole = (typeof SESSION_ROLES)[number];
+
+export const FAMILY_ROLES = ['OWNER', 'ADMIN', 'MODERATOR', 'MEMBER'] as const;
+export type FamilyRole = (typeof FAMILY_ROLES)[number];
+
+export type Room2Permission =
+  | 'space.view'
+  | 'space.join'
+  | 'space.update'
+  | 'space.delete'
+  | 'space.archive'
+  | 'space.transfer_ownership'
+  | 'space.members.view'
+  | 'space.members.invite'
+  | 'space.members.approve_requests'
+  | 'space.members.remove'
+  | 'space.members.change_role'
+  | 'space.session.start'
+  | 'space.session.end'
+  | 'space.session.join'
+  | 'space.session.manage'
+  | 'family.update'
+  | 'family.members.invite'
+  | 'family.members.approve'
+  | 'family.members.remove'
+  | 'family.members.change_role'
+  | 'family.announcements.manage'
+  | 'session.participants.view'
+  | 'session.participants.mute'
+  | 'session.participants.remove'
+  | 'session.participants.change_role'
+  | 'session.host.transfer'
+  | 'session.co_hosts.manage'
+  | 'session.speakers.request'
+  | 'session.speakers.approve'
+  | 'session.speakers.reject'
+  | 'session.speakers.promote'
+  | 'session.speakers.demote'
+  | 'session.chat.view'
+  | 'session.chat.send'
+  | 'session.chat.moderate';
+
+export interface SpaceSettings {
+  joinPolicy: SpaceJoinPolicy;
+  discoverable: boolean;
+  allowGuestSessionJoin: boolean;
+  emptySessionGraceSeconds: number;
+}
+
+export interface UserMiniProfile {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+}
+
+export interface SpaceSummary {
+  id: string;
+  legacyRoomId: string | null;
+  name: string;
+  description: string | null;
+  category: SpaceCategory;
+  language: string | null;
+  coverImageId: CoverImageId | null;
+  coverImageUrl: string | null;
+  spaceType: SpaceType;
+  visibility: SpaceVisibility;
+  status: SpaceStatus;
+  owner: UserMiniProfile;
+  memberCount: number;
+  hasActiveSession: boolean;
+  activeSessionId: string | null;
+  activeSessionParticipantCount: number;
+  myRole: SpaceRole | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SpaceDetail extends SpaceSummary {
+  allowMultipleActiveSessions: boolean;
+  defaultMaxSpeakers: number;
+  defaultMaxParticipants: number;
+  defaultHostLeavePolicy: HostLeavePolicy;
+  settings: SpaceSettings;
+  permissions: Room2Permission[];
+  familyId: string | null;
+  activeSession: VoiceSessionSummary | null;
+}
+
+export interface SpaceMemberItem {
+  id: string;
+  spaceId: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  role: SpaceRole;
+  status: SpaceMemberStatus;
+  isOnline: boolean;
+  joinedAt: string;
+  roleUpdatedAt: string | null;
+}
+
+export interface SpaceInvitationItem {
+  id: string;
+  spaceId: string;
+  spaceName: string;
+  spaceType: SpaceType;
+  inviter: UserMiniProfile;
+  inviteeUserId: string | null;
+  proposedRole: Exclude<SpaceRole, 'OWNER'>;
+  message: string | null;
+  status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'REVOKED' | 'EXPIRED';
+  maxUses: number;
+  usedCount: number;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface SpaceJoinRequestItem {
+  id: string;
+  spaceId: string;
+  user: UserMiniProfile;
+  message: string | null;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+  reviewedBy: string | null;
+  rejectionReason: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+export interface SpaceActivityEvent {
+  id: string;
+  spaceId: string;
+  actorId: string | null;
+  targetUserId: string | null;
+  eventType: string;
+  spaceVersion: number | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface VoiceSessionSummary {
+  id: string;
+  spaceId: string;
+  legacyRoomId: string | null;
+  title: string | null;
+  status: VoiceSessionStatus;
+  livekitRoomName: string;
+  hostUserId: string;
+  startedByUserId: string;
+  maxSpeakers: number;
+  maxParticipants: number;
+  hostLeavePolicy: HostLeavePolicy;
+  participantCount: number;
+  speakerCount: number;
+  version: number;
+  startedAt: string | null;
+  liveAt: string | null;
+  lastActivityAt: string;
+  endedAt: string | null;
+  createdAt: string;
+}
+
+export interface SessionSeatItem {
+  id: string;
+  sessionId: string;
+  seatNumber: number;
+  occupantUserId: string | null;
+  occupantParticipantId: string | null;
+  isLocked: boolean;
+  assignedAt: string | null;
+  occupant?: UserMiniProfile & {
+    role: VoiceSessionRole;
+    isMuted: boolean;
+  };
+}
+
+export interface SessionParticipantItem {
+  id: string;
+  sessionId: string;
+  spaceId: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  role: VoiceSessionRole;
+  spaceRole: SpaceRole | null;
+  status: 'PENDING' | 'JOINED' | 'DISCONNECTED' | 'LEFT' | 'REMOVED' | 'ENDED';
+  connectionState: 'CONNECTING' | 'CONNECTED' | 'RECONNECTING' | 'DISCONNECTED';
+  livekitIdentity: string;
+  seatNumber: number | null;
+  isMuted: boolean;
+  isOnline: boolean;
+  lastSeenAt: string | null;
+  disconnectedAt: string | null;
+  joinedAt: string;
+  leftAt: string | null;
+}
+
+export interface VoiceSessionDetail extends VoiceSessionSummary {
+  spaceName: string;
+  spaceType: SpaceType;
+  spaceVisibility: SpaceVisibility;
+  host: UserMiniProfile;
+  myRole: VoiceSessionRole | null;
+  mySpaceRole: SpaceRole | null;
+  mySeatNumber: number | null;
+  myMuted: boolean;
+  myStatus: 'PENDING' | 'JOINED' | 'DISCONNECTED' | 'LEFT' | 'REMOVED' | 'ENDED' | null;
+  permissions: Room2Permission[];
+  seats: SessionSeatItem[];
+  participants: SessionParticipantItem[];
+}
+
+export interface SessionSpeakerRequestItem {
+  id: string;
+  sessionId: string;
+  spaceId: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED' | 'EXPIRED';
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+export interface FamilySummary {
+  id: string;
+  spaceId: string;
+  name: string;
+  description: string | null;
+  tag: string | null;
+  coverImageId: CoverImageId | null;
+  owner: UserMiniProfile;
+  maxMembers: number;
+  memberCount: number;
+  status: 'ACTIVE' | 'SUSPENDED' | 'ARCHIVED';
+  myRole: FamilyRole | null;
+  hasActiveSession: boolean;
+  activeSessionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FamilyMemberItem {
+  id: string;
+  familyId: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  role: FamilyRole;
+  status: 'ACTIVE' | 'LEFT' | 'REMOVED' | 'BANNED';
+  joinedAt: string;
+}
+
+export interface FamilyAnnouncementItem {
+  id: string;
+  familyId: string;
+  author: UserMiniProfile;
+  title: string;
+  body: string;
+  isPinned: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DiscoveryPeopleTab = 'for_you' | 'online' | 'following' | 'new' | 'suggested';
+
+export interface DiscoveryPersonItem {
+  id: string;
+  username: string;
+  displayName: string;
+  bio: string;
+  avatarId: AvatarId;
+  isOnline: boolean;
+  activeSessionId: string | null;
+  activeSpaceId: string | null;
+  activeSpaceName: string | null;
+  relationship: 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending';
+  friendRequestId: string | null;
+  interests: string[];
+  createdAt: string;
+}
+
+export interface UserHistorySessionItem {
+  sessionId: string;
+  spaceId: string;
+  spaceName: string;
+  spaceType: SpaceType;
+  title: string | null;
+  status: VoiceSessionStatus;
+  myRole: VoiceSessionRole;
+  participantCount: number;
+  joinedAt: string;
+  leftAt: string | null;
+  endedAt: string | null;
+}
+
+export interface Room2EventEnvelope<TPayload extends Record<string, unknown> = Record<string, unknown>> {
+  eventId: string;
+  event: string;
+  timestamp: string;
+  spaceId: string;
+  sessionId: string | null;
+  actorId?: string | null;
+  version?: number;
+  payload: TPayload;
+}
+
+export interface SessionGiftRecipientItem {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  role: VoiceSessionRole;
+  seatNumber: number | null;
+  isMuted: boolean;
+  livekitIdentity: string;
+}
+
+export const createSpaceSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(3, 'Space name must be 3-100 characters.')
+    .max(100, 'Space name cannot exceed 100 characters.'),
+  description: z.string().trim().max(500).optional(),
+  category: z.enum(SPACE_CATEGORIES).default('general'),
+  language: z.string().trim().max(32).optional(),
+  spaceType: z.enum(SPACE_TYPES).default('PUBLIC_PARTY'),
+  visibility: z.enum(SPACE_VISIBILITIES).default('PUBLIC'),
+  defaultMaxSpeakers: z.number().int().min(2).max(8).default(8),
+  defaultMaxParticipants: z.number().int().min(2).max(500).default(50),
+  defaultHostLeavePolicy: z.enum(HOST_LEAVE_POLICIES).default('transfer'),
+});
+
+export const createFamilySchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(3, 'Family name must be 3-100 characters.')
+    .max(100, 'Family name cannot exceed 100 characters.'),
+  description: z.string().trim().max(500).optional(),
+  tag: z.string().trim().min(2, 'Tag must be 2-12 characters.').max(12).optional(),
+  visibility: z.enum(SPACE_VISIBILITIES).default('PUBLIC'),
+  maxMembers: z.number().int().min(2).max(1000).default(200),
+});
+
+export function mapSessionRoleToRoomRole(role: VoiceSessionRole | RoomRole): RoomRole {
+  switch (role) {
+    case 'HOST':
+    case 'host':
+      return 'host';
+    case 'CO_HOST':
+    case 'MODERATOR':
+    case 'moderator':
+      return 'moderator';
+    case 'SPEAKER':
+    case 'speaker':
+      return 'speaker';
+    case 'LISTENER':
+    case 'listener':
+    default:
+      return 'listener';
+  }
 }

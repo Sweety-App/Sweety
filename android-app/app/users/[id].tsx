@@ -185,7 +185,7 @@ export default function UserProfileScreen() {
       <View style={styles.header}>
         <Pressable
           onPress={() =>
-            router.canGoBack() ? router.back() : router.replace('/(tabs)/discover')
+            router.canGoBack() ? router.back() : router.replace('/(tabs)')
           }
           accessibilityRole="button"
           accessibilityLabel="Back"
@@ -469,8 +469,8 @@ export default function UserProfileScreen() {
                   }
                   onPress={() =>
                     router.push({
-                      pathname: '/room/[id]/preview',
-                      params: { id: profile.activeRoomId! },
+                      pathname: '/room/preview',
+                      params: { sessionId: profile.activeRoomId! },
                     })
                   }
                 />

@@ -29,10 +29,19 @@ export function registerVoiceControllerRoutes(
     if (request.body !== undefined) {
       emptyLifecycleActionSchema.parse(request.body);
     }
-    return issueVoiceRoomToken(serviceDeps, {
+    const tokenPayload = await issueVoiceRoomToken(serviceDeps, {
       roomId,
       userId: request.authUser!.userId,
     });
+    request.log.info({
+      module: 'room_management',
+      operation: 'livekit.token_issued',
+      roomId,
+      userId: request.authUser!.userId,
+      role: tokenPayload.role,
+      outcome: 'success',
+    });
+    return tokenPayload;
   });
 
   app.post('/api/v1/rooms/:roomId/moderate', { preHandler: requireUserAuth }, async (request) => {
@@ -45,6 +54,15 @@ export function registerVoiceControllerRoutes(
       action: body.action,
       reason: body.reason,
       banExpiresInMinutes: body.banExpiresInMinutes,
+    });
+    request.log.info({
+      module: 'room_management',
+      operation: `moderation.${body.action}`,
+      roomId,
+      actorUserId: request.authUser!.userId,
+      targetUserId: body.targetUserId,
+      nextRole: moderation.nextRole,
+      outcome: 'success',
     });
     if (body.action === 'kick' || body.action === 'room_ban') {
       onParticipantRemoved?.(roomId, body.targetUserId, body.action);
