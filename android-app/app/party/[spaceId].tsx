@@ -206,8 +206,8 @@ export default function SpaceProfileScreen() {
     mutationFn: () =>
       api.startSpaceSession(spaceId, {
         title: space?.name,
-        maxSpeakers: space?.defaultMaxSpeakers ?? 8,
-        maxParticipants: space?.defaultMaxParticipants ?? 50,
+        // maxSpeakers: space?.defaultMaxSpeakers ?? 8,
+        // maxParticipants: space?.defaultMaxParticipants ?? 50,
         hostLeavePolicy: space?.defaultHostLeavePolicy ?? 'transfer',
       }),
     onSuccess: (res) => {
@@ -334,7 +334,7 @@ export default function SpaceProfileScreen() {
     if (!space) return;
     await Share.share({
       message: `Join my Tweo Space "${space.name}"!${generatedInviteToken ? `\nInvite link: tweo://join/${generatedInviteToken}` : ''}`,
-    }).catch(() => {});
+    }).catch(() => { });
   };
 
   if (spaceQuery.isPending) {
@@ -665,14 +665,14 @@ export default function SpaceProfileScreen() {
                 {space.settings.allowGuestSessionJoin ? 'Allowed in public sessions' : 'Members only'}
               </Text>
             </View>
-            <View style={styles.kvRow}>
+            {/* <View style={styles.kvRow}>
               <Text style={styles.kvKey}>Speaker Stage</Text>
               <Text style={styles.kvVal}>{space.defaultMaxSpeakers} microphone seats</Text>
             </View>
             <View style={styles.kvRow}>
               <Text style={styles.kvKey}>Host Leave Policy</Text>
               <Text style={styles.kvVal}>{space.defaultHostLeavePolicy}</Text>
-            </View>
+            </View> */}
             {space.language ? (
               <View style={styles.kvRow}>
                 <Text style={styles.kvKey}>Primary Language</Text>
@@ -839,7 +839,7 @@ export default function SpaceProfileScreen() {
         onRequestClose={() => setMemberActionTarget(null)}
       >
         <Pressable style={styles.modalBackdrop} onPress={() => setMemberActionTarget(null)}>
-          <Pressable style={styles.bottomSheet} onPress={() => {}}>
+          <Pressable style={styles.bottomSheet} onPress={() => { }}>
             {memberActionTarget ? (
               <>
                 <Text style={styles.sheetTitle}>
@@ -925,7 +925,7 @@ export default function SpaceProfileScreen() {
         onRequestClose={() => setInviteOpen(false)}
       >
         <Pressable style={styles.modalBackdrop} onPress={() => setInviteOpen(false)}>
-          <Pressable style={styles.bottomSheet} onPress={() => {}}>
+          <Pressable style={styles.bottomSheet} onPress={() => { }}>
             <Text style={styles.sheetTitle}>Invite to {space.name}</Text>
 
             <Pressable
@@ -973,7 +973,7 @@ export default function SpaceProfileScreen() {
         onRequestClose={() => setJoinReqModalOpen(false)}
       >
         <Pressable style={styles.modalBackdrop} onPress={() => setJoinReqModalOpen(false)}>
-          <Pressable style={styles.bottomSheet} onPress={() => {}}>
+          <Pressable style={styles.bottomSheet} onPress={() => { }}>
             <Text style={styles.sheetTitle}>Request Membership</Text>
             <TextInput
               value={joinReqMessage}
@@ -1000,7 +1000,7 @@ export default function SpaceProfileScreen() {
         onRequestClose={() => setSettingsOpen(false)}
       >
         <Pressable style={styles.modalBackdrop} onPress={() => setSettingsOpen(false)}>
-          <Pressable style={styles.bottomSheet} onPress={() => {}}>
+          <Pressable style={styles.bottomSheet} onPress={() => { }}>
             <View style={styles.sheetHeaderRow}>
               <Sliders size={18} color={brandColors.primary} />
               <Text style={styles.sheetTitle}>Space Management</Text>
@@ -1097,7 +1097,7 @@ export default function SpaceProfileScreen() {
         onRequestClose={() => setConfirmArchiveOpen(false)}
       >
         <Pressable style={styles.modalBackdrop} onPress={() => setConfirmArchiveOpen(false)}>
-          <Pressable style={styles.bottomSheet} onPress={() => {}}>
+          <Pressable style={styles.bottomSheet} onPress={() => { }}>
             <Text style={styles.sheetTitle}>Archive "{space.name}"?</Text>
             <Text style={styles.emptySectionText}>
               Archiving closes any live session immediately and hides this Space from discovery.

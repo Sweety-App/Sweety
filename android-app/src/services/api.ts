@@ -1382,8 +1382,8 @@ export const api = {
     coverImageId?: CoverImageId | null;
     spaceType?: SpaceType;
     visibility?: SpaceVisibility;
-    defaultMaxSpeakers?: number;
-    defaultMaxParticipants?: number;
+    // defaultMaxSpeakers?: number;
+    // defaultMaxParticipants?: number;
     defaultHostLeavePolicy?: HostLeavePolicy;
     settings?: {
       joinPolicy?: SpaceJoinPolicy;
@@ -1406,8 +1406,8 @@ export const api = {
       language?: string | null;
       coverImageId?: CoverImageId | null;
       visibility?: SpaceVisibility;
-      defaultMaxSpeakers?: number;
-      defaultMaxParticipants?: number;
+      // defaultMaxSpeakers?: number;
+      // defaultMaxParticipants?: number;
       defaultHostLeavePolicy?: HostLeavePolicy;
       settings?: {
         joinPolicy?: SpaceJoinPolicy;

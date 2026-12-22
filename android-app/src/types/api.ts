@@ -855,8 +855,8 @@ export interface SpaceSummary {
 
 export interface SpaceDetail extends SpaceSummary {
   allowMultipleActiveSessions: boolean;
-  defaultMaxSpeakers: number;
-  defaultMaxParticipants: number;
+  // defaultMaxSpeakers: number;
+  // defaultMaxParticipants: number;
   defaultHostLeavePolicy: HostLeavePolicy;
   settings: SpaceSettings;
   permissions: Room2Permission[];
@@ -1110,8 +1110,8 @@ export const createSpaceSchema = z.object({
   language: z.string().trim().max(32).optional(),
   spaceType: z.enum(SPACE_TYPES).default('PUBLIC_PARTY'),
   visibility: z.enum(SPACE_VISIBILITIES).default('PUBLIC'),
-  defaultMaxSpeakers: z.number().int().min(2).max(8).default(8),
-  defaultMaxParticipants: z.number().int().min(2).max(500).default(50),
+  // defaultMaxSpeakers: z.number().int().min(2).max(8).default(8),
+  // defaultMaxParticipants: z.number().int().min(2).max(500).default(50),
   defaultHostLeavePolicy: z.enum(HOST_LEAVE_POLICIES).default('transfer'),
 });
 

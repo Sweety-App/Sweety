@@ -37,7 +37,7 @@ export default function AdminSettingsPage() {
         welcomeDemoCoins: s.welcomeDemoCoins,
         demoRefillAmount: s.demoRefillAmount,
         demoRefillCooldownHours: s.demoRefillCooldownHours,
-        defaultMaxSpeakers: s.defaultMaxSpeakers,
+        // defaultMaxSpeakers: s.defaultMaxSpeakers,
         roomChatMessagesPer10s: s.roomChatMessagesPer10s,
       });
     }
@@ -55,7 +55,7 @@ export default function AdminSettingsPage() {
         welcomeDemoCoins: settings.welcomeDemoCoins,
         demoRefillAmount: settings.demoRefillAmount,
         demoRefillCooldownHours: settings.demoRefillCooldownHours,
-        defaultMaxSpeakers: settings.defaultMaxSpeakers,
+        // defaultMaxSpeakers: settings.defaultMaxSpeakers,
         roomChatMessagesPer10s: settings.roomChatMessagesPer10s,
       });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'settings'] });
@@ -82,7 +82,7 @@ export default function AdminSettingsPage() {
     (saved.welcomeDemoCoins !== draft.welcomeDemoCoins ||
       saved.demoRefillAmount !== draft.demoRefillAmount ||
       saved.demoRefillCooldownHours !== draft.demoRefillCooldownHours ||
-      saved.defaultMaxSpeakers !== draft.defaultMaxSpeakers ||
+      // saved.defaultMaxSpeakers !== draft.defaultMaxSpeakers ||
       saved.roomChatMessagesPer10s !== draft.roomChatMessagesPer10s),
   );
 
@@ -188,7 +188,7 @@ export default function AdminSettingsPage() {
                     </div>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  {/* <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                     <div className="field">
                       <label htmlFor="set-max-speakers">Default max speakers (2–8)</label>
                       <input
@@ -221,7 +221,7 @@ export default function AdminSettingsPage() {
                         }
                       />
                     </div>
-                  </div>
+                  </div> */}
 
                   <button
                     type="button"

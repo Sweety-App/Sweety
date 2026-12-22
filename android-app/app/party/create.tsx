@@ -103,8 +103,8 @@ export default function CreatePartySpaceScreen() {
         coverImageId,
         spaceType: validation.data.spaceType,
         visibility: validation.data.visibility,
-        defaultMaxSpeakers: validation.data.defaultMaxSpeakers,
-        defaultMaxParticipants: validation.data.defaultMaxParticipants,
+        // defaultMaxSpeakers: validation.data.defaultMaxSpeakers,
+        // defaultMaxParticipants: validation.data.defaultMaxParticipants,
         defaultHostLeavePolicy: validation.data.defaultHostLeavePolicy,
         settings: {
           joinPolicy,

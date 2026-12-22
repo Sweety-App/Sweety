@@ -182,8 +182,8 @@ export interface SpaceSummary {
 
 export interface SpaceDetail extends SpaceSummary {
   allowMultipleActiveSessions: boolean;
-  defaultMaxSpeakers: number;
-  defaultMaxParticipants: number;
+  // defaultMaxSpeakers: number;
+  // defaultMaxParticipants: number;
   defaultHostLeavePolicy: HostLeavePolicy;
   settings: SpaceSettings;
   permissions: Room2Permission[];

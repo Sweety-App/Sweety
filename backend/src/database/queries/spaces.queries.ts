@@ -322,8 +322,8 @@ export async function getSpaceDetail(
   return {
     ...toSpaceSummary(row),
     allowMultipleActiveSessions: row.allow_multiple_active_sessions,
-    defaultMaxSpeakers: row.default_max_speakers,
-    defaultMaxParticipants: row.default_max_participants,
+    // defaultMaxSpeakers: row.default_max_speakers,
+    // defaultMaxParticipants: row.default_max_participants,
     defaultHostLeavePolicy: row.default_host_leave_policy,
     settings,
     permissions: resolveSpacePermissions(row.my_role, {
@@ -2047,11 +2047,11 @@ export async function listSpaceActivity(
     spaceVersion: r.space_version ? Number(r.space_version) : null,
     actor: r.actor_id
       ? {
-          id: r.actor_id,
-          username: r.actor_username ?? '',
-          displayName: r.actor_display_name ?? r.actor_username ?? 'User',
-          avatarId: resolveAvatarId(r.actor_avatar_id),
-        }
+        id: r.actor_id,
+        username: r.actor_username ?? '',
+        displayName: r.actor_display_name ?? r.actor_username ?? 'User',
+        avatarId: resolveAvatarId(r.actor_avatar_id),
+      }
       : null,
     targetUserId: r.target_user_id,
     metadata: r.metadata,
