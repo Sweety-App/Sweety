@@ -98,7 +98,9 @@ export function createLiveKitAdapter(env: AppEnv): LiveKitAdapter {
 
     async updateParticipantPermissions(input) {
       if (!enabled) return;
-      const grants = resolveVoiceRoleGrants(input.role);
+      const grants = resolveVoiceRoleGrants(input.role, {
+        moderatorCanPublish: env.MODERATOR_CAN_PUBLISH_AUDIO,
+      });
       try {
         const client = getRoomService();
         await client.updateParticipant(input.livekitRoomName, input.identity, {

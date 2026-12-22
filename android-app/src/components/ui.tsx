@@ -40,7 +40,7 @@ export function ScreenShell({ children, style }: { children: React.ReactNode; st
 export function ScreenHeader({
   title,
   showBack = true,
-  fallbackRoute = '/(tabs)/discover',
+  fallbackRoute = '/(tabs)',
   onBack,
   leading,
   right,

@@ -447,7 +447,6 @@ describe('feature-specific native pg query layer integration', () => {
       welcomeDemoCoins: 1200,
       demoRefillAmount: 600,
       demoRefillCooldownHours: 8,
-      defaultMaxSpeakers: 8,
       roomChatMessagesPer10s: 6,
       reason: 'Updated demo welcome bonus for beta',
     });

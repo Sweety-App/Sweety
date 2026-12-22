@@ -43,6 +43,8 @@ const STORAGE_KEYS = {
 
 export interface ActiveRoomSession {
   id: string;
+  spaceId?: string;
+  apiMode?: 'session' | 'legacy';
   title: string;
   role: RoomRole;
   isMuted: boolean;

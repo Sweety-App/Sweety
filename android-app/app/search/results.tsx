@@ -164,7 +164,7 @@ export default function SearchResultsScreen() {
         <SearchRoomCard
           room={item.data}
           onPress={() =>
-            router.push({ pathname: '/room/[id]/preview', params: { id: item.data.id } })
+            router.push({ pathname: '/room/preview', params: { sessionId: item.data.id } })
           }
         />
       ) : (
@@ -232,7 +232,7 @@ export default function SearchResultsScreen() {
               query=""
               hasActiveQuery={false}
               onSwitchTab={setActiveTab}
-              onCreateRoom={() => router.push('/(tabs)/create-room')}
+              onCreateRoom={() => router.push('/party/create')}
             />
           ) : currentQueryState.isPending ? (
             <SearchSkeletonList tab={activeTab} />
@@ -247,7 +247,7 @@ export default function SearchResultsScreen() {
               query={activeQuery}
               hasActiveQuery
               onSwitchTab={setActiveTab}
-              onCreateRoom={() => router.push('/(tabs)/create-room')}
+              onCreateRoom={() => router.push('/party/create')}
             />
           )
         }

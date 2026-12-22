@@ -7,6 +7,7 @@ import {
   dismissRoomInvitation,
   listPendingRoomInvitations,
 } from '../../database/queries/room-invitations.queries.js';
+import { listUserSpaceInvitations } from '../../database/queries/spaces.queries.js';
 import {
   acceptFriendRequest,
   cancelFriendRequest,
@@ -29,6 +30,7 @@ import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import { submitReportSchema } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
 import type { MessagingRealtimeHub } from '../realtime/messaging.ws.js';
+import { RedisProvider } from '../../providers/redis.provider.js';
 
 const notificationIdParamSchema = z.object({
   notificationId: z.string().uuid('Invalid notification ID.'),
@@ -74,23 +76,24 @@ const paginationQuerySchema = z.object({
 export interface SocialRoutesDeps {
   pool: Pool;
   env: AppEnv;
+  redis: RedisProvider;
   realtimeHub?: MessagingRealtimeHub;
   verifyFirebaseToken?: FirebaseTokenVerifier;
 }
 
 export function registerSocialRoutes(app: FastifyInstance, deps: SocialRoutesDeps): void {
   const { pool, env, realtimeHub } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.redis, deps.verifyFirebaseToken);
 
   const friendWriteRateLimit =
     env.NODE_ENV === 'test'
       ? undefined
       : {
-          rateLimit: {
-            max: 30,
-            timeWindow: '1 minute',
-          },
-        };
+        rateLimit: {
+          max: 30,
+          timeWindow: '1 minute',
+        },
+      };
 
   app.get('/api/v1/friends', { preHandler: requireUserAuth }, async (request) => {
     const query = paginationQuerySchema.parse(request.query);
@@ -240,8 +243,11 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRoutesDep
   });
 
   app.get('/api/v1/invitations', { preHandler: requireUserAuth }, async (request) => {
-    const invitations = await listPendingRoomInvitations(pool, request.authUser!.userId);
-    return { invitations };
+    const [invitations, spaceInvitations] = await Promise.all([
+      listPendingRoomInvitations(pool, request.authUser!.userId),
+      listUserSpaceInvitations(pool, request.authUser!.userId).catch(() => []),
+    ]);
+    return { invitations, spaceInvitations };
   });
 
   app.post(

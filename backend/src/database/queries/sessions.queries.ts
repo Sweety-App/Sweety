@@ -1,0 +1,3042 @@
+import type { Pool, PoolClient } from 'pg';
+import {
+  type HostLeavePolicy,
+  resolveAvatarId,
+} from '../../types/contracts.js';
+import { AppError, mapPgError } from '../../utils/errors.js';
+import {
+  type SqlExecutor,
+  clampPageLimit,
+  decodeCursor,
+  encodeCursor,
+  withTransaction,
+} from '../connection/pool.js';
+import {
+  generateOpaqueParticipantIdentity,
+  hasBlockedRelationship,
+} from './room-helpers.js';
+import { getSpaceMembershipRow } from './spaces.queries.js';
+import {
+  bumpSessionVersionTx,
+  enqueueRoom2OutboxTx,
+  recordModerationActionTx,
+  recordSessionEventTx,
+} from '../../modules/room2/outbox.service.js';
+import {
+  assertCanModerateSessionTarget,
+  assertSessionPermission,
+  assertSpacePermission,
+  combineSpaceAndSessionPermissions,
+} from '../../modules/room2/permissions.service.js';
+import type {
+  SessionConnectionState,
+  SessionParticipantItem,
+  SessionParticipantStatus,
+  SessionSeatItem,
+  SessionSpeakerRequestItem,
+  SpaceRole,
+  SpaceStatus,
+  SpaceType,
+  SpaceVisibility,
+  VoiceSessionDetail,
+  VoiceSessionRole,
+  VoiceSessionStatus,
+  VoiceSessionSummary,
+} from '../../modules/room2/room2.types.js';
+import { SESSION_MAX_PARTICIPANTS, SESSION_MICROPHONE_SEAT_COUNT } from '../../modules/room2/capacity.js';
+
+const ACTIVE_SESSION_PREDICATE =
+  `left_at IS NULL AND status IN ('PENDING', 'JOINED', 'DISCONNECTED')`;
+const ACTIVE_SESSION_SP_PREDICATE =
+  `sp.left_at IS NULL AND sp.status IN ('PENDING', 'JOINED', 'DISCONNECTED')`;
+
+const VALID_TRANSITIONS: Record<VoiceSessionStatus, readonly VoiceSessionStatus[]> = {
+  CREATED: ['OPEN', 'LIVE', 'EMPTY', 'SUSPENDED', 'CLOSED'],
+  OPEN: ['LIVE', 'EMPTY', 'SUSPENDED', 'CLOSED'],
+  LIVE: ['OPEN', 'EMPTY', 'SUSPENDED', 'CLOSED'],
+  EMPTY: ['OPEN', 'LIVE', 'SUSPENDED', 'CLOSED'],
+  SUSPENDED: ['OPEN', 'LIVE', 'EMPTY', 'CLOSED'],
+  CLOSED: [],
+};
+
+export function assertValidSessionTransition(from: VoiceSessionStatus, to: VoiceSessionStatus): void {
+  if (from === to) return;
+  if (!VALID_TRANSITIONS[from].includes(to)) {
+    throw new AppError(409, 'INVALID_SESSION_TRANSITION', `Cannot transition session from ${from} to ${to}.`);
+  }
+}
+
+interface SessionRow {
+  id: string;
+  space_id: string;
+  legacy_room_id: string | null;
+  title: string | null;
+  status: VoiceSessionStatus;
+  livekit_room_name: string;
+  host_user_id: string;
+  started_by_user_id: string;
+  max_speakers: number;
+  max_participants: number;
+  host_leave_policy: HostLeavePolicy;
+  participant_count: number;
+  version: string | number;
+  started_at: Date | null;
+  live_at: Date | null;
+  last_activity_at: Date;
+  ended_at: Date | null;
+  created_at: Date;
+  speaker_count: number;
+}
+
+function toSessionSummary(r: SessionRow): VoiceSessionSummary {
+  return {
+    id: r.id,
+    spaceId: r.space_id,
+    legacyRoomId: r.legacy_room_id,
+    title: r.title,
+    status: r.status,
+    livekitRoomName: r.livekit_room_name,
+    hostUserId: r.host_user_id,
+    startedByUserId: r.started_by_user_id,
+    maxSpeakers: r.max_speakers,
+    maxParticipants: r.max_participants,
+    hostLeavePolicy: r.host_leave_policy,
+    participantCount: r.participant_count,
+    speakerCount: Number(r.speaker_count ?? 0),
+    version: Number(r.version ?? 1),
+    startedAt: r.started_at ? r.started_at.toISOString() : null,
+    liveAt: r.live_at ? r.live_at.toISOString() : null,
+    lastActivityAt: r.last_activity_at.toISOString(),
+    endedAt: r.ended_at ? r.ended_at.toISOString() : null,
+    createdAt: r.created_at.toISOString(),
+  };
+}
+
+export async function syncSessionParticipantCountTx(
+  client: PoolClient,
+  sessionId: string,
+): Promise<number> {
+  const res = await client.query<{ cnt: number }>(
+    `UPDATE voice_sessions vs
+     SET participant_count = COALESCE((
+       SELECT COUNT(*)::INT
+       FROM session_participants sp
+       WHERE sp.session_id = vs.id AND ${ACTIVE_SESSION_SP_PREDICATE}
+     ), 0)
+     WHERE vs.id = $1
+     RETURNING participant_count AS cnt`,
+    [sessionId],
+  );
+  return res.rows[0]?.cnt ?? 0;
+}
+
+export async function getSessionDetail(
+  db: SqlExecutor,
+  sessionId: string,
+  viewerUserId: string,
+  onlineUserIds: Set<string> = new Set(),
+): Promise<VoiceSessionDetail | null> {
+  const sRes = await db.query<
+    SessionRow & {
+      space_name: string;
+      space_type: SpaceType;
+      space_visibility: SpaceVisibility;
+      space_owner_id: string;
+      space_settings: Record<string, unknown> | null;
+      host_username: string | null;
+      host_display_name: string;
+      host_avatar_id: string | null;
+    }
+  >(
+    `SELECT vs.id, vs.space_id, vs.legacy_room_id, vs.title, vs.status, vs.livekit_room_name,
+            vs.host_user_id, vs.started_by_user_id, vs.max_speakers, vs.max_participants,
+            vs.host_leave_policy, vs.participant_count, vs.version, vs.started_at, vs.live_at,
+            vs.last_activity_at, vs.ended_at, vs.created_at,
+            (SELECT COUNT(*)::INT FROM session_seats ss WHERE ss.session_id = vs.id AND ss.occupant_user_id IS NOT NULL) AS speaker_count,
+            sp.name AS space_name, sp.space_type, sp.visibility AS space_visibility,
+            sp.owner_user_id AS space_owner_id, sp.settings AS space_settings,
+            hu.username AS host_username,
+            COALESCE(hup.display_name, hu.username, 'User') AS host_display_name,
+            hup.avatar_id AS host_avatar_id
+     FROM voice_sessions vs
+     JOIN spaces sp ON sp.id = vs.space_id
+     JOIN users hu ON hu.id = vs.host_user_id
+     LEFT JOIN user_profiles hup ON hup.user_id = hu.id
+     WHERE vs.id = $1`,
+    [sessionId],
+  );
+  const s = sRes.rows[0];
+  if (!s) return null;
+
+
+  const [spaceMembership, partsRes, seatsRes] = await Promise.all([
+    getSpaceMembershipRow(db, s.space_id, viewerUserId),
+
+    db.query<{
+      id: string;
+      session_id: string;
+      space_id: string;
+      user_id: string;
+      role: VoiceSessionRole;
+      space_role: SpaceRole | null;
+      status: SessionParticipantStatus;
+      connection_state: SessionConnectionState;
+      livekit_identity: string;
+      seat_number: number | null;
+      is_muted: boolean;
+      last_seen_at: Date | null;
+      disconnected_at: Date | null;
+      joined_at: Date;
+      left_at: Date | null;
+      username: string | null;
+      display_name: string;
+      avatar_id: string | null;
+    }>(
+      `SELECT sp.id, sp.session_id, sp.space_id, sp.user_id, sp.role,
+              sm.role AS space_role,
+              sp.status, sp.connection_state, sp.livekit_identity,
+              ss.seat_number, sp.is_muted, sp.last_seen_at, sp.disconnected_at,
+              sp.joined_at, sp.left_at,
+              u.username, COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id
+       FROM session_participants sp
+       JOIN users u ON u.id = sp.user_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN space_members sm ON sm.space_id = sp.space_id AND sm.user_id = sp.user_id AND sm.status = 'ACTIVE'
+       LEFT JOIN session_seats ss ON ss.session_id = sp.session_id AND ss.occupant_user_id = sp.user_id
+       WHERE sp.session_id = $1 AND ${ACTIVE_SESSION_SP_PREDICATE}
+       ORDER BY
+         CASE sp.role WHEN 'HOST' THEN 1 WHEN 'CO_HOST' THEN 2 WHEN 'MODERATOR' THEN 3 WHEN 'SPEAKER' THEN 4 ELSE 5 END ASC,
+         COALESCE(ss.seat_number, 99) ASC,
+         sp.joined_at ASC`,
+      [sessionId],
+    ),
+
+    db.query<{
+      id: string;
+      session_id: string;
+      seat_number: number;
+      occupant_user_id: string | null;
+      occupant_participant_id: string | null;
+      is_locked: boolean;
+      assigned_at: Date | null;
+      username: string | null;
+      display_name: string | null;
+      avatar_id: string | null;
+      role: VoiceSessionRole | null;
+      is_muted: boolean | null;
+    }>(
+      `SELECT ss.id, ss.session_id, ss.seat_number, ss.occupant_user_id, ss.occupant_participant_id,
+              ss.is_locked, ss.assigned_at,
+              u.username, COALESCE(up.display_name, u.username) AS display_name, up.avatar_id,
+              sp.role, sp.is_muted
+       FROM session_seats ss
+       LEFT JOIN users u ON u.id = ss.occupant_user_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN session_participants sp ON sp.id = ss.occupant_participant_id
+       WHERE ss.session_id = $1
+       ORDER BY ss.seat_number ASC`,
+      [sessionId],
+    ),
+  ]);
+
+  if (spaceMembership.isBanned) {
+    throw new AppError(403, 'SPACE_BANNED', 'You have been removed from this Space.');
+  }
+
+  const meActive = partsRes.rows.find((p) => p.user_id === viewerUserId) ?? null;
+
+  if (s.space_visibility !== 'PUBLIC' && !spaceMembership.role && !meActive) {
+    throw new AppError(
+      403,
+      'PRIVATE_SPACE_FORBIDDEN',
+      'Only authorized Space members can access this voice session.',
+    );
+  }
+
+
+  const participants: SessionParticipantItem[] = partsRes.rows.map((p) => {
+    const online = onlineUserIds.size > 0 ? onlineUserIds.has(p.user_id) : p.status !== 'DISCONNECTED' && p.disconnected_at === null;
+    return {
+      id: p.id,
+      sessionId: p.session_id,
+      spaceId: p.space_id,
+      userId: p.user_id,
+      username: p.username ?? '',
+      displayName: p.display_name,
+      avatarId: resolveAvatarId(p.avatar_id),
+      role: p.role,
+      spaceRole: p.space_role,
+      status: p.status,
+      connectionState: p.connection_state,
+      livekitIdentity: p.livekit_identity,
+      seatNumber: p.seat_number,
+      isMuted: p.is_muted,
+      isOnline: online,
+      lastSeenAt: p.last_seen_at ? p.last_seen_at.toISOString() : null,
+      disconnectedAt: p.disconnected_at ? p.disconnected_at.toISOString() : null,
+      joinedAt: p.joined_at.toISOString(),
+      leftAt: p.left_at ? p.left_at.toISOString() : null,
+    };
+  });
+
+  const seats: SessionSeatItem[] = seatsRes.rows.map((st) => ({
+    id: st.id,
+    sessionId: st.session_id,
+    seatNumber: st.seat_number,
+    occupantUserId: st.occupant_user_id,
+    occupantParticipantId: st.occupant_participant_id,
+    isLocked: st.is_locked,
+    assignedAt: st.assigned_at ? st.assigned_at.toISOString() : null,
+    ...(st.occupant_user_id && st.role
+      ? {
+        occupant: {
+          id: st.occupant_user_id,
+          username: st.username ?? '',
+          displayName: st.display_name ?? st.username ?? 'Speaker',
+          avatarId: resolveAvatarId(st.avatar_id),
+          role: st.role,
+          isMuted: Boolean(st.is_muted),
+        },
+      }
+      : {}),
+  }));
+
+  const allowGuestSessionJoin =
+    typeof s.space_settings?.allowGuestSessionJoin === 'boolean'
+      ? s.space_settings.allowGuestSessionJoin
+      : s.space_type === 'PUBLIC_PARTY';
+
+  return {
+    ...toSessionSummary(s),
+    spaceName: s.space_name,
+    spaceType: s.space_type,
+    spaceVisibility: s.space_visibility,
+    host: {
+      id: s.host_user_id,
+      username: s.host_username ?? '',
+      displayName: s.host_display_name,
+      avatarId: resolveAvatarId(s.host_avatar_id),
+    },
+    myRole: meActive?.role ?? null,
+    mySpaceRole: spaceMembership.role,
+    mySeatNumber: meActive?.seat_number ?? null,
+    myMuted: meActive?.is_muted ?? true,
+    myStatus: meActive?.status ?? null,
+    permissions: combineSpaceAndSessionPermissions(spaceMembership.role, meActive?.role ?? null, {
+      visibility: s.space_visibility,
+      isFamily: s.space_type === 'FAMILY',
+      allowGuestSessionJoin,
+    }),
+    seats,
+    participants,
+  };
+}
+
+export async function startVoiceSessionTx(
+  pool: Pool,
+  input: {
+    spaceId: string;
+    starterUserId: string;
+    title?: string;
+    hostLeavePolicy?: HostLeavePolicy;
+    idempotencyKey?: string;
+  },
+): Promise<VoiceSessionDetail> {
+  let sessionId = '';
+  try {
+    await withTransaction(pool, async (client) => {
+      if (input.idempotencyKey) {
+        const idem = await client.query<{ resource_id: string | null }>(
+          `SELECT resource_id FROM api_idempotency_keys
+           WHERE user_id = $1 AND scope = 'start_session' AND idempotency_key = $2`,
+          [input.starterUserId, input.idempotencyKey],
+        );
+        if (idem.rows[0]?.resource_id) {
+          sessionId = idem.rows[0].resource_id;
+          return;
+        }
+      }
+
+      const spaceRes = await client.query<{
+        id: string;
+        name: string;
+        status: SpaceStatus;
+        allow_multiple_active_sessions: boolean;
+        default_max_speakers: number;
+        default_max_participants: number;
+        default_host_leave_policy: HostLeavePolicy;
+      }>(
+        `SELECT id, name, status, allow_multiple_active_sessions, default_max_speakers, default_max_participants, default_host_leave_policy
+         FROM spaces WHERE id = $1 FOR UPDATE`,
+        [input.spaceId],
+      );
+      const space = spaceRes.rows[0];
+      if (!space) throw new AppError(404, 'SPACE_NOT_FOUND', 'Space not found.');
+      if (space.status !== 'ACTIVE') {
+        throw new AppError(409, 'SPACE_NOT_ACTIVE', 'Cannot start a voice session inside an inactive Space.');
+      }
+
+      const member = await getSpaceMembershipRow(client, input.spaceId, input.starterUserId);
+      if (member.isBanned) {
+        throw new AppError(403, 'SPACE_BANNED', 'You are banned from this Space.');
+      }
+      assertSpacePermission(
+        member.role,
+        'space.session.start',
+        undefined,
+        'Only Space owner, admins, or moderators can start a voice session.',
+      );
+
+      if (!space.allow_multiple_active_sessions) {
+        const existingActive = await client.query<{ id: string }>(
+          `SELECT id FROM voice_sessions
+           WHERE space_id = $1 AND status IN ('CREATED', 'OPEN', 'LIVE', 'EMPTY', 'SUSPENDED')
+           LIMIT 1`,
+          [input.spaceId],
+        );
+        if (existingActive.rows[0]) {
+          throw new AppError(
+            409,
+            'SESSION_ALREADY_ACTIVE',
+            'This Space already has an active voice session.',
+          );
+        }
+      }
+
+      const maxSpeakers = SESSION_MICROPHONE_SEAT_COUNT;
+      const maxParticipants = SESSION_MAX_PARTICIPANTS;
+      const hostLeavePolicy = input.hostLeavePolicy ?? space.default_host_leave_policy;
+
+      const insSess = await client.query<{ id: string; livekit_room_name: string }>(
+        `INSERT INTO voice_sessions (
+           space_id, host_user_id, started_by_user_id, title, status,
+           max_speakers, max_participants, host_leave_policy, single_active_enforce,
+           participant_count, started_at, live_at
+         )
+         VALUES ($1, $2, $2, $3, 'OPEN', $4, $5, $6, $7, 1, now(), now())
+         RETURNING id, livekit_room_name`,
+        [
+          input.spaceId,
+          input.starterUserId,
+          input.title?.trim() ?? space.name,
+          maxSpeakers,
+          maxParticipants,
+          hostLeavePolicy,
+          !space.allow_multiple_active_sessions,
+        ],
+      );
+      sessionId = insSess.rows[0]!.id;
+      const livekitRoomName = insSess.rows[0]!.livekit_room_name;
+
+      // Materialize speaker seats atomically
+      await client.query(
+        `INSERT INTO session_seats (session_id, seat_number)
+         SELECT $1, gs.n::SMALLINT
+         FROM generate_series(0, $2::int - 1) AS gs(n)`,
+        [sessionId, maxSpeakers],
+      );
+
+      const lkIdentity = generateOpaqueParticipantIdentity();
+      const partRes = await client.query<{ id: string }>(
+        `INSERT INTO session_participants (
+           session_id, space_id, user_id, role, status, connection_state,
+           livekit_identity, is_muted, last_seen_at
+         )
+         VALUES ($1, $2, $3, 'HOST', 'JOINED', 'CONNECTED', $4, FALSE, now())
+         RETURNING id`,
+        [sessionId, input.spaceId, input.starterUserId, lkIdentity],
+      );
+      const hostPartId = partRes.rows[0]!.id;
+
+      await client.query(
+        `UPDATE session_seats
+         SET occupant_user_id = $2, occupant_participant_id = $3, assigned_at = now(), updated_at = now()
+         WHERE session_id = $1 AND seat_number = 0`,
+        [sessionId, input.starterUserId, hostPartId],
+      );
+
+      const createdEvtId = await recordSessionEventTx(client, {
+        sessionId,
+        spaceId: input.spaceId,
+        actorId: input.starterUserId,
+        eventType: 'session.created',
+        sessionVersion: 1,
+        metadata: { maxSpeakers, maxParticipants, livekitRoomName },
+      });
+      const startedEvtId = await recordSessionEventTx(client, {
+        sessionId,
+        spaceId: input.spaceId,
+        actorId: input.starterUserId,
+        eventType: 'session.started',
+        sessionVersion: 1,
+        metadata: { hostUserId: input.starterUserId },
+      });
+
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sessionId,
+        spaceId: input.spaceId,
+        sessionId,
+        eventType: 'livekit.ensure_room',
+        targetUserId: input.starterUserId,
+        targetIdentity: lkIdentity,
+        payload: { livekitRoomName, maxParticipants },
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sessionId,
+        spaceId: input.spaceId,
+        sessionId,
+        eventType: 'ws.session.created',
+        payload: { eventId: createdEvtId, actorId: input.starterUserId, version: 1, sessionId },
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sessionId,
+        spaceId: input.spaceId,
+        sessionId,
+        eventType: 'ws.session.started',
+        payload: {
+          eventId: startedEvtId,
+          actorId: input.starterUserId,
+          version: 1,
+          sessionId,
+          hostUserId: input.starterUserId,
+        },
+      });
+
+      if (input.idempotencyKey) {
+        await client.query(
+          `INSERT INTO api_idempotency_keys (user_id, scope, idempotency_key, resource_id, response_payload)
+           VALUES ($1, 'start_session', $2, $3, $4::jsonb)
+           ON CONFLICT (user_id, scope, idempotency_key) DO NOTHING`,
+          [input.starterUserId, input.idempotencyKey, sessionId, JSON.stringify({ sessionId })],
+        );
+      }
+    });
+  } catch (error) {
+    mapPgError(error, {
+      uq_voice_sessions_one_active_per_space: {
+        code: 'SESSION_ALREADY_ACTIVE',
+        message: 'This Space already has an active voice session.',
+      },
+    });
+  }
+
+  const detail = await getSessionDetail(pool, sessionId, input.starterUserId);
+  if (!detail) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+  return detail;
+}
+
+export async function listSpaceSessions(
+  db: SqlExecutor,
+  spaceId: string,
+  viewerUserId: string,
+  options: { cursor?: string; limit?: number } = {},
+): Promise<{ sessions: VoiceSessionSummary[]; nextCursor: string | null }> {
+  const spaceCheck = await db.query<{ visibility: SpaceVisibility }>(
+    `SELECT visibility FROM spaces WHERE id = $1`,
+    [spaceId],
+  );
+  const sp = spaceCheck.rows[0];
+  if (!sp) throw new AppError(404, 'SPACE_NOT_FOUND', 'Space not found.');
+  const member = await getSpaceMembershipRow(db, spaceId, viewerUserId);
+  if (member.isBanned) throw new AppError(403, 'SPACE_BANNED', 'You are banned from this Space.');
+  if (sp.visibility !== 'PUBLIC' && !member.role) {
+    throw new AppError(403, 'PRIVATE_SPACE_FORBIDDEN', 'Only members can inspect sessions in this Space.');
+  }
+
+  const limit = clampPageLimit(options.limit, 15, 50);
+  const cursor = decodeCursor(options.cursor);
+  const params: unknown[] = [spaceId, limit + 1];
+  let cursorSql = '';
+  if (cursor) {
+    params.push(new Date(cursor.ts), cursor.id);
+    cursorSql = `AND (vs.created_at, vs.id) < ($3::timestamptz, $4::uuid)`;
+  }
+
+  const res = await db.query<SessionRow>(
+    `SELECT vs.id, vs.space_id, vs.legacy_room_id, vs.title, vs.status, vs.livekit_room_name,
+            vs.host_user_id, vs.started_by_user_id, vs.max_speakers, vs.max_participants,
+            vs.host_leave_policy, vs.participant_count, vs.version, vs.started_at, vs.live_at,
+            vs.last_activity_at, vs.ended_at, vs.created_at,
+            (SELECT COUNT(*)::INT FROM session_seats ss WHERE ss.session_id = vs.id AND ss.occupant_user_id IS NOT NULL) AS speaker_count
+     FROM voice_sessions vs
+     WHERE vs.space_id = $1 ${cursorSql}
+     ORDER BY vs.created_at DESC, vs.id DESC
+     LIMIT $2`,
+    params,
+  );
+
+  const hasMore = res.rows.length > limit;
+  const rows = hasMore ? res.rows.slice(0, limit) : res.rows;
+  const last = rows[rows.length - 1];
+  return {
+    sessions: rows.map(toSessionSummary),
+    nextCursor: hasMore && last ? encodeCursor({ ts: last.created_at.toISOString(), id: last.id }) : null,
+  };
+}
+
+export async function getActiveSessionForSpace(
+  db: SqlExecutor,
+  spaceId: string,
+  viewerUserId: string,
+): Promise<VoiceSessionDetail | null> {
+  const spaceCheck = await db.query<{ visibility: SpaceVisibility }>(
+    `SELECT visibility FROM spaces WHERE id = $1`,
+    [spaceId],
+  );
+  const sp = spaceCheck.rows[0];
+  if (!sp) throw new AppError(404, 'SPACE_NOT_FOUND', 'Space not found.');
+  const member = await getSpaceMembershipRow(db, spaceId, viewerUserId);
+  if (member.isBanned) throw new AppError(403, 'SPACE_BANNED', 'You are banned from this Space.');
+  if (sp.visibility !== 'PUBLIC' && !member.role) {
+    throw new AppError(403, 'PRIVATE_SPACE_FORBIDDEN', 'Only members can inspect sessions in this Space.');
+  }
+
+  const res = await db.query<{ id: string }>(
+    `SELECT id FROM voice_sessions
+     WHERE space_id = $1 AND status IN ('CREATED', 'OPEN', 'LIVE', 'EMPTY', 'SUSPENDED')
+     ORDER BY created_at DESC LIMIT 1`,
+    [spaceId],
+  );
+  if (!res.rows[0]) return null;
+  return getSessionDetail(db, res.rows[0].id, viewerUserId);
+}
+
+
+export async function joinVoiceSession(
+  pool: Pool,
+  sessionId: string,
+  userId: string,
+  options: { idempotencyKey?: string } = {},
+): Promise<{
+  session: VoiceSessionDetail;
+  participantIdentity: string;
+  role: VoiceSessionRole;
+}> {
+  let participantIdentity = '';
+  let assignedRole: VoiceSessionRole = 'LISTENER';
+
+  try {
+    await withTransaction(pool, async (client) => {
+      // 1. Lock and fetch the session.
+      const sessRes = await client.query<{
+        id: string;
+        space_id: string;
+        status: VoiceSessionStatus;
+        host_user_id: string;
+        max_participants: number;
+        livekit_room_name: string;
+        space_status: SpaceStatus;
+        space_type: SpaceType;
+        space_visibility: SpaceVisibility;
+        space_owner_id: string;
+        space_settings: Record<string, unknown> | null;
+      }>(
+        `SELECT
+           vs.id,
+           vs.space_id,
+           vs.status,
+           vs.host_user_id,
+           vs.max_participants,
+           vs.livekit_room_name,
+           sp.status AS space_status,
+           sp.space_type,
+           sp.visibility AS space_visibility,
+           sp.owner_user_id AS space_owner_id,
+           sp.settings AS space_settings
+         FROM voice_sessions vs
+         JOIN spaces sp ON sp.id = vs.space_id
+         WHERE vs.id = $1
+         FOR UPDATE OF vs`,
+        [sessionId],
+      );
+
+      const sess = sessRes.rows[0];
+
+      if (!sess) {
+        throw new AppError(
+          404,
+          'SESSION_NOT_FOUND',
+          'Voice session not found.',
+        );
+      }
+
+      if (sess.space_status !== 'ACTIVE') {
+        throw new AppError(
+          409,
+          'SPACE_NOT_ACTIVE',
+          'This Space is not active.',
+        );
+      }
+
+      if (sess.status === 'CLOSED') {
+        throw new AppError(
+          410,
+          'SESSION_ENDED',
+          'This voice session has ended.',
+        );
+      }
+
+      if (sess.status === 'SUSPENDED') {
+        throw new AppError(
+          409,
+          'SESSION_SUSPENDED',
+          'This voice session is temporarily suspended.',
+        );
+      }
+
+      // 2. Fetch account, membership, ban and block information
+      // in one PostgreSQL query.
+      const accessRes = await client.query<{
+        account_status: string;
+        member_status: string | null;
+        is_banned: boolean;
+        is_blocked: boolean;
+      }>(
+        `SELECT
+           u.status AS account_status,
+           sm.status AS member_status,
+
+           COALESCE(
+             sm.status = 'BANNED'
+             AND (
+               sm.ban_expires_at IS NULL
+               OR sm.ban_expires_at > now()
+             ),
+             FALSE
+           ) AS is_banned,
+
+           CASE
+             WHEN $1 = $2 THEN FALSE
+             ELSE EXISTS (
+               SELECT 1
+               FROM user_blocks b
+               WHERE
+                 (b.blocker_user_id = $1 AND b.blocked_user_id = $2)
+                 OR
+                 (b.blocker_user_id = $2 AND b.blocked_user_id = $1)
+             )
+           END AS is_blocked
+
+         FROM users u
+
+         LEFT JOIN LATERAL (
+           SELECT
+             status,
+             ban_expires_at
+           FROM space_members
+           WHERE space_id = $3
+             AND user_id = $1
+           ORDER BY
+             (status = 'ACTIVE') DESC,
+             updated_at DESC
+           LIMIT 1
+         ) sm ON TRUE
+
+         WHERE u.id = $1`,
+        [userId, sess.space_owner_id, sess.space_id],
+      );
+
+      const access = accessRes.rows[0];
+
+      if (!access || access.account_status !== 'active') {
+        throw new AppError(
+          403,
+          'ACCOUNT_RESTRICTED',
+          'Your account cannot join voice sessions.',
+        );
+      }
+
+      if (access.is_blocked) {
+        throw new AppError(
+          403,
+          'SPACE_BLOCKED',
+          'You cannot join sessions in this Space.',
+        );
+      }
+
+      if (access.is_banned) {
+        throw new AppError(
+          403,
+          'SPACE_BANNED',
+          'You are banned from this Space.',
+        );
+      }
+
+      const spaceMember = {
+        status: access.member_status,
+        isBanned: access.is_banned,
+      };
+
+      // 3. Guest and membership permissions.
+      const allowGuest =
+        typeof sess.space_settings?.allowGuestSessionJoin === 'boolean'
+          ? sess.space_settings.allowGuestSessionJoin
+          : sess.space_type === 'PUBLIC_PARTY';
+
+      if (
+        sess.space_visibility !== 'PUBLIC' &&
+        spaceMember.status !== 'ACTIVE'
+      ) {
+        throw new AppError(
+          403,
+          'PRIVATE_SPACE_FORBIDDEN',
+          'Join the Space first before entering its voice sessions.',
+        );
+      }
+
+      if (
+        sess.space_visibility === 'PUBLIC' &&
+        spaceMember.status !== 'ACTIVE' &&
+        !allowGuest
+      ) {
+        throw new AppError(
+          403,
+          'SPACE_MEMBERSHIP_REQUIRED',
+          'Become a Space member before joining its live voice sessions.',
+        );
+      }
+
+      // 4. Reconnect existing participant.
+      // UPDATE ... RETURNING replaces the previous SELECT + UPDATE.
+      const existingPart = await client.query<{
+        id: string;
+        role: VoiceSessionRole;
+        livekit_identity: string;
+      }>(
+        `UPDATE session_participants
+         SET
+           status = 'JOINED',
+           connection_state = 'CONNECTED',
+           disconnected_at = NULL,
+           reconnect_grace_expires_at = NULL,
+           last_seen_at = now(),
+           updated_at = now()
+         WHERE session_id = $1
+           AND user_id = $2
+           AND ${ACTIVE_SESSION_PREDICATE}
+         RETURNING id, role, livekit_identity`,
+        [sessionId, userId],
+      );
+
+      if (existingPart.rows[0]) {
+        const prev = existingPart.rows[0];
+
+        participantIdentity = prev.livekit_identity;
+        assignedRole = prev.role;
+
+        if (
+          sess.status === 'EMPTY' ||
+          sess.status === 'CREATED' ||
+          sess.status === 'OPEN'
+        ) {
+          assertValidSessionTransition(sess.status, 'LIVE');
+
+          await client.query(
+            `UPDATE voice_sessions
+             SET
+               status = 'LIVE',
+               empty_since_at = NULL,
+               live_at = COALESCE(live_at, now()),
+               last_activity_at = now(),
+               updated_at = now()
+             WHERE id = $1`,
+            [sessionId],
+          );
+        }
+
+        return;
+      }
+
+      // 5. Check participant capacity.
+      const activeCntRes = await client.query<{ cnt: number }>(
+        `SELECT COUNT(*)::INT AS cnt
+         FROM session_participants
+         WHERE session_id = $1
+           AND ${ACTIVE_SESSION_PREDICATE}`,
+        [sessionId],
+      );
+
+      if ((activeCntRes.rows[0]?.cnt ?? 0) >= sess.max_participants) {
+        throw new AppError(
+          409,
+          'SESSION_FULL',
+          'This voice session has reached participant capacity.',
+        );
+      }
+
+      // 6. Assign participant role and generate LiveKit identity.
+      assignedRole =
+        sess.host_user_id === userId ? 'HOST' : 'LISTENER';
+
+      participantIdentity = generateOpaqueParticipantIdentity();
+
+      // 7. Insert new participant.
+      const partRes = await client.query<{ id: string }>(
+        `INSERT INTO session_participants (
+           session_id,
+           space_id,
+           user_id,
+           role,
+           status,
+           connection_state,
+           livekit_identity,
+           is_muted,
+           last_seen_at
+         )
+         VALUES (
+           $1,
+           $2,
+           $3,
+           $4,
+           'JOINED',
+           'CONNECTED',
+           $5,
+           $6,
+           now()
+         )
+         RETURNING id`,
+        [
+          sessionId,
+          sess.space_id,
+          userId,
+          assignedRole,
+          participantIdentity,
+          assignedRole === 'LISTENER',
+        ],
+      );
+
+      const partId = partRes.rows[0]!.id;
+
+      // 8. Assign host seat when applicable.
+      if (assignedRole === 'HOST') {
+        await client.query(
+          `UPDATE session_seats
+           SET
+             occupant_user_id = $2,
+             occupant_participant_id = $3,
+             assigned_at = now(),
+             updated_at = now()
+           WHERE session_id = $1
+             AND seat_number = 0
+             AND occupant_user_id IS NULL`,
+          [sessionId, userId, partId],
+        );
+      }
+
+      // 9. Move session to LIVE.
+      if (
+        sess.status === 'CREATED' ||
+        sess.status === 'OPEN' ||
+        sess.status === 'EMPTY'
+      ) {
+        assertValidSessionTransition(sess.status, 'LIVE');
+
+        await client.query(
+          `UPDATE voice_sessions
+           SET
+             status = 'LIVE',
+             empty_since_at = NULL,
+             live_at = COALESCE(live_at, now())
+           WHERE id = $1`,
+          [sessionId],
+        );
+      }
+
+      // 10. Synchronize participant count and session version.
+      const count = await syncSessionParticipantCountTx(
+        client,
+        sessionId,
+      );
+
+      const version = await bumpSessionVersionTx(
+        client,
+        sessionId,
+      );
+
+      // 11. Record participant-joined event.
+      const evtId = await recordSessionEventTx(client, {
+        sessionId,
+        spaceId: sess.space_id,
+        actorId: userId,
+        targetUserId: userId,
+        eventType: 'session.participant.joined',
+        sessionVersion: version,
+        metadata: {
+          role: assignedRole,
+          participantCount: count,
+        },
+      });
+
+      // 12. Queue LiveKit room creation.
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sessionId,
+        spaceId: sess.space_id,
+        sessionId,
+        eventType: 'livekit.ensure_room',
+        targetUserId: userId,
+        targetIdentity: participantIdentity,
+        payload: {
+          livekitRoomName: sess.livekit_room_name,
+          maxParticipants: sess.max_participants,
+        },
+      });
+
+      // 13. Queue participant-joined WebSocket event.
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sessionId,
+        spaceId: sess.space_id,
+        sessionId,
+        eventType: 'ws.session.participant.joined',
+        targetUserId: userId,
+        payload: {
+          eventId: evtId,
+          actorId: userId,
+          version,
+          participantId: userId,
+          role: assignedRole,
+          participantCount: count,
+        },
+      });
+
+      // 14. Queue participant-count WebSocket event.
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sessionId,
+        spaceId: sess.space_id,
+        sessionId,
+        eventType: 'ws.session.participants_count_changed',
+        payload: {
+          version,
+          participantCount: count,
+        },
+      });
+
+      // 15. Store idempotency key when provided.
+      if (options.idempotencyKey) {
+        await client.query(
+          `INSERT INTO api_idempotency_keys (
+             user_id,
+             scope,
+             idempotency_key,
+             resource_id,
+             response_payload
+           )
+           VALUES (
+             $1,
+             'join_session',
+             $2,
+             $3,
+             $4::jsonb
+           )
+           ON CONFLICT (user_id, scope, idempotency_key)
+           DO NOTHING`,
+          [
+            userId,
+            options.idempotencyKey,
+            sessionId,
+            JSON.stringify({
+              sessionId,
+              role: assignedRole,
+            }),
+          ],
+        );
+      }
+    });
+  } catch (error) {
+    mapPgError(error);
+  }
+
+  // 16. Fetch final session details after transaction commits.
+  const detail = await getSessionDetail(
+    pool,
+    sessionId,
+    userId,
+  );
+
+  if (!detail) {
+    throw new AppError(
+      404,
+      'SESSION_NOT_FOUND',
+      'Voice session not found.',
+    );
+  }
+
+  return {
+    session: detail,
+    participantIdentity,
+    role: assignedRole,
+  };
+}
+
+export async function leaveVoiceSession(
+  pool: Pool,
+  sessionId: string,
+  userId: string,
+): Promise<{
+  spaceId: string;
+  sessionEnded: boolean;
+  emptyTransitioned: boolean;
+  livekitRoomName: string;
+  leavingIdentity: string | null;
+  newHostUserId: string | null;
+  newHostIdentity: string | null;
+  participantCount: number;
+  version: number;
+}> {
+  return withTransaction(pool, async (client) => {
+    const sessRes = await client.query<{
+      id: string;
+      space_id: string;
+      status: VoiceSessionStatus;
+      host_user_id: string;
+      host_leave_policy: HostLeavePolicy;
+      livekit_room_name: string;
+      version: string | number;
+    }>(
+      `SELECT id, space_id, status, host_user_id, host_leave_policy, livekit_room_name, version
+       FROM voice_sessions
+       WHERE id = $1
+       FOR UPDATE`,
+      [sessionId],
+    );
+    const sess = sessRes.rows[0];
+    if (!sess) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+    if (sess.status === 'CLOSED') {
+      return {
+        spaceId: sess.space_id,
+        sessionEnded: true,
+        emptyTransitioned: false,
+        livekitRoomName: sess.livekit_room_name,
+        leavingIdentity: null,
+        newHostUserId: null,
+        newHostIdentity: null,
+        participantCount: 0,
+        version: Number(sess.version),
+      };
+    }
+
+    const partRes = await client.query<{
+      id: string;
+      role: VoiceSessionRole;
+      livekit_identity: string;
+    }>(
+      `SELECT id, role, livekit_identity
+       FROM session_participants
+       WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}
+       FOR UPDATE`,
+      [sessionId, userId],
+    );
+    const part = partRes.rows[0];
+    if (!part) {
+      // Idempotent leave handling
+      return {
+        spaceId: sess.space_id,
+        sessionEnded: false,
+        emptyTransitioned: sess.status === 'EMPTY',
+        livekitRoomName: sess.livekit_room_name,
+        leavingIdentity: null,
+        newHostUserId: null,
+        newHostIdentity: null,
+        participantCount: 0,
+        version: Number(sess.version),
+      };
+    }
+
+    await client.query(
+      `UPDATE session_participants
+       SET status = 'LEFT', connection_state = 'DISCONNECTED', left_at = now(), updated_at = now()
+       WHERE id = $1`,
+      [part.id],
+    );
+
+    await client.query(
+      `UPDATE session_seats
+       SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
+       WHERE session_id = $1 AND occupant_user_id = $2`,
+      [sessionId, userId],
+    );
+
+    await client.query(
+      `UPDATE session_speaker_requests
+       SET status = 'CANCELLED', updated_at = now()
+       WHERE session_id = $1 AND user_id = $2 AND status = 'PENDING'`,
+      [sessionId, userId],
+    );
+
+    let sessionEnded = false;
+    let emptyTransitioned = false;
+    let newHostUserId: string | null = null;
+    let newHostIdentity: string | null = null;
+
+    const wasHost = part.role === 'HOST' || sess.host_user_id === userId;
+    if (wasHost && sess.host_leave_policy === 'end') {
+      sessionEnded = true;
+      await client.query(
+        `UPDATE voice_sessions
+         SET status = 'CLOSED', ended_at = now(), ended_by_user_id = $2, ended_reason = 'host_left',
+             participant_count = 0, version = version + 1, updated_at = now()
+         WHERE id = $1`,
+        [sessionId, userId],
+      );
+      await client.query(
+        `UPDATE session_participants
+         SET status = 'ENDED', connection_state = 'DISCONNECTED', left_at = now(), updated_at = now()
+         WHERE session_id = $1 AND left_at IS NULL`,
+        [sessionId],
+      );
+      await client.query(
+        `UPDATE session_seats
+         SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
+         WHERE session_id = $1 AND occupant_user_id IS NOT NULL`,
+        [sessionId],
+      );
+      await client.query(
+        `UPDATE session_speaker_requests
+         SET status = 'CANCELLED', updated_at = now()
+         WHERE session_id = $1 AND status = 'PENDING'`,
+        [sessionId],
+      );
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sessionId,
+        spaceId: sess.space_id,
+        sessionId,
+        eventType: 'livekit.delete_room',
+        payload: { livekitRoomName: sess.livekit_room_name },
+      });
+    } else if (wasHost) {
+      const successorRes = await client.query<{
+        id: string;
+        user_id: string;
+        livekit_identity: string;
+      }>(
+        `SELECT id, user_id, livekit_identity
+         FROM session_participants
+         WHERE session_id = $1 AND ${ACTIVE_SESSION_PREDICATE}
+         ORDER BY
+           CASE role WHEN 'CO_HOST' THEN 1 WHEN 'MODERATOR' THEN 2 WHEN 'SPEAKER' THEN 3 ELSE 4 END ASC,
+           joined_at ASC
+         LIMIT 1
+         FOR UPDATE`,
+        [sessionId],
+      );
+      const nextHost = successorRes.rows[0];
+      if (nextHost) {
+        newHostUserId = nextHost.user_id;
+        newHostIdentity = nextHost.livekit_identity;
+        await client.query(
+          `UPDATE session_participants
+           SET role = 'HOST', is_muted = FALSE, role_updated_at = now(), role_updated_by = $2, updated_at = now()
+           WHERE id = $1`,
+          [nextHost.id, userId],
+        );
+        await client.query(
+          `UPDATE voice_sessions SET host_user_id = $2, updated_at = now() WHERE id = $1`,
+          [sessionId, nextHost.user_id],
+        );
+        // Move next host onto seat 0 if free and they don't already hold a seat
+        const heldSeat = await client.query<{ id: string }>(
+          `SELECT id FROM session_seats WHERE session_id = $1 AND occupant_user_id = $2`,
+          [sessionId, nextHost.user_id],
+        );
+        if ((heldSeat.rowCount ?? 0) === 0) {
+          await client.query(
+            `UPDATE session_seats
+             SET occupant_user_id = $2, occupant_participant_id = $3, assigned_at = now(), updated_at = now()
+             WHERE session_id = $1 AND seat_number = 0 AND occupant_user_id IS NULL`,
+            [sessionId, nextHost.user_id, nextHost.id],
+          );
+        }
+        await enqueueRoom2OutboxTx(client, {
+          aggregateType: 'SESSION',
+          aggregateId: sessionId,
+          spaceId: sess.space_id,
+          sessionId,
+          eventType: 'livekit.update_participant',
+          targetUserId: nextHost.user_id,
+          targetIdentity: nextHost.livekit_identity,
+          payload: {
+            livekitRoomName: sess.livekit_room_name,
+            identity: nextHost.livekit_identity,
+            role: 'HOST',
+          },
+        });
+      }
+    }
+
+    const remainingCount = sessionEnded ? 0 : await syncSessionParticipantCountTx(client, sessionId);
+    if (!sessionEnded && remainingCount === 0) {
+      emptyTransitioned = true;
+      await client.query(
+        `UPDATE voice_sessions SET status = 'EMPTY', empty_since_at = now() WHERE id = $1`,
+        [sessionId],
+      );
+    }
+
+    const version = await bumpSessionVersionTx(client, sessionId);
+    const leftEvt = await recordSessionEventTx(client, {
+      sessionId,
+      spaceId: sess.space_id,
+      actorId: userId,
+      targetUserId: userId,
+      eventType: 'session.participant.left',
+      sessionVersion: version,
+      metadata: { participantCount: remainingCount },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: sessionId,
+      spaceId: sess.space_id,
+      sessionId,
+      eventType: 'livekit.remove_participant',
+      targetUserId: userId,
+      targetIdentity: part.livekit_identity,
+      payload: { livekitRoomName: sess.livekit_room_name, identity: part.livekit_identity },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: sessionId,
+      spaceId: sess.space_id,
+      sessionId,
+      eventType: 'ws.session.participant.left',
+      targetUserId: userId,
+      payload: {
+        eventId: leftEvt,
+        actorId: userId,
+        version,
+        participantId: userId,
+        participantCount: remainingCount,
+      },
+    });
+
+    if (newHostUserId) {
+      const hostEvt = await recordSessionEventTx(client, {
+        sessionId,
+        spaceId: sess.space_id,
+        actorId: userId,
+        targetUserId: newHostUserId,
+        eventType: 'session.host.changed',
+        sessionVersion: version,
+        metadata: { previousHostUserId: userId, newHostUserId },
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sessionId,
+        spaceId: sess.space_id,
+        sessionId,
+        eventType: 'ws.session.host.changed',
+        targetUserId: newHostUserId,
+        payload: {
+          eventId: hostEvt,
+          actorId: userId,
+          version,
+          previousHostUserId: userId,
+          newHostUserId,
+        },
+      });
+    }
+
+    if (emptyTransitioned) {
+      const empEvt = await recordSessionEventTx(client, {
+        sessionId,
+        spaceId: sess.space_id,
+        actorId: userId,
+        eventType: 'session.empty',
+        sessionVersion: version,
+        metadata: {},
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sessionId,
+        spaceId: sess.space_id,
+        sessionId,
+        eventType: 'ws.session.empty',
+        payload: { eventId: empEvt, actorId: userId, version, sessionId },
+      });
+    }
+
+    if (sessionEnded) {
+      const endEvt = await recordSessionEventTx(client, {
+        sessionId,
+        spaceId: sess.space_id,
+        actorId: userId,
+        eventType: 'session.ended',
+        sessionVersion: version,
+        metadata: { reason: 'host_left' },
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sessionId,
+        spaceId: sess.space_id,
+        sessionId,
+        eventType: 'ws.session.ended',
+        payload: { eventId: endEvt, actorId: userId, version, sessionId, reason: 'host_left' },
+      });
+    }
+
+    return {
+      spaceId: sess.space_id,
+      sessionEnded,
+      emptyTransitioned,
+      livekitRoomName: sess.livekit_room_name,
+      leavingIdentity: part.livekit_identity,
+      newHostUserId,
+      newHostIdentity,
+      participantCount: remainingCount,
+      version,
+    };
+  });
+}
+
+export async function endVoiceSession(
+  pool: Pool,
+  sessionId: string,
+  actorUserId: string,
+  reason = 'ended_by_host',
+): Promise<{ session: VoiceSessionDetail; livekitRoomName: string }> {
+  let livekitRoomName = '';
+  await withTransaction(pool, async (client) => {
+    const sessRes = await client.query<{
+      id: string;
+      space_id: string;
+      status: VoiceSessionStatus;
+      livekit_room_name: string;
+    }>(
+      `SELECT id, space_id, status, livekit_room_name
+       FROM voice_sessions WHERE id = $1 FOR UPDATE`,
+      [sessionId],
+    );
+    const sess = sessRes.rows[0];
+    if (!sess) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+    livekitRoomName = sess.livekit_room_name;
+
+    const spaceMember = await getSpaceMembershipRow(client, sess.space_id, actorUserId);
+    const partRes = await client.query<{ role: VoiceSessionRole }>(
+      `SELECT role FROM session_participants
+       WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+      [sessionId, actorUserId],
+    );
+    const sessRole = partRes.rows[0]?.role ?? null;
+    assertSessionPermission(
+      sessRole,
+      spaceMember.role,
+      'space.session.end',
+      'Only the session host, co-host, or Space owner/admin can end this session.',
+    );
+
+    if (sess.status === 'CLOSED') {
+      throw new AppError(409, 'SESSION_ALREADY_ENDED', 'This voice session has already ended.');
+    }
+
+    const vRes = await client.query<{ version: string | number }>(
+      `UPDATE voice_sessions
+       SET status = 'CLOSED',
+           ended_at = now(),
+           ended_by_user_id = $2,
+           ended_reason = $3,
+           participant_count = 0,
+           version = version + 1,
+           last_activity_at = now(),
+           updated_at = now()
+       WHERE id = $1
+       RETURNING version`,
+      [sessionId, actorUserId, reason],
+    );
+    const version = Number(vRes.rows[0]?.version ?? 1);
+
+    await client.query(
+      `UPDATE session_participants
+       SET status = 'ENDED', connection_state = 'DISCONNECTED', left_at = now(), updated_at = now()
+       WHERE session_id = $1 AND left_at IS NULL`,
+      [sessionId],
+    );
+    await client.query(
+      `UPDATE session_seats
+       SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
+       WHERE session_id = $1 AND occupant_user_id IS NOT NULL`,
+      [sessionId],
+    );
+    await client.query(
+      `UPDATE session_speaker_requests
+       SET status = 'CANCELLED', updated_at = now()
+       WHERE session_id = $1 AND status = 'PENDING'`,
+      [sessionId],
+    );
+
+    const evtId = await recordSessionEventTx(client, {
+      sessionId,
+      spaceId: sess.space_id,
+      actorId: actorUserId,
+      eventType: 'session.ended',
+      sessionVersion: version,
+      metadata: { reason, endedByUserId: actorUserId },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: sessionId,
+      spaceId: sess.space_id,
+      sessionId,
+      eventType: 'livekit.delete_room',
+      payload: { livekitRoomName: sess.livekit_room_name },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: sessionId,
+      spaceId: sess.space_id,
+      sessionId,
+      eventType: 'ws.session.ended',
+      payload: {
+        eventId: evtId,
+        actorId: actorUserId,
+        version,
+        sessionId,
+        spaceId: sess.space_id,
+        reason,
+      },
+    });
+  });
+
+  const detail = await getSessionDetail(pool, sessionId, actorUserId);
+  if (!detail) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+  return { session: detail, livekitRoomName };
+}
+
+export async function authorizeSessionLiveKitMember(
+  db: SqlExecutor,
+  sessionId: string,
+  userId: string,
+): Promise<{
+  sessionId: string;
+  spaceId: string;
+  livekitRoomName: string;
+  participantIdentity: string;
+  username: string;
+  role: VoiceSessionRole;
+}> {
+  const res = await db.query<{
+    session_id: string;
+    space_id: string;
+    session_status: VoiceSessionStatus;
+    space_status: SpaceStatus;
+    livekit_room_name: string;
+    livekit_identity: string;
+    username: string | null;
+    user_status: string;
+    role: VoiceSessionRole;
+  }>(
+    `SELECT vs.id AS session_id, vs.space_id, vs.status AS session_status,
+            s.status AS space_status, vs.livekit_room_name,
+            sp.livekit_identity, u.username, u.status AS user_status, sp.role
+     FROM voice_sessions vs
+     JOIN spaces s ON s.id = vs.space_id
+     JOIN users u ON u.id = $2
+     LEFT JOIN session_participants sp
+       ON sp.session_id = vs.id AND sp.user_id = $2 AND ${ACTIVE_SESSION_SP_PREDICATE}
+     WHERE vs.id = $1`,
+    [sessionId, userId],
+  );
+  const row = res.rows[0];
+  if (!row) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+  if (row.user_status !== 'active') {
+    throw new AppError(403, 'ACCOUNT_RESTRICTED', 'Your account cannot connect to LiveKit.');
+  }
+  if (row.space_status !== 'ACTIVE') {
+    throw new AppError(409, 'SPACE_NOT_ACTIVE', 'This Space is not active.');
+  }
+  if (row.session_status === 'CLOSED') {
+    throw new AppError(410, 'SESSION_ENDED', 'This voice session has ended.');
+  }
+  if (row.session_status === 'SUSPENDED') {
+    throw new AppError(409, 'SESSION_SUSPENDED', 'This voice session is temporarily suspended.');
+  }
+
+  const spaceMember = await getSpaceMembershipRow(db, row.space_id, userId);
+  if (spaceMember.isBanned) {
+    throw new AppError(403, 'SPACE_BANNED', 'You have been removed from this Space.');
+  }
+  if (!row.livekit_identity || !row.role) {
+    throw new AppError(403, 'NOT_SESSION_PARTICIPANT', 'Join the voice session before requesting an audio token.');
+  }
+
+  return {
+    sessionId: row.session_id,
+    spaceId: row.space_id,
+    livekitRoomName: row.livekit_room_name,
+    participantIdentity: row.livekit_identity,
+    username: row.username ?? 'user',
+    role: row.role,
+  };
+}
+
+export async function mutateSessionParticipantRoleTx(
+  pool: Pool,
+  input: {
+    sessionId: string;
+    actorUserId: string;
+    targetUserId: string;
+    nextRole: VoiceSessionRole;
+    operationKey?: string;
+  },
+): Promise<{
+  spaceId: string;
+  livekitRoomName: string;
+  targetIdentity: string;
+  previousRole: VoiceSessionRole;
+  previousMuted: boolean;
+  nextRole: VoiceSessionRole;
+  seatNumber: number | null;
+  version: number;
+}> {
+  return withTransaction(pool, async (client) => {
+    const sessRes = await client.query<{
+      id: string;
+      space_id: string;
+      status: VoiceSessionStatus;
+      max_speakers: number;
+      livekit_room_name: string;
+    }>(
+      `SELECT id, space_id, status, max_speakers, livekit_room_name
+       FROM voice_sessions WHERE id = $1 FOR UPDATE`,
+      [input.sessionId],
+    );
+    const sess = sessRes.rows[0];
+    if (!sess) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+    if (sess.status === 'CLOSED') {
+      throw new AppError(410, 'SESSION_ENDED', 'Cannot change roles in an ended session.');
+    }
+
+    const actorSpace = await getSpaceMembershipRow(client, sess.space_id, input.actorUserId);
+    const actorPart = await client.query<{ role: VoiceSessionRole }>(
+      `SELECT role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+      [input.sessionId, input.actorUserId],
+    );
+    const targetPart = await client.query<{
+      id: string;
+      role: VoiceSessionRole;
+      is_muted: boolean;
+      livekit_identity: string;
+    }>(
+      `SELECT id, role, is_muted, livekit_identity
+       FROM session_participants
+       WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}
+       FOR UPDATE`,
+      [input.sessionId, input.targetUserId],
+    );
+    const target = targetPart.rows[0];
+    if (!target) {
+      throw new AppError(404, 'PARTICIPANT_NOT_FOUND', 'Target user is not active in this session.');
+    }
+
+    const requiredPermission =
+      input.nextRole === 'SPEAKER'
+        ? 'session.speakers.promote'
+        : input.nextRole === 'LISTENER'
+          ? 'session.speakers.demote'
+          : input.nextRole === 'CO_HOST'
+            ? 'session.co_hosts.manage'
+            : input.nextRole === 'HOST'
+              ? 'session.host.transfer'
+              : 'session.participants.change_role';
+
+    assertCanModerateSessionTarget({
+      actorSessionRole: actorPart.rows[0]?.role ?? null,
+      actorSpaceRole: actorSpace.role,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      targetSessionRole: target.role,
+      requiredPermission,
+      nextRole: input.nextRole,
+    });
+
+    if (input.nextRole === 'HOST') {
+      // Demote current host to CO_HOST cleanly first so uq_session_participants_one_host holds
+      await client.query(
+        `UPDATE session_participants
+         SET role = 'CO_HOST', role_updated_at = now(), role_updated_by = $2, updated_at = now()
+         WHERE session_id = $1 AND role = 'HOST' AND ${ACTIVE_SESSION_PREDICATE}`,
+        [input.sessionId, input.actorUserId],
+      );
+      await client.query(
+        `UPDATE voice_sessions SET host_user_id = $2, updated_at = now() WHERE id = $1`,
+        [input.sessionId, input.targetUserId],
+      );
+    }
+
+    let seatNumber: number | null = null;
+    if (input.nextRole === 'LISTENER') {
+      await client.query(
+        `UPDATE session_seats
+         SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
+         WHERE session_id = $1 AND occupant_user_id = $2`,
+        [input.sessionId, input.targetUserId],
+      );
+    } else if (input.nextRole === 'SPEAKER' || input.nextRole === 'HOST' || input.nextRole === 'CO_HOST') {
+      const existingSeat = await client.query<{ seat_number: number }>(
+        `SELECT seat_number FROM session_seats WHERE session_id = $1 AND occupant_user_id = $2`,
+        [input.sessionId, input.targetUserId],
+      );
+      if (existingSeat.rows[0]) {
+        seatNumber = existingSeat.rows[0].seat_number;
+      } else {
+        const freeSeat = await client.query<{ id: string; seat_number: number }>(
+          `SELECT id, seat_number
+           FROM session_seats
+           WHERE session_id = $1
+             AND seat_number < $2
+             AND occupant_user_id IS NULL
+             AND is_locked = FALSE
+           ORDER BY seat_number ASC
+           LIMIT 1
+           FOR UPDATE SKIP LOCKED`,
+          [input.sessionId, sess.max_speakers],
+        );
+        if (!freeSeat.rows[0]) {
+          if (input.nextRole === 'SPEAKER') {
+            throw new AppError(409, 'SPEAKER_CAPACITY_REACHED', 'All speaker seats are currently occupied.');
+          }
+        } else {
+          seatNumber = freeSeat.rows[0].seat_number;
+          await client.query(
+            `UPDATE session_seats
+             SET occupant_user_id = $2, occupant_participant_id = $3, assigned_at = now(), updated_at = now()
+             WHERE id = $1`,
+            [freeSeat.rows[0].id, input.targetUserId, target.id],
+          );
+        }
+      }
+    }
+
+    const nextMuted = input.nextRole === 'LISTENER' ? true : false;
+    await client.query(
+      `UPDATE session_participants
+       SET role = $2, is_muted = $3, role_updated_at = now(), role_updated_by = $4, updated_at = now()
+       WHERE id = $1`,
+      [target.id, input.nextRole, nextMuted, input.actorUserId],
+    );
+
+    const version = await bumpSessionVersionTx(client, input.sessionId);
+    const evtName =
+      input.nextRole === 'HOST'
+        ? 'session.host.changed'
+        : input.nextRole === 'SPEAKER'
+          ? 'session.speaker.promoted'
+          : input.nextRole === 'LISTENER' && target.role === 'SPEAKER'
+            ? 'session.speaker.demoted'
+            : 'session.participant.role_changed';
+
+    const evtId = await recordSessionEventTx(client, {
+      sessionId: input.sessionId,
+      spaceId: sess.space_id,
+      actorId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      eventType: evtName,
+      sessionVersion: version,
+      metadata: { previousRole: target.role, nextRole: input.nextRole, seatNumber },
+    });
+    await recordModerationActionTx(client, {
+      scopeType: 'SESSION',
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      action: `role:${input.nextRole}`,
+      metadata: { previousRole: target.role, seatNumber },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: input.sessionId,
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      eventType: 'livekit.update_participant',
+      targetUserId: input.targetUserId,
+      targetIdentity: target.livekit_identity,
+      operationKey: input.operationKey ?? null,
+      payload: {
+        livekitRoomName: sess.livekit_room_name,
+        identity: target.livekit_identity,
+        role: input.nextRole,
+      },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: input.sessionId,
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      eventType: `ws.${evtName}`,
+      targetUserId: input.targetUserId,
+      payload: {
+        eventId: evtId,
+        actorId: input.actorUserId,
+        version,
+        userId: input.targetUserId,
+        previousRole: target.role,
+        nextRole: input.nextRole,
+        seatNumber,
+      },
+    });
+
+    return {
+      spaceId: sess.space_id,
+      livekitRoomName: sess.livekit_room_name,
+      targetIdentity: target.livekit_identity,
+      previousRole: target.role,
+      previousMuted: target.is_muted,
+      nextRole: input.nextRole,
+      seatNumber,
+      version,
+    };
+  });
+}
+
+export async function revertSessionRoleAfterLiveKitFailure(
+  pool: Pool,
+  input: {
+    sessionId: string;
+    targetUserId: string;
+    actorUserId: string;
+    previousRole: VoiceSessionRole;
+    previousMuted: boolean;
+    operationKey?: string;
+  },
+): Promise<void> {
+  await withTransaction(pool, async (client) => {
+    const partRes = await client.query<{ id: string }>(
+      `SELECT id FROM session_participants
+       WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE} FOR UPDATE`,
+      [input.sessionId, input.targetUserId],
+    );
+    const part = partRes.rows[0];
+    if (!part) return;
+    await client.query(
+      `UPDATE session_participants
+       SET role = $2, is_muted = $3, role_updated_at = now(), role_updated_by = $4, updated_at = now()
+       WHERE id = $1`,
+      [part.id, input.previousRole, input.previousMuted, input.actorUserId],
+    );
+    if (input.previousRole === 'LISTENER') {
+      await client.query(
+        `UPDATE session_seats
+         SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
+         WHERE session_id = $1 AND occupant_user_id = $2`,
+        [input.sessionId, input.targetUserId],
+      );
+    }
+    if (input.operationKey) {
+      await client.query(
+        `UPDATE outbox_events SET status = 'failed', last_error = 'Synchronous LiveKit permission sync failed', processed_at = now()
+         WHERE operation_key = $1`,
+        [input.operationKey],
+      );
+    }
+  });
+}
+
+export async function setSessionParticipantMute(
+  pool: Pool,
+  input: { sessionId: string; actorUserId: string; targetUserId: string; muted: boolean },
+): Promise<{ spaceId: string; livekitRoomName: string; targetIdentity: string; isMuted: boolean; version: number }> {
+  return withTransaction(pool, async (client) => {
+    const sessRes = await client.query<{
+      id: string;
+      space_id: string;
+      status: VoiceSessionStatus;
+      livekit_room_name: string;
+    }>(`SELECT id, space_id, status, livekit_room_name FROM voice_sessions WHERE id = $1 FOR UPDATE`, [
+      input.sessionId,
+    ]);
+    const sess = sessRes.rows[0];
+    if (!sess) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+    if (sess.status === 'CLOSED') throw new AppError(410, 'SESSION_ENDED', 'Session has ended.');
+
+    const actorSpace = await getSpaceMembershipRow(client, sess.space_id, input.actorUserId);
+    const actorPart = await client.query<{ role: VoiceSessionRole }>(
+      `SELECT role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+      [input.sessionId, input.actorUserId],
+    );
+    const targetPart = await client.query<{
+      id: string;
+      role: VoiceSessionRole;
+      livekit_identity: string;
+    }>(
+      `SELECT id, role, livekit_identity FROM session_participants
+       WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE} FOR UPDATE`,
+      [input.sessionId, input.targetUserId],
+    );
+    const target = targetPart.rows[0];
+    if (!target) throw new AppError(404, 'PARTICIPANT_NOT_FOUND', 'Target user is not in this session.');
+
+    assertCanModerateSessionTarget({
+      actorSessionRole: actorPart.rows[0]?.role ?? null,
+      actorSpaceRole: actorSpace.role,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      targetSessionRole: target.role,
+      requiredPermission: 'session.participants.mute',
+    });
+
+    await client.query(`UPDATE session_participants SET is_muted = $2, updated_at = now() WHERE id = $1`, [
+      target.id,
+      input.muted,
+    ]);
+    const version = await bumpSessionVersionTx(client, input.sessionId);
+    const evtName = input.muted ? 'session.participant.muted' : 'session.participant.unmuted';
+    const evtId = await recordSessionEventTx(client, {
+      sessionId: input.sessionId,
+      spaceId: sess.space_id,
+      actorId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      eventType: evtName,
+      sessionVersion: version,
+      metadata: { isMuted: input.muted },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: input.sessionId,
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      eventType: 'livekit.mute_participant',
+      targetUserId: input.targetUserId,
+      targetIdentity: target.livekit_identity,
+      payload: {
+        livekitRoomName: sess.livekit_room_name,
+        identity: target.livekit_identity,
+        muted: input.muted,
+      },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: input.sessionId,
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      eventType: `ws.${evtName}`,
+      targetUserId: input.targetUserId,
+      payload: {
+        eventId: evtId,
+        actorId: input.actorUserId,
+        version,
+        userId: input.targetUserId,
+        isMuted: input.muted,
+      },
+    });
+    return {
+      spaceId: sess.space_id,
+      livekitRoomName: sess.livekit_room_name,
+      targetIdentity: target.livekit_identity,
+      isMuted: input.muted,
+      version,
+    };
+  });
+}
+
+export async function removeSessionParticipant(
+  pool: Pool,
+  input: { sessionId: string; actorUserId: string; targetUserId: string; reason?: string },
+): Promise<{
+  spaceId: string;
+  livekitRoomName: string;
+  targetIdentity: string;
+  participantCount: number;
+  version: number;
+}> {
+  return withTransaction(pool, async (client) => {
+    const sessRes = await client.query<{
+      id: string;
+      space_id: string;
+      status: VoiceSessionStatus;
+      livekit_room_name: string;
+    }>(`SELECT id, space_id, status, livekit_room_name FROM voice_sessions WHERE id = $1 FOR UPDATE`, [
+      input.sessionId,
+    ]);
+    const sess = sessRes.rows[0];
+    if (!sess) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+    if (sess.status === 'CLOSED') throw new AppError(410, 'SESSION_ENDED', 'Session has ended.');
+
+    const actorSpace = await getSpaceMembershipRow(client, sess.space_id, input.actorUserId);
+    const actorPart = await client.query<{ role: VoiceSessionRole }>(
+      `SELECT role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+      [input.sessionId, input.actorUserId],
+    );
+    const targetPart = await client.query<{
+      id: string;
+      role: VoiceSessionRole;
+      livekit_identity: string;
+    }>(
+      `SELECT id, role, livekit_identity FROM session_participants
+       WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE} FOR UPDATE`,
+      [input.sessionId, input.targetUserId],
+    );
+    const target = targetPart.rows[0];
+    if (!target) throw new AppError(404, 'PARTICIPANT_NOT_FOUND', 'Target user is not in this session.');
+
+    assertCanModerateSessionTarget({
+      actorSessionRole: actorPart.rows[0]?.role ?? null,
+      actorSpaceRole: actorSpace.role,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      targetSessionRole: target.role,
+      requiredPermission: 'session.participants.remove',
+    });
+
+    await client.query(
+      `UPDATE session_participants
+       SET status = 'REMOVED', connection_state = 'DISCONNECTED', left_at = now(), updated_at = now()
+       WHERE id = $1`,
+      [target.id],
+    );
+    await client.query(
+      `UPDATE session_seats
+       SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
+       WHERE session_id = $1 AND occupant_user_id = $2`,
+      [input.sessionId, input.targetUserId],
+    );
+    const count = await syncSessionParticipantCountTx(client, input.sessionId);
+    const version = await bumpSessionVersionTx(client, input.sessionId);
+
+    const evtId = await recordSessionEventTx(client, {
+      sessionId: input.sessionId,
+      spaceId: sess.space_id,
+      actorId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      eventType: 'session.participant.removed',
+      sessionVersion: version,
+      metadata: { reason: input.reason ?? null },
+    });
+    await recordModerationActionTx(client, {
+      scopeType: 'SESSION',
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      action: 'session_remove',
+      reason: input.reason ?? null,
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: input.sessionId,
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      eventType: 'livekit.remove_participant',
+      targetUserId: input.targetUserId,
+      targetIdentity: target.livekit_identity,
+      payload: { livekitRoomName: sess.livekit_room_name, identity: target.livekit_identity },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: input.sessionId,
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      eventType: 'ws.session.participant.removed',
+      targetUserId: input.targetUserId,
+      payload: {
+        eventId: evtId,
+        actorId: input.actorUserId,
+        version,
+        userId: input.targetUserId,
+        participantCount: count,
+      },
+    });
+    return {
+      spaceId: sess.space_id,
+      livekitRoomName: sess.livekit_room_name,
+      targetIdentity: target.livekit_identity,
+      participantCount: count,
+      version,
+    };
+  });
+}
+
+export async function createSessionSpeakerRequest(
+  pool: Pool,
+  sessionId: string,
+  userId: string,
+): Promise<SessionSpeakerRequestItem> {
+  let reqId = '';
+  try {
+    await withTransaction(pool, async (client) => {
+      const partRes = await client.query<{
+        id: string;
+        space_id: string;
+        role: VoiceSessionRole;
+        session_status: VoiceSessionStatus;
+      }>(
+        `SELECT sp.id, sp.space_id, sp.role, vs.status AS session_status
+         FROM session_participants sp
+         JOIN voice_sessions vs ON vs.id = sp.session_id
+         WHERE sp.session_id = $1 AND sp.user_id = $2 AND ${ACTIVE_SESSION_SP_PREDICATE}
+         FOR UPDATE OF sp`,
+        [sessionId, userId],
+      );
+      const part = partRes.rows[0];
+      if (!part) {
+        throw new AppError(403, 'NOT_SESSION_PARTICIPANT', 'Join the voice session before requesting to speak.');
+      }
+      if (part.session_status === 'CLOSED') {
+        throw new AppError(410, 'SESSION_ENDED', 'This voice session has ended.');
+      }
+      if (part.role !== 'LISTENER') {
+        throw new AppError(409, 'ALREADY_SPEAKER', 'You already hold speaker or stage permissions.');
+      }
+
+      const ins = await client.query<{ id: string }>(
+        `INSERT INTO session_speaker_requests (session_id, space_id, user_id, participant_id, status)
+         VALUES ($1, $2, $3, $4, 'PENDING')
+         RETURNING id`,
+        [sessionId, part.space_id, userId, part.id],
+      );
+      reqId = ins.rows[0]!.id;
+
+      const evtId = await recordSessionEventTx(client, {
+        sessionId,
+        spaceId: part.space_id,
+        actorId: userId,
+        targetUserId: userId,
+        eventType: 'session.speaker.requested',
+        metadata: { requestId: reqId },
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sessionId,
+        spaceId: part.space_id,
+        sessionId,
+        eventType: 'ws.session.speaker.requested',
+        targetUserId: userId,
+        payload: { eventId: evtId, actorId: userId, requestId: reqId, userId },
+      });
+    });
+  } catch (error) {
+    mapPgError(error, {
+      uq_session_speaker_requests_pending: {
+        code: 'SPEAKER_REQUEST_ALREADY_PENDING',
+        message: 'You already have a pending speaker request.',
+      },
+    });
+  }
+
+  const list = await pool.query<{
+    id: string;
+    session_id: string;
+    space_id: string;
+    user_id: string;
+    username: string | null;
+    display_name: string;
+    avatar_id: string | null;
+    status: SessionSpeakerRequestItem['status'];
+    reviewed_by: string | null;
+    reviewed_at: Date | null;
+    created_at: Date;
+  }>(
+    `SELECT sr.id, sr.session_id, sr.space_id, sr.user_id, u.username,
+            COALESCE(up.display_name, u.username, 'User') AS display_name,
+            up.avatar_id, sr.status, sr.reviewed_by, sr.reviewed_at, sr.created_at
+     FROM session_speaker_requests sr
+     JOIN users u ON u.id = sr.user_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     WHERE sr.id = $1`,
+    [reqId],
+  );
+  const r = list.rows[0]!;
+  return {
+    id: r.id,
+    sessionId: r.session_id,
+    spaceId: r.space_id,
+    userId: r.user_id,
+    username: r.username ?? '',
+    displayName: r.display_name,
+    avatarId: resolveAvatarId(r.avatar_id),
+    status: r.status,
+    reviewedBy: r.reviewed_by,
+    reviewedAt: r.reviewed_at ? r.reviewed_at.toISOString() : null,
+    createdAt: r.created_at.toISOString(),
+  };
+}
+
+export async function listSessionSpeakerRequests(
+  db: SqlExecutor,
+  sessionId: string,
+  viewerUserId: string,
+): Promise<SessionSpeakerRequestItem[]> {
+  const partRes = await db.query<{ space_id: string; role: VoiceSessionRole | null }>(
+    `SELECT vs.space_id, sp.role
+     FROM voice_sessions vs
+     LEFT JOIN session_participants sp ON sp.session_id = vs.id AND sp.user_id = $2 AND ${ACTIVE_SESSION_SP_PREDICATE}
+     WHERE vs.id = $1`,
+    [sessionId, viewerUserId],
+  );
+  const row = partRes.rows[0];
+  if (!row) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+  const spaceMember = await getSpaceMembershipRow(db, row.space_id, viewerUserId);
+  assertSessionPermission(
+    row.role,
+    spaceMember.role,
+    'session.speakers.approve',
+    'Only authorized moderators, co-hosts, or host can inspect speaker requests.',
+  );
+
+  const res = await db.query<{
+    id: string;
+    session_id: string;
+    space_id: string;
+    user_id: string;
+    username: string | null;
+    display_name: string;
+    avatar_id: string | null;
+    status: SessionSpeakerRequestItem['status'];
+    reviewed_by: string | null;
+    reviewed_at: Date | null;
+    created_at: Date;
+  }>(
+    `SELECT sr.id, sr.session_id, sr.space_id, sr.user_id, u.username,
+            COALESCE(up.display_name, u.username, 'User') AS display_name,
+            up.avatar_id, sr.status, sr.reviewed_by, sr.reviewed_at, sr.created_at
+     FROM session_speaker_requests sr
+     JOIN users u ON u.id = sr.user_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     WHERE sr.session_id = $1 AND sr.status = 'PENDING'
+     ORDER BY sr.created_at ASC`,
+    [sessionId],
+  );
+
+  return res.rows.map((r) => ({
+    id: r.id,
+    sessionId: r.session_id,
+    spaceId: r.space_id,
+    userId: r.user_id,
+    username: r.username ?? '',
+    displayName: r.display_name,
+    avatarId: resolveAvatarId(r.avatar_id),
+    status: r.status,
+    reviewedBy: r.reviewed_by,
+    reviewedAt: r.reviewed_at ? r.reviewed_at.toISOString() : null,
+    createdAt: r.created_at.toISOString(),
+  }));
+}
+
+export async function reviewSessionSpeakerRequest(
+  pool: Pool,
+  input: { sessionId: string; requestId: string; reviewerUserId: string; approve: boolean },
+): Promise<{
+  spaceId: string;
+  targetUserId: string;
+  targetIdentity: string | null;
+  livekitRoomName: string;
+  approved: boolean;
+  seatNumber: number | null;
+  version: number;
+}> {
+  return withTransaction(pool, async (client) => {
+    const sessRes = await client.query<{
+      id: string;
+      space_id: string;
+      status: VoiceSessionStatus;
+      max_speakers: number;
+      livekit_room_name: string;
+    }>(`SELECT id, space_id, status, max_speakers, livekit_room_name FROM voice_sessions WHERE id = $1 FOR UPDATE`, [
+      input.sessionId,
+    ]);
+    const sess = sessRes.rows[0];
+    if (!sess) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+    if (sess.status === 'CLOSED') throw new AppError(410, 'SESSION_ENDED', 'Session has ended.');
+
+    const actorSpace = await getSpaceMembershipRow(client, sess.space_id, input.reviewerUserId);
+    const actorPart = await client.query<{ role: VoiceSessionRole }>(
+      `SELECT role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+      [input.sessionId, input.reviewerUserId],
+    );
+    assertSessionPermission(
+      actorPart.rows[0]?.role ?? null,
+      actorSpace.role,
+      input.approve ? 'session.speakers.approve' : 'session.speakers.reject',
+    );
+
+    const reqRes = await client.query<{
+      id: string;
+      user_id: string;
+      status: string;
+    }>(
+      `SELECT id, user_id, status
+       FROM session_speaker_requests
+       WHERE id = $1 AND session_id = $2
+       FOR UPDATE`,
+      [input.requestId, input.sessionId],
+    );
+    const req = reqRes.rows[0];
+    if (!req) throw new AppError(404, 'SPEAKER_REQUEST_NOT_FOUND', 'Speaker request not found.');
+    if (req.status !== 'PENDING') {
+      throw new AppError(409, 'SPEAKER_REQUEST_ALREADY_RESOLVED', 'Speaker request has already been resolved.');
+    }
+
+    if (!input.approve) {
+      await client.query(
+        `UPDATE session_speaker_requests
+         SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), updated_at = now()
+         WHERE id = $1`,
+        [req.id, input.reviewerUserId],
+      );
+      const version = await bumpSessionVersionTx(client, input.sessionId);
+      const evtId = await recordSessionEventTx(client, {
+        sessionId: input.sessionId,
+        spaceId: sess.space_id,
+        actorId: input.reviewerUserId,
+        targetUserId: req.user_id,
+        eventType: 'session.speaker.rejected',
+        sessionVersion: version,
+        metadata: { requestId: req.id },
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: input.sessionId,
+        spaceId: sess.space_id,
+        sessionId: input.sessionId,
+        eventType: 'ws.session.speaker.rejected',
+        targetUserId: req.user_id,
+        payload: { eventId: evtId, actorId: input.reviewerUserId, version, userId: req.user_id, requestId: req.id },
+      });
+      return {
+        spaceId: sess.space_id,
+        targetUserId: req.user_id,
+        targetIdentity: null,
+        livekitRoomName: sess.livekit_room_name,
+        approved: false,
+        seatNumber: null,
+        version,
+      };
+    }
+
+    const targetPart = await client.query<{ id: string; livekit_identity: string }>(
+      `SELECT id, livekit_identity FROM session_participants
+       WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE} FOR UPDATE`,
+      [input.sessionId, req.user_id],
+    );
+    const part = targetPart.rows[0];
+    if (!part) {
+      throw new AppError(409, 'PARTICIPANT_LEFT', 'Requester is no longer in the session.');
+    }
+
+    const freeSeat = await client.query<{ id: string; seat_number: number }>(
+      `SELECT id, seat_number
+       FROM session_seats
+       WHERE session_id = $1
+         AND seat_number < $2
+         AND occupant_user_id IS NULL
+         AND is_locked = FALSE
+       ORDER BY seat_number ASC
+       LIMIT 1
+       FOR UPDATE SKIP LOCKED`,
+      [input.sessionId, sess.max_speakers],
+    );
+    if (!freeSeat.rows[0]) {
+      throw new AppError(409, 'SPEAKER_CAPACITY_REACHED', 'All speaker seats are currently occupied.');
+    }
+    const seatNumber = freeSeat.rows[0].seat_number;
+
+    await client.query(
+      `UPDATE session_seats
+       SET occupant_user_id = $2, occupant_participant_id = $3, assigned_at = now(), updated_at = now()
+       WHERE id = $1`,
+      [freeSeat.rows[0].id, req.user_id, part.id],
+    );
+    await client.query(
+      `UPDATE session_participants
+       SET role = 'SPEAKER', is_muted = FALSE, role_updated_at = now(), role_updated_by = $2, updated_at = now()
+       WHERE id = $1`,
+      [part.id, input.reviewerUserId],
+    );
+    await client.query(
+      `UPDATE session_speaker_requests
+       SET status = 'APPROVED', reviewed_by = $2, reviewed_at = now(), updated_at = now()
+       WHERE id = $1`,
+      [req.id, input.reviewerUserId],
+    );
+
+    const version = await bumpSessionVersionTx(client, input.sessionId);
+    const opKey = `session_req:${req.id}:approve`;
+    const evtId = await recordSessionEventTx(client, {
+      sessionId: input.sessionId,
+      spaceId: sess.space_id,
+      actorId: input.reviewerUserId,
+      targetUserId: req.user_id,
+      eventType: 'session.speaker.approved',
+      sessionVersion: version,
+      metadata: { requestId: req.id, seatNumber },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: input.sessionId,
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      eventType: 'livekit.update_participant',
+      targetUserId: req.user_id,
+      targetIdentity: part.livekit_identity,
+      operationKey: opKey,
+      payload: {
+        livekitRoomName: sess.livekit_room_name,
+        identity: part.livekit_identity,
+        role: 'SPEAKER',
+      },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: input.sessionId,
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      eventType: 'ws.session.speaker.approved',
+      targetUserId: req.user_id,
+      payload: {
+        eventId: evtId,
+        actorId: input.reviewerUserId,
+        version,
+        userId: req.user_id,
+        requestId: req.id,
+        seatNumber,
+      },
+    });
+
+    return {
+      spaceId: sess.space_id,
+      targetUserId: req.user_id,
+      targetIdentity: part.livekit_identity,
+      livekitRoomName: sess.livekit_room_name,
+      approved: true,
+      seatNumber,
+      version,
+    };
+  });
+}
+
+export async function listSessionMessages(
+  db: SqlExecutor,
+  sessionId: string,
+  viewerUserId: string,
+  options: { cursor?: string; after?: string; limit?: number } = {},
+) {
+  const sessRes = await db.query<{ space_id: string; visibility: SpaceVisibility }>(
+    `SELECT vs.space_id, sp.visibility FROM voice_sessions vs JOIN spaces sp ON sp.id = vs.space_id WHERE vs.id = $1`,
+    [sessionId],
+  );
+  const sess = sessRes.rows[0];
+  if (!sess) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+  const spaceMember = await getSpaceMembershipRow(db, sess.space_id, viewerUserId);
+  const partRes = await db.query<{ id: string }>(
+    `SELECT id FROM session_participants WHERE session_id = $1 AND user_id = $2 LIMIT 1`,
+    [sessionId, viewerUserId],
+  );
+  if (sess.visibility !== 'PUBLIC' && !spaceMember.role && (partRes.rowCount ?? 0) === 0) {
+    throw new AppError(403, 'PRIVATE_SPACE_FORBIDDEN', 'Join the Space to inspect session chat.');
+  }
+
+  const limit = clampPageLimit(options.limit, 30, 50);
+  const cursor = decodeCursor(options.cursor);
+  const params: unknown[] = [sessionId, viewerUserId, limit + 1];
+  let cursorSql = '';
+  if (cursor) {
+    params.push(new Date(cursor.ts), cursor.id);
+    cursorSql = `AND (rm.created_at, rm.id) < ($4::timestamptz, $5::uuid)`;
+  }
+
+  const res = await db.query<{
+    id: string;
+    sender_user_id: string;
+    kind: 'text' | 'gift' | 'system';
+    body: string;
+    created_at: Date;
+    username: string | null;
+    display_name: string;
+    avatar_id: string | null;
+  }>(
+    `SELECT rm.id, rm.sender_user_id, rm.kind, rm.body, rm.created_at,
+            u.username, COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id
+     FROM room_messages rm
+     JOIN users u ON u.id = rm.sender_user_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     WHERE rm.session_id = $1
+       AND rm.deleted_at IS NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM user_blocks ub
+         WHERE (ub.blocker_user_id = $2 AND ub.blocked_user_id = rm.sender_user_id)
+            OR (ub.blocker_user_id = rm.sender_user_id AND ub.blocked_user_id = $2)
+       )
+       ${cursorSql}
+     ORDER BY rm.created_at DESC, rm.id DESC
+     LIMIT $3`,
+    params,
+  );
+
+  const hasMore = res.rows.length > limit;
+  const rows = hasMore ? res.rows.slice(0, limit) : res.rows;
+  const oldest = rows[rows.length - 1];
+  const chronological = [...rows].reverse();
+
+  return {
+    messages: chronological.map((m) => ({
+      id: m.id,
+      sessionId,
+      sender: {
+        id: m.sender_user_id,
+        username: m.username ?? '',
+        displayName: m.display_name,
+        avatarId: resolveAvatarId(m.avatar_id),
+      },
+      kind: m.kind,
+      body: m.body,
+      createdAt: m.created_at.toISOString(),
+    })),
+    nextCursor: hasMore && oldest ? encodeCursor({ ts: oldest.created_at.toISOString(), id: oldest.id }) : null,
+  };
+}
+
+export async function postSessionMessage(
+  pool: Pool,
+  input: { sessionId: string; senderUserId: string; body: string; idempotencyKey?: string },
+) {
+  return withTransaction(pool, async (client) => {
+    const sessRes = await client.query<{ id: string; space_id: string; status: VoiceSessionStatus }>(
+      `SELECT id, space_id, status FROM voice_sessions WHERE id = $1`,
+      [input.sessionId],
+    );
+    const sess = sessRes.rows[0];
+    if (!sess) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+    if (sess.status === 'CLOSED') {
+      throw new AppError(410, 'SESSION_ENDED', 'Cannot send chat messages after session ends.');
+    }
+
+    const partRes = await client.query<{ id: string }>(
+      `SELECT id FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+      [input.sessionId, input.senderUserId],
+    );
+    if ((partRes.rowCount ?? 0) === 0) {
+      throw new AppError(403, 'NOT_SESSION_PARTICIPANT', 'Join the voice session before sending messages.');
+    }
+
+    if (input.idempotencyKey) {
+      const existing = await client.query<{ resource_id: string | null }>(
+        `SELECT resource_id FROM api_idempotency_keys
+         WHERE user_id = $1 AND scope = 'session_message' AND idempotency_key = $2`,
+        [input.senderUserId, `${input.sessionId}:${input.idempotencyKey}`.slice(0, 128)],
+      );
+      if (existing.rows[0]?.resource_id) {
+        const prev = await client.query<{
+          id: string;
+          body: string;
+          created_at: Date;
+          username: string | null;
+          display_name: string;
+          avatar_id: string | null;
+        }>(
+          `SELECT rm.id, rm.body, rm.created_at, u.username,
+                  COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id
+           FROM room_messages rm
+           JOIN users u ON u.id = rm.sender_user_id
+           LEFT JOIN user_profiles up ON up.user_id = u.id
+           WHERE rm.id = $1`,
+          [existing.rows[0].resource_id],
+        );
+        if (prev.rows[0]) {
+          const m = prev.rows[0];
+          return {
+            created: false,
+            spaceId: sess.space_id,
+            message: {
+              id: m.id,
+              sessionId: input.sessionId,
+              sender: {
+                id: input.senderUserId,
+                username: m.username ?? '',
+                displayName: m.display_name,
+                avatarId: resolveAvatarId(m.avatar_id),
+              },
+              kind: 'text' as const,
+              body: m.body,
+              createdAt: m.created_at.toISOString(),
+            },
+          };
+        }
+      }
+    }
+
+    const ins = await client.query<{ id: string; created_at: Date }>(
+      `INSERT INTO room_messages (space_id, session_id, sender_user_id, kind, body)
+       VALUES ($1, $2, $3, 'text', $4)
+       RETURNING id, created_at`,
+      [sess.space_id, input.sessionId, input.senderUserId, input.body.trim()],
+    );
+    const msgRow = ins.rows[0]!;
+
+    if (input.idempotencyKey) {
+      await client.query(
+        `INSERT INTO api_idempotency_keys (user_id, scope, idempotency_key, resource_id, response_payload)
+         VALUES ($1, 'session_message', $2, $3, '{}'::jsonb)
+         ON CONFLICT DO NOTHING`,
+        [input.senderUserId, `${input.sessionId}:${input.idempotencyKey}`.slice(0, 128), msgRow.id],
+      );
+    }
+
+    const userRes = await client.query<{ username: string | null; display_name: string; avatar_id: string | null }>(
+      `SELECT u.username, COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id
+       FROM users u LEFT JOIN user_profiles up ON up.user_id = u.id WHERE u.id = $1`,
+      [input.senderUserId],
+    );
+    const u = userRes.rows[0]!;
+    return {
+      created: true,
+      spaceId: sess.space_id,
+      message: {
+        id: msgRow.id,
+        sessionId: input.sessionId,
+        sender: {
+          id: input.senderUserId,
+          username: u.username ?? '',
+          displayName: u.display_name,
+          avatarId: resolveAvatarId(u.avatar_id),
+        },
+        kind: 'text' as const,
+        body: input.body.trim(),
+        createdAt: msgRow.created_at.toISOString(),
+      },
+    };
+  });
+}
+
+export async function deleteSessionMessage(
+  pool: Pool,
+  input: { sessionId: string; messageId: string; actorUserId: string },
+): Promise<{ spaceId: string; messageId: string }> {
+  return withTransaction(pool, async (client) => {
+    const msgRes = await client.query<{
+      id: string;
+      session_id: string;
+      space_id: string;
+      sender_user_id: string;
+      deleted_at: Date | null;
+    }>(
+      `SELECT id, session_id, space_id, sender_user_id, deleted_at
+       FROM room_messages
+       WHERE id = $1 AND session_id = $2
+       FOR UPDATE`,
+      [input.messageId, input.sessionId],
+    );
+    const msg = msgRes.rows[0];
+    if (!msg || msg.deleted_at) {
+      throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Message not found.');
+    }
+
+    if (msg.sender_user_id !== input.actorUserId) {
+      const spaceMember = await getSpaceMembershipRow(client, msg.space_id, input.actorUserId);
+      const partRes = await client.query<{ role: VoiceSessionRole }>(
+        `SELECT role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+        [input.sessionId, input.actorUserId],
+      );
+      assertSessionPermission(
+        partRes.rows[0]?.role ?? null,
+        spaceMember.role,
+        'session.chat.moderate',
+        'You do not have permission to delete this chat message.',
+      );
+    }
+
+    await client.query(
+      `UPDATE room_messages SET deleted_at = now(), deleted_by = $2 WHERE id = $1`,
+      [msg.id, input.actorUserId],
+    );
+    return { spaceId: msg.space_id, messageId: msg.id };
+  });
+}
+
+export async function listUserActiveAndHistoricalSessions(
+  db: SqlExecutor,
+  userId: string,
+  options: { activeOnly: boolean; cursor?: string; limit?: number },
+) {
+  const limit = clampPageLimit(options.limit, 15, 30);
+  const cursor = decodeCursor(options.cursor);
+  const params: unknown[] = [userId, limit + 1];
+  const conditions = [`sp.user_id = $1`];
+  if (options.activeOnly) {
+    conditions.push(`${ACTIVE_SESSION_SP_PREDICATE}`);
+    conditions.push(`vs.status <> 'CLOSED'`);
+  }
+  if (cursor) {
+    params.push(new Date(cursor.ts), cursor.id);
+    conditions.push(`(sp.joined_at, sp.id) < ($3::timestamptz, $4::uuid)`);
+  }
+
+  const res = await db.query<{
+    part_id: string;
+    session_id: string;
+    space_id: string;
+    space_name: string;
+    space_type: SpaceType;
+    session_title: string | null;
+    session_status: VoiceSessionStatus;
+    my_role: VoiceSessionRole;
+    participant_count: number;
+    joined_at: Date;
+    left_at: Date | null;
+    ended_at: Date | null;
+  }>(
+    `SELECT sp.id AS part_id, vs.id AS session_id, vs.space_id, s.name AS space_name,
+            s.space_type, vs.title AS session_title, vs.status AS session_status,
+            sp.role AS my_role, vs.participant_count, sp.joined_at, sp.left_at, vs.ended_at
+     FROM session_participants sp
+     JOIN voice_sessions vs ON vs.id = sp.session_id
+     JOIN spaces s ON s.id = vs.space_id
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY sp.joined_at DESC, sp.id DESC
+     LIMIT $2`,
+    params,
+  );
+
+  const hasMore = res.rows.length > limit;
+  const rows = hasMore ? res.rows.slice(0, limit) : res.rows;
+  const last = rows[rows.length - 1];
+  return {
+    sessions: rows.map((r) => ({
+      sessionId: r.session_id,
+      spaceId: r.space_id,
+      spaceName: r.space_name,
+      spaceType: r.space_type,
+      title: r.session_title,
+      status: r.session_status,
+      myRole: r.my_role,
+      participantCount: r.participant_count,
+      joinedAt: r.joined_at.toISOString(),
+      leftAt: r.left_at ? r.left_at.toISOString() : null,
+      endedAt: r.ended_at ? r.ended_at.toISOString() : null,
+    })),
+    nextCursor: hasMore && last ? encodeCursor({ ts: last.joined_at.toISOString(), id: last.part_id }) : null,
+  };
+}
+
+export async function sweepEmptyVoiceSessions(
+  pool: Pool,
+  emptyGraceSeconds: number,
+): Promise<Array<{ sessionId: string; spaceId: string; livekitRoomName: string }>> {
+  return withTransaction(pool, async (client) => {
+    const expired = await client.query<{
+      id: string;
+      space_id: string;
+      livekit_room_name: string;
+    }>(
+      `UPDATE voice_sessions
+       SET status = 'CLOSED',
+           ended_at = now(),
+           ended_reason = 'empty_timeout',
+           participant_count = 0,
+           version = version + 1,
+           updated_at = now()
+       WHERE status = 'EMPTY'
+         AND empty_since_at IS NOT NULL
+         AND empty_since_at < now() - make_interval(secs => $1)
+       RETURNING id, space_id, livekit_room_name`,
+      [Math.max(10, emptyGraceSeconds)],
+    );
+
+    for (const s of expired.rows) {
+      await client.query(
+        `UPDATE session_seats
+         SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
+         WHERE session_id = $1 AND occupant_user_id IS NOT NULL`,
+        [s.id],
+      );
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: s.id,
+        spaceId: s.space_id,
+        sessionId: s.id,
+        eventType: 'livekit.delete_room',
+        payload: { livekitRoomName: s.livekit_room_name },
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: s.id,
+        spaceId: s.space_id,
+        sessionId: s.id,
+        eventType: 'ws.session.ended',
+        payload: { sessionId: s.id, spaceId: s.space_id, reason: 'empty_timeout' },
+      });
+    }
+
+    return expired.rows.map((r) => ({
+      sessionId: r.id,
+      spaceId: r.space_id,
+      livekitRoomName: r.livekit_room_name,
+    }));
+  });
+}
+
+
+export async function finalizeSessionGraceExpired(
+  pool: Pool,
+  limit = 100,
+): Promise<Array<{ sessionId: string; spaceId: string; userId: string }>> {
+  const expiredRows = await pool.query<{ id: string; session_id: string; space_id: string; user_id: string }>(
+    `SELECT id, session_id, space_id, user_id
+     FROM session_participants
+     WHERE ${ACTIVE_SESSION_PREDICATE}
+       AND reconnect_grace_expires_at IS NOT NULL
+       AND reconnect_grace_expires_at < now()
+     ORDER BY reconnect_grace_expires_at ASC
+     LIMIT $1`,
+    [limit],
+  );
+  const finalized: Array<{ sessionId: string; spaceId: string; userId: string }> = [];
+  for (const row of expiredRows.rows) {
+    await leaveVoiceSession(pool, row.session_id, row.user_id).catch(() => { });
+    finalized.push({ sessionId: row.session_id, spaceId: row.space_id, userId: row.user_id });
+  }
+  return finalized;
+}
+
+export async function processVoiceSessionWebhookEventTx(
+  client: PoolClient,
+  event: {
+    id: string;
+    event: string;
+    createdAt: Date;
+    roomName: string | null;
+    participantIdentity: string | null;
+    trackSid?: string | null;
+    trackType?: string | null;
+  },
+  graceSeconds = 60,
+): Promise<{
+  duplicate: boolean;
+  applied: boolean;
+  reason?: string;
+  sessionId?: string;
+  spaceId?: string;
+  userId?: string;
+  sessionVersion?: number;
+} | null> {
+  if (!event.roomName) return null;
+
+  const sessRes = await client.query<{
+    id: string;
+    space_id: string;
+    status: VoiceSessionStatus;
+    host_user_id: string;
+    livekit_room_name: string;
+  }>(
+    `SELECT id, space_id, status, host_user_id, livekit_room_name
+     FROM voice_sessions
+     WHERE livekit_room_name = $1
+     FOR UPDATE`,
+    [event.roomName],
+  );
+  const sess = sessRes.rows[0];
+  if (!sess) return null;
+
+  if (event.event === 'room_started') {
+    if (sess.status === 'CLOSED') {
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sess.id,
+        spaceId: sess.space_id,
+        sessionId: sess.id,
+        eventType: 'livekit.delete_room',
+        payload: { livekitRoomName: sess.livekit_room_name },
+      });
+      return { duplicate: false, applied: false, reason: 'session_closed', sessionId: sess.id, spaceId: sess.space_id };
+    }
+    const up = await client.query<{ version: string | number }>(
+      `UPDATE voice_sessions
+       SET status = CASE WHEN status IN ('CREATED', 'OPEN', 'EMPTY') THEN 'LIVE' ELSE status END,
+           live_at = COALESCE(live_at, $2),
+           empty_since_at = NULL,
+           last_activity_at = GREATEST(last_activity_at, $2),
+           version = version + 1,
+           updated_at = now()
+       WHERE id = $1
+       RETURNING version`,
+      [sess.id, event.createdAt],
+    );
+    const version = Number(up.rows[0]?.version ?? 1);
+    const evtId = await recordSessionEventTx(client, {
+      sessionId: sess.id,
+      spaceId: sess.space_id,
+      eventType: 'session.started',
+      sessionVersion: version,
+      metadata: { webhookEventId: event.id },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: sess.id,
+      spaceId: sess.space_id,
+      sessionId: sess.id,
+      eventType: 'ws.session.started',
+      payload: { eventId: evtId, version, sessionId: sess.id, viaWebhook: true },
+    });
+    return { duplicate: false, applied: true, sessionId: sess.id, spaceId: sess.space_id, sessionVersion: version };
+  }
+
+  if (event.event === 'participant_joined' && event.participantIdentity) {
+    if (sess.status === 'CLOSED') {
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sess.id,
+        spaceId: sess.space_id,
+        sessionId: sess.id,
+        eventType: 'livekit.delete_room',
+        payload: { livekitRoomName: sess.livekit_room_name },
+      });
+      return { duplicate: false, applied: false, reason: 'session_closed' };
+    }
+    const partRes = await client.query<{
+      id: string;
+      user_id: string;
+      disconnected_at: Date | null;
+      left_at: Date | null;
+      updated_at: Date;
+    }>(
+      `SELECT id, user_id, disconnected_at, left_at, updated_at
+       FROM session_participants
+       WHERE session_id = $1 AND livekit_identity = $2
+       ORDER BY created_at DESC LIMIT 1`,
+      [sess.id, event.participantIdentity],
+    );
+    const part = partRes.rows[0];
+    if (!part || part.left_at !== null || part.updated_at.getTime() > event.createdAt.getTime()) {
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sess.id,
+        spaceId: sess.space_id,
+        sessionId: sess.id,
+        eventType: 'livekit.remove_participant',
+        targetIdentity: event.participantIdentity,
+        payload: { livekitRoomName: sess.livekit_room_name, identity: event.participantIdentity },
+      });
+      return { duplicate: false, applied: false, reason: 'stale_or_unauthorized_join' };
+    }
+
+    const wasDisconnected = Boolean(part.disconnected_at);
+    await client.query(
+      `UPDATE session_participants
+       SET status = 'JOINED',
+           connection_state = 'CONNECTED',
+           disconnected_at = NULL,
+           reconnect_grace_expires_at = NULL,
+           last_seen_at = GREATEST(COALESCE(last_seen_at, $2), $2),
+           updated_at = GREATEST(updated_at, $2)
+       WHERE id = $1`,
+      [part.id, event.createdAt],
+    );
+    await client.query(
+      `UPDATE voice_sessions
+       SET status = CASE WHEN status IN ('CREATED', 'OPEN', 'EMPTY') THEN 'LIVE' ELSE status END,
+           live_at = COALESCE(live_at, $2),
+           empty_since_at = NULL,
+           last_activity_at = now(),
+           updated_at = now()
+       WHERE id = $1`,
+      [sess.id, event.createdAt],
+    );
+    const version = await bumpSessionVersionTx(client, sess.id);
+    const evtName = wasDisconnected ? 'session.participant.reconnected' : 'session.participant.joined';
+    const evtId = await recordSessionEventTx(client, {
+      sessionId: sess.id,
+      spaceId: sess.space_id,
+      actorId: part.user_id,
+      targetUserId: part.user_id,
+      eventType: evtName,
+      sessionVersion: version,
+      metadata: { webhookEventId: event.id },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: sess.id,
+      spaceId: sess.space_id,
+      sessionId: sess.id,
+      eventType: `ws.${evtName}`,
+      targetUserId: part.user_id,
+      payload: { eventId: evtId, version, participantId: part.user_id, viaWebhook: true },
+    });
+    return { duplicate: false, applied: true, sessionId: sess.id, spaceId: sess.space_id, userId: part.user_id, sessionVersion: version };
+  }
+
+  if (
+    (event.event === 'participant_left' || event.event === 'participant_connection_aborted') &&
+    event.participantIdentity
+  ) {
+    const partRes = await client.query<{
+      id: string;
+      user_id: string;
+      updated_at: Date;
+      last_seen_at: Date | null;
+    }>(
+      `SELECT id, user_id, updated_at, last_seen_at
+       FROM session_participants
+       WHERE session_id = $1 AND ${ACTIVE_SESSION_PREDICATE} AND livekit_identity = $2
+       ORDER BY created_at DESC LIMIT 1`,
+      [sess.id, event.participantIdentity],
+    );
+    const part = partRes.rows[0];
+    if (!part) return { duplicate: false, applied: false, reason: 'stale_or_absent_leave' };
+
+    const newestTouch = Math.max(part.updated_at.getTime(), part.last_seen_at?.getTime() ?? 0);
+    if (newestTouch > event.createdAt.getTime()) {
+      return { duplicate: false, applied: false, reason: 'stale_leave_before_reconnect' };
+    }
+
+    const graceUntil = new Date(Math.max(event.createdAt.getTime(), Date.now()) + graceSeconds * 1000);
+    await client.query(
+      `UPDATE session_participants
+       SET status = 'DISCONNECTED',
+           connection_state = 'RECONNECTING',
+           disconnected_at = COALESCE(disconnected_at, $2),
+           reconnect_grace_expires_at = $3,
+           updated_at = GREATEST(updated_at, $2)
+       WHERE id = $1`,
+      [part.id, event.createdAt, graceUntil],
+    );
+    return { duplicate: false, applied: true, sessionId: sess.id, spaceId: sess.space_id, userId: part.user_id };
+  }
+
+  if (
+    (event.event === 'track_published' || event.event === 'track_unpublished') &&
+    event.participantIdentity
+  ) {
+    const partRes = await client.query<{ id: string; user_id: string; role: VoiceSessionRole }>(
+      `SELECT id, user_id, role FROM session_participants
+       WHERE session_id = $1 AND ${ACTIVE_SESSION_PREDICATE} AND livekit_identity = $2 LIMIT 1`,
+      [sess.id, event.participantIdentity],
+    );
+    const part = partRes.rows[0];
+    if (!part) return { duplicate: false, applied: false, reason: 'member_not_active' };
+    if (event.event === 'track_published' && part.role === 'LISTENER') {
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: sess.id,
+        spaceId: sess.space_id,
+        sessionId: sess.id,
+        eventType: 'livekit.update_participant',
+        targetUserId: part.user_id,
+        targetIdentity: event.participantIdentity,
+        payload: { livekitRoomName: sess.livekit_room_name, identity: event.participantIdentity, role: 'LISTENER' },
+      });
+      return { duplicate: false, applied: false, reason: 'listener_publish_rejected' };
+    }
+    const nextMuted = event.event === 'track_unpublished';
+    await client.query(
+      `UPDATE session_participants SET is_muted = $2, updated_at = now() WHERE id = $1`,
+      [part.id, nextMuted],
+    );
+    const version = await bumpSessionVersionTx(client, sess.id);
+    return { duplicate: false, applied: true, sessionId: sess.id, spaceId: sess.space_id, userId: part.user_id, sessionVersion: version };
+  }
+
+  if (event.event === 'room_finished') {
+    await recordSessionEventTx(client, {
+      sessionId: sess.id,
+      spaceId: sess.space_id,
+      eventType: 'session.empty',
+      metadata: { webhookEventId: event.id, source: 'room_finished' },
+    });
+    return { duplicate: false, applied: true, sessionId: sess.id, spaceId: sess.space_id };
+  }
+
+  return { duplicate: false, applied: false, reason: 'ignored_event_type' };
+}

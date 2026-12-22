@@ -74,7 +74,7 @@ export default function EditProfileScreen() {
   const renderHeader = () => (
     <View style={styles.header}>
       <Pressable
-        onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/profile'))}
+        onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/mine'))}
         accessibilityRole="button"
         accessibilityLabel="Back"
         style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}

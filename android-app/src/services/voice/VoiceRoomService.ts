@@ -1,4 +1,4 @@
-import type { RoomRole } from '@/types/api';
+import { mapSessionRoleToRoomRole, type RoomRole } from '@/types/api';
 import { ApiError, api } from '@/services/api';
 import { createLiveKitAudioSessionAdapter } from './LiveKitAudioSession';
 import { LiveKitVoiceProvider } from './LiveKitVoiceProvider';
@@ -16,13 +16,26 @@ import type {
 export interface VoiceRoomBackendBridge {
   fetchCredentials(
     roomId: string,
-    options?: { invitationToken?: string; useJoinEndpoint?: boolean },
+    options?: {
+      invitationToken?: string;
+      useJoinEndpoint?: boolean;
+      useReconnectEndpoint?: boolean;
+      connectionId?: string;
+    },
   ): Promise<VoiceConnectCredentials>;
-  reportLeave(roomId: string): Promise<void>;
+  reconnectRoom?(roomId: string, connectionId?: string): Promise<VoiceConnectCredentials>;
+  sendHeartbeat?(roomId: string, connectionId: string): Promise<void>;
+  disconnectPresence?(roomId: string, connectionId: string): Promise<void>;
+  reportLeave(roomId: string, connectionId?: string): Promise<void>;
 }
 
 const DEFAULT_TOKEN_TTL_SECONDS = 600;
 const MIN_REFRESH_DELAY_MS = 20_000;
+const HEARTBEAT_INTERVAL_MS = 20_000;
+
+function generateDeviceConnectionId(): string {
+  return `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export function createDefaultVoiceBackendBridge(): VoiceRoomBackendBridge {
   return {
@@ -42,6 +55,20 @@ export function createDefaultVoiceBackendBridge(): VoiceRoomBackendBridge {
           expiresAt: joined.expiresAt,
         };
       }
+      if (options?.useReconnectEndpoint) {
+        const reconnected = await api.reconnectRoom(roomId);
+        return {
+          roomId: reconnected.room.id,
+          livekitRoomName:
+            reconnected.livekitRoomName ?? reconnected.room.livekitRoomName ?? roomId,
+          rtcToken: reconnected.token ?? reconnected.rtcToken,
+          rtcUrl: reconnected.livekitUrl ?? reconnected.rtcUrl,
+          participantId: reconnected.participantId,
+          role: reconnected.role ?? reconnected.room.myRole ?? 'listener',
+          expiresInSeconds: reconnected.expiresInSeconds ?? DEFAULT_TOKEN_TTL_SECONDS,
+          expiresAt: reconnected.expiresAt,
+        };
+      }
       const refreshed = await api.refreshRoomToken(roomId);
       return {
         roomId,
@@ -55,8 +82,86 @@ export function createDefaultVoiceBackendBridge(): VoiceRoomBackendBridge {
       };
     },
 
+    async reconnectRoom(roomId) {
+      const reconnected = await api.reconnectRoom(roomId);
+      return {
+        roomId: reconnected.room.id,
+        livekitRoomName:
+          reconnected.livekitRoomName ?? reconnected.room.livekitRoomName ?? roomId,
+        rtcToken: reconnected.token ?? reconnected.rtcToken,
+        rtcUrl: reconnected.livekitUrl ?? reconnected.rtcUrl,
+        participantId: reconnected.participantId,
+        role: reconnected.role ?? reconnected.room.myRole ?? 'listener',
+        expiresInSeconds: reconnected.expiresInSeconds ?? DEFAULT_TOKEN_TTL_SECONDS,
+        expiresAt: reconnected.expiresAt,
+      };
+    },
+
+    async sendHeartbeat(roomId, connectionId) {
+      await api.sendRoomHeartbeat(roomId, { connectionId });
+    },
+
+    async disconnectPresence(roomId, connectionId) {
+      await api.disconnectRoomPresence(roomId, connectionId).catch(() => {});
+    },
+
     async reportLeave(roomId) {
       await api.leaveRoom(roomId).catch(() => {});
+    },
+  };
+}
+
+export function createSessionVoiceBackendBridge(): VoiceRoomBackendBridge {
+  return {
+    async fetchCredentials(sessionId, options) {
+      if (options?.useJoinEndpoint || options?.useReconnectEndpoint) {
+        const joined = await api.joinSession(sessionId, {
+          connectionId: options.connectionId,
+          deviceLabel: 'Android Mobile',
+        });
+        return {
+          roomId: joined.session.id,
+          livekitRoomName: joined.livekitRoomName ?? joined.session.livekitRoomName ?? sessionId,
+          rtcToken: joined.rtcToken ?? joined.token,
+          rtcUrl: joined.rtcUrl ?? joined.livekitUrl,
+          participantId: joined.participantIdentity ?? joined.participantId,
+          role: mapSessionRoleToRoomRole(joined.role ?? joined.session.myRole ?? 'LISTENER'),
+          expiresInSeconds: joined.expiresInSeconds ?? DEFAULT_TOKEN_TTL_SECONDS,
+          expiresAt: joined.expiresAt,
+        };
+      }
+      const refreshed = await api.refreshSessionToken(sessionId);
+      return {
+        roomId: sessionId,
+        livekitRoomName: refreshed.livekitRoomName,
+        rtcToken: refreshed.rtcToken ?? refreshed.token,
+        rtcUrl: refreshed.rtcUrl ?? refreshed.livekitUrl,
+        participantId: refreshed.participantIdentity ?? refreshed.participantId,
+        role: mapSessionRoleToRoomRole(refreshed.role),
+        expiresInSeconds: refreshed.expiresInSeconds ?? DEFAULT_TOKEN_TTL_SECONDS,
+        expiresAt: refreshed.expiresAt,
+      };
+    },
+
+    async reconnectRoom(sessionId, connectionId) {
+      const rejoined = await api.joinSession(sessionId, {
+        connectionId,
+        deviceLabel: 'Android Mobile',
+      });
+      return {
+        roomId: rejoined.session.id,
+        livekitRoomName: rejoined.livekitRoomName ?? rejoined.session.livekitRoomName ?? sessionId,
+        rtcToken: rejoined.rtcToken ?? rejoined.token,
+        rtcUrl: rejoined.rtcUrl ?? rejoined.livekitUrl,
+        participantId: rejoined.participantIdentity ?? rejoined.participantId,
+        role: mapSessionRoleToRoomRole(rejoined.role ?? rejoined.session.myRole ?? 'LISTENER'),
+        expiresInSeconds: rejoined.expiresInSeconds ?? DEFAULT_TOKEN_TTL_SECONDS,
+        expiresAt: rejoined.expiresAt,
+      };
+    },
+
+    async reportLeave(sessionId, connectionId) {
+      await api.leaveSession(sessionId, connectionId).catch(() => {});
     },
   };
 }
@@ -69,6 +174,11 @@ function isTerminalBackendError(error: unknown): { terminal: boolean; message: s
       error.code === 'ROOM_BANNED' ||
       error.code === 'NOT_ROOM_MEMBER' ||
       error.code === 'ROOM_NOT_FOUND' ||
+      error.code === 'SESSION_ENDED' ||
+      error.code === 'SPACE_BANNED' ||
+      error.code === 'PRIVATE_SPACE_FORBIDDEN' ||
+      error.code === 'NOT_SESSION_PARTICIPANT' ||
+      error.code === 'SESSION_NOT_FOUND' ||
       error.status === 410 ||
       error.status === 403 ||
       error.status === 404
@@ -87,6 +197,7 @@ export interface VoiceRoomServiceOptions {
   provider?: VoiceRoomProvider;
   audioSession?: VoiceAudioSessionAdapter;
   backendBridge?: VoiceRoomBackendBridge;
+  mode?: 'legacy' | 'session';
 }
 
 /**
@@ -96,13 +207,16 @@ export interface VoiceRoomServiceOptions {
 export class VoiceRoomService {
   private readonly provider: VoiceRoomProvider;
   private readonly audioSession: VoiceAudioSessionAdapter;
-  private readonly backend: VoiceRoomBackendBridge;
+  private backend: VoiceRoomBackendBridge;
+  private readonly customBackendProvided: boolean;
   private readonly snapshotListeners = new Set<(snapshot: VoiceRoomSnapshot) => void>();
   private readonly eventListeners = new Set<(event: VoiceRoomEvent) => void>();
 
   private activeJoinPromise: Promise<void> | null = null;
   private joiningRoomId: string | null = null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private connectionId: string | null = null;
   private providerEventUnsub: (() => void) | null = null;
   private providerStateUnsub: (() => void) | null = null;
   private deviceOutputsUnsub: (() => void) | null = null;
@@ -133,8 +247,19 @@ export class VoiceRoomService {
       new LiveKitVoiceProvider({
         audioSession: this.audioSession,
       });
-    this.backend = options.backendBridge ?? createDefaultVoiceBackendBridge();
+    this.customBackendProvided = Boolean(options.backendBridge);
+    this.backend =
+      options.backendBridge ??
+      (options.mode === 'session'
+        ? createSessionVoiceBackendBridge()
+        : createDefaultVoiceBackendBridge());
     this.bindProviderSubscriptions();
+  }
+
+  setMode(mode: 'legacy' | 'session'): void {
+    if (this.customBackendProvided) return;
+    this.backend =
+      mode === 'session' ? createSessionVoiceBackendBridge() : createDefaultVoiceBackendBridge();
   }
 
   getSnapshot(): VoiceRoomSnapshot {
@@ -205,11 +330,13 @@ export class VoiceRoomService {
           endedReason: null,
         });
 
+        const connId = this.getOrCreateConnectionId();
         const credentials =
           options?.initialCredentials ??
           (await this.backend.fetchCredentials(roomId, {
             invitationToken: options?.invitationToken,
             useJoinEndpoint: options?.useJoinEndpoint,
+            connectionId: connId,
           }));
 
         if (this.joiningRoomId !== roomId || this.isDisposed) return;
@@ -247,6 +374,7 @@ export class VoiceRoomService {
         });
         this.refreshParticipantsFromProvider();
         this.scheduleTokenRefresh(roomId, credentials.expiresInSeconds);
+        this.startHeartbeatLoop(roomId);
       } catch (error) {
         const outcome = isTerminalBackendError(error);
         this.patchSnapshot({
@@ -350,20 +478,69 @@ export class VoiceRoomService {
       micPermission: micPerm,
     });
     if (this.snapshot.connectionState === 'reconnecting' || this.snapshot.connectionState === 'failed') {
-      await this.refreshCredentials(roomId, true);
+      await this.reconnectRoom(roomId);
+    } else {
+      await this.sendImmediateHeartbeat(roomId);
+    }
+  }
+
+  async reconnectRoom(roomIdOverride?: string): Promise<void> {
+    const roomId = roomIdOverride ?? this.snapshot.roomId;
+    if (this.isDisposed || !roomId || this.snapshot.connectionState === 'ended') {
+      return;
+    }
+    this.startHeartbeatLoop(roomId);
+    await this.sendImmediateHeartbeat(roomId);
+
+    try {
+      const connId = this.getOrCreateConnectionId();
+      const next = this.backend.reconnectRoom
+        ? await this.backend.reconnectRoom(roomId, connId)
+        : await this.backend.fetchCredentials(roomId, {
+            useJoinEndpoint: false,
+            useReconnectEndpoint: true,
+            connectionId: connId,
+          });
+      if (this.isDisposed || this.snapshot.roomId !== roomId) return;
+
+      const canPublish = next.role !== 'listener';
+      this.patchSnapshot({
+        myRole: next.role,
+        canPublishAudio: canPublish,
+        participantId: next.participantId ?? this.snapshot.participantId,
+        lastError: null,
+      });
+
+      await this.provider.joinRoom(roomId, { credentials: next });
+      this.scheduleTokenRefresh(roomId, next.expiresInSeconds);
+    } catch (error) {
+      const outcome = isTerminalBackendError(error);
+      if (outcome.terminal) {
+        await this.terminateStoppedSession(outcome.message);
+      } else {
+        this.patchSnapshot({
+          connectionState: 'failed',
+          lastError: outcome.message,
+        });
+      }
     }
   }
 
   async leaveRoom(options: { skipBackendReport?: boolean } = {}): Promise<void> {
     const prevRoomId = this.snapshot.roomId;
+    const prevConnectionId = this.connectionId;
     this.clearRefreshTimer();
+    this.stopHeartbeatLoop();
+    this.connectionId = null;
     this.joiningRoomId = null;
     this.activeJoinPromise = null;
     this.activeSpeakerSet.clear();
 
     await this.provider.leaveRoom();
     if (prevRoomId && !options.skipBackendReport) {
-      await this.backend.reportLeave(prevRoomId);
+      await this.backend.reportLeave(prevRoomId, prevConnectionId ?? undefined);
+    } else if (prevRoomId && prevConnectionId && options.skipBackendReport) {
+      await this.backend.disconnectPresence?.(prevRoomId, prevConnectionId);
     }
 
     this.patchSnapshot({
@@ -434,6 +611,7 @@ export class VoiceRoomService {
 
   private async terminateStoppedSession(reason: string): Promise<void> {
     this.clearRefreshTimer();
+    this.stopHeartbeatLoop();
     await this.provider.disconnect();
     this.patchSnapshot({
       connectionState: 'ended',
@@ -442,6 +620,52 @@ export class VoiceRoomService {
       endedReason: reason,
       lastError: reason,
     });
+  }
+
+  private getOrCreateConnectionId(): string {
+    if (!this.connectionId) {
+      this.connectionId = generateDeviceConnectionId();
+    }
+    return this.connectionId;
+  }
+
+  private startHeartbeatLoop(roomId: string): void {
+    this.stopHeartbeatLoop();
+    if (!this.backend.sendHeartbeat) return;
+    const connId = this.getOrCreateConnectionId();
+    void this.sendImmediateHeartbeat(roomId, connId);
+    this.heartbeatTimer = setInterval(() => {
+      void this.sendImmediateHeartbeat(roomId, connId);
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  private stopHeartbeatLoop(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private async sendImmediateHeartbeat(roomId: string, connIdOverride?: string): Promise<void> {
+    if (this.isDisposed || this.snapshot.roomId !== roomId || this.snapshot.connectionState === 'ended') {
+      return;
+    }
+    if (!this.backend.sendHeartbeat) return;
+    const connId = connIdOverride ?? this.getOrCreateConnectionId();
+    try {
+      await this.backend.sendHeartbeat(roomId, connId);
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        (error.code === 'ROOM_ENDED' ||
+          error.code === 'ROOM_EXPIRED' ||
+          error.code === 'ROOM_BANNED' ||
+          error.code === 'SESSION_ENDED' ||
+          error.code === 'SPACE_BANNED')
+      ) {
+        await this.terminateStoppedSession(error.message);
+      }
+    }
   }
 
   private clearRefreshTimer(): void {

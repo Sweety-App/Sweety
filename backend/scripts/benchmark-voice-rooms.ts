@@ -12,8 +12,10 @@ import { sha256Hex } from '../src/database/queries/auth.queries.js';
 import { signAccessToken } from '../src/utils/tokens.js';
 import type { LiveKitAdapter } from '../src/providers/livekit.provider.js';
 import { createLiveKitAdapter } from '../src/providers/livekit.provider.js';
+import { createInMemoryRedisProvider } from '../src/providers/redis.provider.js';
+import { createRoomEventBus } from '../src/modules/rooms/room-events.service.js';
 
-const TIERS = [5, 10, 25, 50, 100, 250] as const;
+const TIERS = [10, 50, 100] as const;
 const BENCHMARK_PORT = 55449;
 
 function percentile(sorted: number[], p: number): number {
@@ -91,9 +93,11 @@ async function main(): Promise<void> {
   });
 
   await runMigrations(pool);
+  const redisProvider = createInMemoryRedisProvider();
   const baseAdapter = createLiveKitAdapter(env);
   const mockSfuAdapter: LiveKitAdapter = {
     ...baseAdapter,
+    enabled: true,
     ensureRoomCreated: async () => { },
     updateParticipantPermissions: async () => { },
     muteParticipantAudio: async () => { },
@@ -106,11 +110,12 @@ async function main(): Promise<void> {
     pool,
     checkReadiness: () => checkDbHealth(pool),
     livekitAdapter: mockSfuAdapter,
+    redisProvider,
   });
   await app.ready();
 
   try {
-    const allUsers = await seedUsers(pool, env, 250);
+    const allUsers = await seedUsers(pool, env, 120);
     const results: Array<Record<string, number | string>> = [];
 
     for (const tier of TIERS) {
@@ -123,7 +128,7 @@ async function main(): Promise<void> {
         headers: { authorization: `Bearer ${host.accessToken}` },
         payload: {
           title: `Benchmark Tier ${tier}`,
-          category: 'TECH',
+          category: 'general',
           visibility: 'PUBLIC',
           maxSpeakers: 8,
           maxParticipants: Math.max(tier, 10),
@@ -167,24 +172,66 @@ async function main(): Promise<void> {
         }),
       );
 
+      const heartbeatLatencies: number[] = [];
+      const heartbeatStatuses = await Promise.all(
+        allUsers.slice(0, tier).map(async (u, idx) => {
+          const t0 = performance.now();
+          const r = await app.inject({
+            method: 'POST',
+            url: `/api/v1/rooms/${roomId}/heartbeat`,
+            headers: { authorization: `Bearer ${u.accessToken}` },
+            payload: { connectionId: `bench-conn-${tier}-${idx}` },
+          });
+          heartbeatLatencies.push(performance.now() - t0);
+          return r.statusCode;
+        }),
+      );
+
+      // Frequent role churn on stage (promote & demote up to 6 listeners sequentially)
+      const roleFlipLatencies: number[] = [];
+      const churnUsers = guests.slice(0, Math.min(6, guests.length));
+      for (const u of churnUsers) {
+        const t0 = performance.now();
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/rooms/${roomId}/moderate`,
+          headers: { authorization: `Bearer ${host.accessToken}` },
+          payload: { action: 'promote_speaker', targetUserId: u.userId },
+        });
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/rooms/${roomId}/moderate`,
+          headers: { authorization: `Bearer ${host.accessToken}` },
+          payload: { action: 'demote_listener', targetUserId: u.userId },
+        });
+        roleFlipLatencies.push(performance.now() - t0);
+      }
+
       const wallMs = performance.now() - wallBefore;
       const cpuDelta = process.cpuUsage(cpuBefore);
       const mem = process.memoryUsage();
 
       const joinSuccessCount = 1 + joinStatuses.filter((s) => s === 200).length;
       const tokenSuccessCount = tokenStatuses.filter((s) => s === 200).length;
+      const heartbeatSuccessCount = heartbeatStatuses.filter((s) => s === 200).length;
 
       joinLatencies.sort((a, b) => a - b);
       tokenLatencies.sort((a, b) => a - b);
+      heartbeatLatencies.sort((a, b) => a - b);
+      roleFlipLatencies.sort((a, b) => a - b);
 
       results.push({
         participants: tier,
         joinSuccessRatePct: Math.round((joinSuccessCount / tier) * 10000) / 100,
         tokenSuccessCount,
+        heartbeatSuccessCount,
         joinLatencyP50Ms: percentile(joinLatencies, 50),
         joinLatencyP95Ms: percentile(joinLatencies, 95),
         tokenGenP50Ms: percentile(tokenLatencies, 50),
         tokenGenP95Ms: percentile(tokenLatencies, 95),
+        heartbeatP50Ms: percentile(heartbeatLatencies, 50),
+        heartbeatP95Ms: percentile(heartbeatLatencies, 95),
+        roleFlipPairP50Ms: percentile(roleFlipLatencies, 50),
         totalTierMs: Math.round(wallMs),
         cpuUserPlusSysMs: Math.round((cpuDelta.user + cpuDelta.system) / 1000),
         rssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
@@ -198,7 +245,108 @@ async function main(): Promise<void> {
       });
     }
 
-    console.log(JSON.stringify({ benchmark: 'control-plane-and-token-generation', results }, null, 2));
+    // Multi-room concurrent load + dual-instance Redis Pub/Sub event distribution
+    const multiRoomCount = 3;
+    const usersPerRoom = 35;
+    const multiRoomIds: string[] = [];
+    for (let r = 0; r < multiRoomCount; r += 1) {
+      const host = allUsers[r * usersPerRoom]!;
+      const cRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/rooms',
+        headers: { authorization: `Bearer ${host.accessToken}` },
+        payload: {
+          title: `MultiRoom Bench ${r + 1}`,
+          category: 'friendship',
+          visibility: 'PUBLIC',
+          maxSpeakers: 6,
+          maxParticipants: 50,
+        },
+      });
+      if (cRes.statusCode !== 201) {
+        throw new Error(`MultiRoom create failed: ${cRes.body}`);
+      }
+      multiRoomIds.push((cRes.json() as { room: { id: string } }).room.id);
+    }
+
+    const multiWallStart = performance.now();
+    await Promise.all(
+      multiRoomIds.flatMap((roomId, rIdx) => {
+        const slice = allUsers.slice(rIdx * usersPerRoom + 1, (rIdx + 1) * usersPerRoom);
+        return slice.map((u, uIdx) =>
+          app
+            .inject({
+              method: 'POST',
+              url: `/api/v1/rooms/${roomId}/join`,
+              headers: { authorization: `Bearer ${u.accessToken}` },
+              payload: {},
+            })
+            .then(() =>
+              app.inject({
+                method: 'POST',
+                url: `/api/v1/rooms/${roomId}/heartbeat`,
+                headers: { authorization: `Bearer ${u.accessToken}` },
+                payload: { connectionId: `mr-${rIdx}-${uIdx}` },
+              }),
+            ),
+        );
+      }),
+    );
+
+    let deliveredCount = 0;
+    const busPublisher = createRoomEventBus({ redis: redisProvider, onRoomEvent: () => { } });
+    const busReplica = createRoomEventBus({
+      redis: redisProvider,
+      onRoomEvent: () => {
+        deliveredCount += 1;
+      },
+    });
+    const pubSubStart = performance.now();
+    for (let rIdx = 0; rIdx < multiRoomIds.length; rIdx += 1) {
+      for (let seq = 1; seq <= 20; seq += 1) {
+        await busPublisher.publish({
+          type: 'participant.online',
+          roomId: multiRoomIds[rIdx]!,
+          version: seq,
+          data: { seq, activeConnectionsCount: seq },
+        });
+      }
+    }
+    const pubSubMs = Math.round((performance.now() - pubSubStart) * 100) / 100;
+    await busPublisher.close();
+    await busReplica.close();
+    if (deliveredCount !== multiRoomCount * 20) {
+      throw new Error(`Expected ${multiRoomCount * 20} Pub/Sub deliveries, got ${deliveredCount}`);
+    }
+
+    for (let rIdx = 0; rIdx < multiRoomIds.length; rIdx += 1) {
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/rooms/${multiRoomIds[rIdx]!}/end`,
+        headers: { authorization: `Bearer ${allUsers[rIdx * usersPerRoom]!.accessToken}` },
+        payload: {},
+      });
+    }
+
+    console.log(
+      JSON.stringify(
+        {
+          benchmark: 'room-management-v2-synthetic-local',
+          environment: 'embedded-postgres + in-memory-redis + mock-sfu',
+          results,
+          multiRoomConcurrent: {
+            rooms: multiRoomCount,
+            totalParticipants: multiRoomCount * usersPerRoom,
+            totalMs: Math.round(performance.now() - multiWallStart),
+            pubSubEventsPublished: multiRoomCount * 20,
+            pubSubEventsDeliveredToReplica: deliveredCount,
+            pubSubFanoutMs: pubSubMs,
+          },
+        },
+        null,
+        2,
+      ),
+    );
   } finally {
     await app.close();
     await pool.end();

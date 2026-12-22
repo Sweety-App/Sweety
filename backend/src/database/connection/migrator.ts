@@ -10,7 +10,7 @@ export interface MigrationResult {
   applied: string[];
   alreadyApplied: string[];
 }
-
+// dTeAav0kG6kGXjVdef5CxrClOuu2k5up
 function getDefaultMigrationsDir(): string {
   const adjacent = path.resolve(__dirname, '../migrations');
   if (fsSync.existsSync(adjacent)) return adjacent;
@@ -77,7 +77,7 @@ export async function runMigrations(
       }
     }
   } finally {
-    await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]).catch(() => {});
+    await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]).catch(() => { });
     client.release();
   }
 

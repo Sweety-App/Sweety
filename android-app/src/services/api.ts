@@ -14,8 +14,14 @@ import {
   type CoverImageId,
   type CreatedRoomInviteLink,
   DISCOVER_PAGE_LIMIT,
+  type DiscoveryPeopleTab,
+  type DiscoveryPersonItem,
   type DmMessage,
   type DmThreadSummary,
+  type FamilyAnnouncementItem,
+  type FamilyMemberItem,
+  type FamilyRole,
+  type FamilySummary,
   type FriendDetails,
   type FriendItem,
   type FriendRequestItem,
@@ -33,18 +39,37 @@ import {
   type RoomChatMessage,
   type RoomDetail,
   type RoomGiftFeedItem,
+  type RoomHeartbeatResponse,
   type RoomInvitationItem,
   type RoomInviteLinkSummary,
   type RoomListItem,
   type RoomModerationAction,
   type RoomParticipant,
-  type SendFriendRequestResponse,
   type RoomRole,
+  type RoomSnapshotResponse,
   type RoomVisibility,
   SEARCH_PAGE_LIMIT,
+  type SendFriendRequestResponse,
+  type SessionGiftRecipientItem,
+  type SessionSpeakerRequestItem,
+  type SpaceActivityEvent,
+  type SpaceCategory,
+  type SpaceDetail,
+  type SpaceInvitationItem,
+  type SpaceJoinPolicy,
+  type SpaceJoinRequestItem,
+  type SpaceMemberItem,
+  type SpaceRole,
+  type SpaceSummary,
+  type SpaceType,
+  type SpaceVisibility,
   type SpeakerRequestItem,
+  type UserHistorySessionItem,
   type UserMe,
   type UserSummary,
+  type VoiceSessionDetail,
+  type VoiceSessionRole,
+  type VoiceSessionSummary,
   type WalletSummary,
   type WalletTransaction,
 } from '@/types/api';
@@ -127,12 +152,21 @@ export async function refreshAuthTokenForRealtime(): Promise<string | null> {
 function buildErrorFromResponse(status: number, headers: Headers, rawText: string): ApiError {
   const classified = classifyApiError({ status });
   try {
-    const payload = (rawText ? JSON.parse(rawText) : {}) as {
+    const rawPayload = (rawText ? JSON.parse(rawText) : {}) as {
+      success?: boolean;
+      error?: {
+        code?: string;
+        message?: string;
+        fieldErrors?: Record<string, string>;
+        retryAfterSeconds?: number;
+      };
       code?: string;
       message?: string;
       fieldErrors?: Record<string, string>;
       retryAfterSeconds?: number;
     };
+    const payload =
+      rawPayload.success === false && rawPayload.error ? rawPayload.error : rawPayload;
     const retryHeader = headers.get('Retry-After');
     const retryAfterSeconds =
       payload.retryAfterSeconds ??
@@ -445,7 +479,18 @@ export async function apiRequest<T>(
     return undefined as T;
   }
 
-  return JSON.parse(res.rawText) as T;
+  const parsed = JSON.parse(res.rawText) as { success?: unknown; data?: T } | T;
+  if (
+    parsed &&
+    typeof parsed === 'object' &&
+    'success' in parsed &&
+    parsed.success === true &&
+    'data' in parsed &&
+    parsed.data !== undefined
+  ) {
+    return parsed.data;
+  }
+  return parsed as T;
 }
 
 export interface BackendConnectivityTestResult {
@@ -763,6 +808,41 @@ export const api = {
       expiresInSeconds?: number;
       expiresAt?: string;
     }>(`/api/v1/rooms/${encodeURIComponent(roomId)}/token`, { method: 'POST', body: {} }),
+
+  reconnectRoom: (roomId: string) =>
+    apiRequest<{
+      room: RoomDetail;
+      rtcToken: string;
+      rtcUrl: string;
+      token?: string;
+      livekitUrl?: string;
+      participantId?: string;
+      livekitRoomName?: string;
+      role?: RoomRole;
+      expiresInSeconds?: number;
+      expiresAt?: string;
+    }>(`/api/v1/rooms/${encodeURIComponent(roomId)}/reconnect`, {
+      method: 'POST',
+      body: {},
+    }),
+
+  getRoomSnapshot: (roomId: string) =>
+    apiRequest<RoomSnapshotResponse>(`/api/v1/rooms/${encodeURIComponent(roomId)}/snapshot`),
+
+  sendRoomHeartbeat: (
+    roomId: string,
+    payload: { connectionId: string; deviceLabel?: string; isTyping?: boolean },
+  ) =>
+    apiRequest<RoomHeartbeatResponse>(
+      `/api/v1/rooms/${encodeURIComponent(roomId)}/heartbeat`,
+      { method: 'POST', body: payload },
+    ),
+
+  disconnectRoomPresence: (roomId: string, connectionId: string) =>
+    apiRequest<{ removed: boolean; remainingConnectionsForUser: number }>(
+      `/api/v1/rooms/${encodeURIComponent(roomId)}/presence/disconnect`,
+      { method: 'POST', body: { connectionId } },
+    ),
 
   leaveRoom: (roomId: string) =>
     apiRequest<void>(`/api/v1/rooms/${encodeURIComponent(roomId)}/leave`, {
@@ -1186,7 +1266,11 @@ export const api = {
   markAllNotificationsRead: () =>
     apiRequest<void>('/api/v1/notifications/read-all', { method: 'POST', body: {} }),
 
-  listInvitations: () => apiRequest<{ invitations: RoomInvitationItem[] }>('/api/v1/invitations'),
+  listInvitations: () =>
+    apiRequest<{
+      invitations: RoomInvitationItem[];
+      spaceInvitations?: SpaceInvitationItem[];
+    }>('/api/v1/invitations'),
 
   dismissInvitation: (id: string) =>
     apiRequest<void>(`/api/v1/invitations/${encodeURIComponent(id)}/dismiss`, {
@@ -1206,12 +1290,627 @@ export const api = {
     }),
 
   submitReport: (input: {
-    targetType: 'user' | 'room' | 'room_message' | 'dm_message';
+    targetType: 'user' | 'room' | 'space' | 'session' | 'room_message' | 'dm_message';
     targetId: string;
     reason: string;
     details?: string;
     alsoBlockUser?: boolean;
   }) => apiRequest<{ reportId: string }>('/api/v1/reports', { method: 'POST', body: input }),
+
+  // --- Room 2.0 Discovery, Permanent Spaces, Families & Ephemeral Voice Sessions ---
+  listDiscoveryPeople: (params: {
+    tab?: DiscoveryPeopleTab;
+    cursor?: string | null;
+    limit?: number;
+  } = {}) => {
+    const q = new URLSearchParams();
+    if (params.tab) q.set('tab', params.tab);
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ people: DiscoveryPersonItem[]; nextCursor: string | null }>(
+      `/api/v1/discovery/people${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listDiscoverySpaces: (params: {
+    feed?: 'spaces' | 'trending' | 'recommended';
+    category?: SpaceCategory | 'all';
+    spaceType?: SpaceType | 'ALL';
+    q?: string;
+    hasActiveSession?: boolean;
+    cursor?: string | null;
+    limit?: number;
+  } = {}) => {
+    const q = new URLSearchParams();
+    if (params.category && params.category !== 'all') q.set('category', params.category);
+    if (params.spaceType) q.set('spaceType', params.spaceType);
+    if (params.q?.trim()) q.set('q', params.q.trim());
+    if (params.hasActiveSession) q.set('hasActiveSession', 'true');
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const endpoint =
+      params.feed === 'trending'
+        ? '/api/v1/discovery/trending'
+        : params.feed === 'recommended'
+          ? '/api/v1/discovery/recommended'
+          : '/api/v1/discovery/spaces';
+    const qs = q.toString();
+    return apiRequest<{ spaces: SpaceSummary[]; nextCursor: string | null }>(
+      `${endpoint}${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listMySpaces: (params: { cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ spaces: SpaceSummary[]; nextCursor: string | null }>(
+      `/api/v1/users/me/spaces${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listMySpaceInvitations: () =>
+    apiRequest<{ invitations: SpaceInvitationItem[] }>('/api/v1/users/me/invitations'),
+
+  listMyActiveSessions: (params: { cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ sessions: UserHistorySessionItem[]; nextCursor: string | null }>(
+      `/api/v1/users/me/active-sessions${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listMyRoomHistory: (params: { cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ sessions: UserHistorySessionItem[]; nextCursor: string | null }>(
+      `/api/v1/users/me/room-history${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  createSpace: (input: {
+    name: string;
+    description?: string | null;
+    category?: SpaceCategory;
+    language?: string | null;
+    coverImageId?: CoverImageId | null;
+    spaceType?: SpaceType;
+    visibility?: SpaceVisibility;
+    defaultMaxSpeakers?: number;
+    defaultMaxParticipants?: number;
+    defaultHostLeavePolicy?: HostLeavePolicy;
+    settings?: {
+      joinPolicy?: SpaceJoinPolicy;
+      discoverable?: boolean;
+      allowGuestSessionJoin?: boolean;
+      emptySessionGraceSeconds?: number;
+    };
+    idempotencyKey?: string;
+  }) => apiRequest<{ space: SpaceDetail }>('/api/v1/spaces', { method: 'POST', body: input }),
+
+  getSpace: (spaceId: string) =>
+    apiRequest<{ space: SpaceDetail }>(`/api/v1/spaces/${encodeURIComponent(spaceId)}`),
+
+  updateSpace: (
+    spaceId: string,
+    input: {
+      name?: string;
+      description?: string | null;
+      category?: SpaceCategory;
+      language?: string | null;
+      coverImageId?: CoverImageId | null;
+      visibility?: SpaceVisibility;
+      defaultMaxSpeakers?: number;
+      defaultMaxParticipants?: number;
+      defaultHostLeavePolicy?: HostLeavePolicy;
+      settings?: {
+        joinPolicy?: SpaceJoinPolicy;
+        discoverable?: boolean;
+        allowGuestSessionJoin?: boolean;
+        emptySessionGraceSeconds?: number;
+      };
+    },
+  ) =>
+    apiRequest<{ space: SpaceDetail }>(`/api/v1/spaces/${encodeURIComponent(spaceId)}`, {
+      method: 'PATCH',
+      body: input,
+    }),
+
+  archiveSpace: (spaceId: string) =>
+    apiRequest<{ spaceId: string; status: string }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}`,
+      { method: 'DELETE' },
+    ),
+
+  joinSpace: (spaceId: string, invitationToken?: string) =>
+    apiRequest<{ space: SpaceDetail }>(`/api/v1/spaces/${encodeURIComponent(spaceId)}/join`, {
+      method: 'POST',
+      body: invitationToken ? { invitationToken } : {},
+    }),
+
+  leaveSpace: (spaceId: string) =>
+    apiRequest<{ spaceId: string; left: boolean }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/leave`,
+      { method: 'POST', body: {} },
+    ),
+
+  listSpaceMembers: (
+    spaceId: string,
+    params: { role?: SpaceRole; cursor?: string | null; limit?: number } = {},
+  ) => {
+    const q = new URLSearchParams();
+    if (params.role) q.set('role', params.role);
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ members: SpaceMemberItem[]; nextCursor: string | null }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/members${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  changeSpaceMemberRole: (
+    spaceId: string,
+    userId: string,
+    role: Exclude<SpaceRole, 'OWNER'>,
+  ) =>
+    apiRequest<{ spaceId: string; userId: string; role: SpaceRole }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/members/${encodeURIComponent(userId)}/role`,
+      { method: 'PATCH', body: { role } },
+    ),
+
+  removeSpaceMember: (
+    spaceId: string,
+    userId: string,
+    options?: { ban?: boolean; reason?: string },
+  ) => {
+    const q = new URLSearchParams();
+    if (options?.ban) q.set('ban', 'true');
+    if (options?.reason) q.set('reason', options.reason);
+    const qs = q.toString();
+    return apiRequest<{ spaceId: string; removedUserId: string }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/members/${encodeURIComponent(userId)}${qs ? `?${qs}` : ''}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  transferSpaceOwnership: (spaceId: string, targetUserId: string) =>
+    apiRequest<{ space: SpaceDetail }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/transfer-ownership`,
+      { method: 'POST', body: { targetUserId } },
+    ),
+
+  listSpaceActivity: (spaceId: string, params: { cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ events: SpaceActivityEvent[]; nextCursor: string | null }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/activity${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  createSpaceInvitation: (
+    spaceId: string,
+    input: {
+      targetUserId?: string;
+      proposedRole?: Exclude<SpaceRole, 'OWNER'>;
+      message?: string;
+      maxUses?: number;
+      expiresInMinutes?: number;
+    } = {},
+  ) =>
+    apiRequest<{ invitation: SpaceInvitationItem; invitationToken?: string }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/invitations`,
+      { method: 'POST', body: input },
+    ),
+
+  listSpaceInvitations: (spaceId: string) =>
+    apiRequest<{ invitations: SpaceInvitationItem[] }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/invitations`,
+    ),
+
+  acceptSpaceInvitation: (invitationId: string) =>
+    apiRequest<{ spaceId: string; invitationId: string; role: SpaceRole }>(
+      `/api/v1/invitations/${encodeURIComponent(invitationId)}/accept`,
+      { method: 'POST', body: {} },
+    ),
+
+  rejectSpaceInvitation: (invitationId: string) =>
+    apiRequest<{ invitationId: string; rejected: boolean }>(
+      `/api/v1/invitations/${encodeURIComponent(invitationId)}/reject`,
+      { method: 'POST', body: {} },
+    ),
+
+  deleteSpaceInvitation: (invitationId: string) =>
+    apiRequest<{ invitationId: string; revoked: boolean }>(
+      `/api/v1/invitations/${encodeURIComponent(invitationId)}`,
+      { method: 'DELETE' },
+    ),
+
+  createSpaceJoinRequest: (spaceId: string, message?: string) =>
+    apiRequest<{ joinRequest: SpaceJoinRequestItem }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/join-requests`,
+      { method: 'POST', body: message ? { message } : {} },
+    ),
+
+  listSpaceJoinRequests: (spaceId: string) =>
+    apiRequest<{ requests: SpaceJoinRequestItem[] }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/join-requests`,
+    ),
+
+  approveSpaceJoinRequest: (requestId: string) =>
+    apiRequest<{ requestId: string; spaceId: string; userId: string }>(
+      `/api/v1/join-requests/${encodeURIComponent(requestId)}/approve`,
+      { method: 'POST', body: {} },
+    ),
+
+  rejectSpaceJoinRequest: (requestId: string, reason?: string) =>
+    apiRequest<{ requestId: string; rejected: boolean }>(
+      `/api/v1/join-requests/${encodeURIComponent(requestId)}/reject`,
+      { method: 'POST', body: reason ? { reason } : {} },
+    ),
+
+  // Voice Sessions inside Spaces
+  startSpaceSession: (
+    spaceId: string,
+    input: {
+      title?: string;
+      maxSpeakers?: number;
+      maxParticipants?: number;
+      hostLeavePolicy?: HostLeavePolicy;
+      idempotencyKey?: string;
+    } = {},
+  ) =>
+    apiRequest<{ session: VoiceSessionDetail }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/sessions`,
+      { method: 'POST', body: input },
+    ),
+
+  listSpaceSessions: (spaceId: string, params: { cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ sessions: VoiceSessionSummary[]; nextCursor: string | null }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/sessions${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getSpaceActiveSession: (spaceId: string) =>
+    apiRequest<{ session: VoiceSessionDetail | null }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/sessions/active`,
+    ),
+
+  getSession: (sessionId: string) =>
+    apiRequest<{ session: VoiceSessionDetail }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+    ),
+
+  joinSession: (
+    sessionId: string,
+    input: { connectionId?: string; deviceLabel?: string; idempotencyKey?: string } = {},
+  ) =>
+    apiRequest<{
+      session: VoiceSessionDetail;
+      rtcToken: string;
+      token: string;
+      rtcUrl: string;
+      livekitUrl: string;
+      participantId: string;
+      participantIdentity: string;
+      livekitRoomName: string;
+      sessionId: string;
+      spaceId: string;
+      role: VoiceSessionRole;
+      permissions: string[];
+      expiresInSeconds: number;
+      expiresAt: string;
+    }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/join`, {
+      method: 'POST',
+      body: input,
+    }),
+
+  leaveSession: (sessionId: string, connectionId?: string) =>
+    apiRequest<{
+      sessionId: string;
+      spaceId: string;
+      sessionEnded: boolean;
+      emptyTransitioned: boolean;
+      newHostUserId: string | null;
+      participantCount: number;
+    }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/leave`, {
+      method: 'POST',
+      body: connectionId ? { connectionId } : {},
+    }),
+
+  endSession: (sessionId: string) =>
+    apiRequest<{ session: VoiceSessionSummary }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/end`,
+      { method: 'POST', body: {} },
+    ),
+
+  refreshSessionToken: (sessionId: string) =>
+    apiRequest<{
+      rtcToken: string;
+      token: string;
+      rtcUrl: string;
+      livekitUrl: string;
+      participantId: string;
+      participantIdentity: string;
+      livekitRoomName: string;
+      sessionId: string;
+      spaceId: string;
+      role: VoiceSessionRole;
+      permissions: string[];
+      expiresInSeconds: number;
+      expiresAt: string;
+    }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/token`, { method: 'POST', body: {} }),
+
+  changeSessionParticipantRole: (
+    sessionId: string,
+    userId: string,
+    role: VoiceSessionRole,
+  ) =>
+    apiRequest<{
+      sessionId: string;
+      spaceId: string;
+      userId: string;
+      previousRole: VoiceSessionRole;
+      role: VoiceSessionRole;
+      seatNumber: number | null;
+      version: number;
+    }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/participants/${encodeURIComponent(userId)}/role`,
+      { method: 'PATCH', body: { role } },
+    ),
+
+  muteSessionParticipant: (sessionId: string, userId: string) =>
+    apiRequest<{ sessionId: string; userId: string; isMuted: boolean }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/participants/${encodeURIComponent(userId)}/mute`,
+      { method: 'POST', body: {} },
+    ),
+
+  unmuteSessionParticipant: (sessionId: string, userId: string) =>
+    apiRequest<{ sessionId: string; userId: string; isMuted: boolean }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/participants/${encodeURIComponent(userId)}/unmute`,
+      { method: 'POST', body: {} },
+    ),
+
+  removeSessionParticipant: (sessionId: string, userId: string, reason?: string) =>
+    apiRequest<{ sessionId: string; removedUserId: string; participantCount: number }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/participants/${encodeURIComponent(userId)}/remove`,
+      { method: 'POST', body: reason ? { reason } : {} },
+    ),
+
+  transferSessionHost: (sessionId: string, targetUserId: string) =>
+    apiRequest<{ sessionId: string; userId: string; role: VoiceSessionRole }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/host/transfer`,
+      { method: 'POST', body: { targetUserId } },
+    ),
+
+  assignSessionCoHost: (sessionId: string, userId: string) =>
+    apiRequest<{ sessionId: string; userId: string; role: VoiceSessionRole }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/co-hosts`,
+      { method: 'POST', body: { userId } },
+    ),
+
+  removeSessionCoHost: (sessionId: string, userId: string) =>
+    apiRequest<{ sessionId: string; userId: string; role: VoiceSessionRole }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/co-hosts/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+    ),
+
+  promoteSessionParticipant: (sessionId: string, userId: string) =>
+    apiRequest<{ sessionId: string; userId: string; role: VoiceSessionRole; seatNumber: number | null }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/participants/${encodeURIComponent(userId)}/promote`,
+      { method: 'POST', body: {} },
+    ),
+
+  demoteSessionParticipant: (sessionId: string, userId: string) =>
+    apiRequest<{ sessionId: string; userId: string; role: VoiceSessionRole }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/participants/${encodeURIComponent(userId)}/demote`,
+      { method: 'POST', body: {} },
+    ),
+
+  requestSessionSpeaker: (sessionId: string) =>
+    apiRequest<{ request: SessionSpeakerRequestItem }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/speaker-requests`,
+      { method: 'POST', body: {} },
+    ),
+
+  listSessionSpeakerRequests: (sessionId: string) =>
+    apiRequest<{ requests: SessionSpeakerRequestItem[] }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/speaker-requests`,
+    ),
+
+  approveSessionSpeakerRequest: (sessionId: string, requestId: string) =>
+    apiRequest<{ sessionId: string; requestId: string; userId: string; approved: boolean; seatNumber: number | null }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/speaker-requests/${encodeURIComponent(requestId)}/approve`,
+      { method: 'POST', body: {} },
+    ),
+
+  rejectSessionSpeakerRequest: (sessionId: string, requestId: string) =>
+    apiRequest<{ sessionId: string; requestId: string; userId: string; approved: boolean }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/speaker-requests/${encodeURIComponent(requestId)}/reject`,
+      { method: 'POST', body: {} },
+    ),
+
+  listSessionMessages: (
+    sessionId: string,
+    params: { cursor?: string | null; limit?: number } = {},
+  ) => {
+    const q = new URLSearchParams();
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ messages: RoomChatMessage[]; nextCursor: string | null }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  sendSessionMessage: (sessionId: string, body: string, idempotencyKey?: string) =>
+    apiRequest<{ message: RoomChatMessage }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
+      {
+        method: 'POST',
+        body: idempotencyKey ? { body, idempotencyKey } : { body },
+      },
+    ),
+
+  deleteSessionMessage: (sessionId: string, messageId: string) =>
+    apiRequest<{ spaceId: string; messageId: string }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}`,
+      { method: 'DELETE' },
+    ),
+
+  listSessionGiftRecipients: (sessionId: string) =>
+    apiRequest<{ recipients: SessionGiftRecipientItem[] }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/gift-recipients`,
+    ),
+
+  listSessionGiftFeed: (sessionId: string, cursor?: string) =>
+    apiRequest<{ gifts: RoomGiftFeedItem[]; nextCursor: string | null }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/gifts${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+    ),
+
+  sendSessionGift: (
+    sessionId: string,
+    input: { recipientUserId: string; giftId: string; quantity: number; idempotencyKey: string },
+  ) =>
+    apiRequest<{
+      giftTransactionId: string;
+      walletTransactionId?: string;
+      balanceBefore?: number;
+      newBalance: number;
+      giftName: string;
+      iconKey?: string;
+      category?: GiftCategory;
+      unitCoinCost?: number;
+      totalCost: number;
+      idempotentReplay?: boolean;
+      deliveryStatus?: string;
+    }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/gifts`, {
+      method: 'POST',
+      body: input,
+    }),
+
+  // Families
+  createFamily: (input: {
+    name: string;
+    description?: string | null;
+    tag?: string | null;
+    coverImageId?: CoverImageId | null;
+    visibility?: SpaceVisibility;
+    maxMembers?: number;
+  }) => apiRequest<{ family: FamilySummary }>('/api/v1/families', { method: 'POST', body: input }),
+
+  listFamilies: (params: { mine?: boolean; cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.mine) q.set('mine', 'true');
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ families: FamilySummary[]; nextCursor: string | null }>(
+      `/api/v1/families${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getFamily: (familyId: string) =>
+    apiRequest<{ family: FamilySummary }>(`/api/v1/families/${encodeURIComponent(familyId)}`),
+
+  updateFamily: (
+    familyId: string,
+    input: {
+      name?: string;
+      description?: string | null;
+      tag?: string | null;
+      coverImageId?: CoverImageId | null;
+      visibility?: SpaceVisibility;
+    },
+  ) =>
+    apiRequest<{ family: FamilySummary }>(`/api/v1/families/${encodeURIComponent(familyId)}`, {
+      method: 'PATCH',
+      body: input,
+    }),
+
+  listFamilyMembers: (familyId: string) =>
+    apiRequest<{ members: FamilyMemberItem[] }>(
+      `/api/v1/families/${encodeURIComponent(familyId)}/members`,
+    ),
+
+  inviteFamilyMember: (
+    familyId: string,
+    input: { targetUserId: string; proposedRole?: Exclude<FamilyRole, 'OWNER'> },
+  ) =>
+    apiRequest<{ invitationId: string; familyId: string }>(
+      `/api/v1/families/${encodeURIComponent(familyId)}/invitations`,
+      { method: 'POST', body: input },
+    ),
+
+  joinFamily: (familyId: string) =>
+    apiRequest<{ family: FamilySummary }>(
+      `/api/v1/families/${encodeURIComponent(familyId)}/join`,
+      { method: 'POST', body: {} },
+    ),
+
+  changeFamilyMemberRole: (familyId: string, userId: string, role: FamilyRole) =>
+    apiRequest<{ familyId: string; userId: string; role: FamilyRole }>(
+      `/api/v1/families/${encodeURIComponent(familyId)}/members/${encodeURIComponent(userId)}/role`,
+      { method: 'PATCH', body: { role } },
+    ),
+
+  removeFamilyMember: (familyId: string, userId: string) =>
+    apiRequest<{ familyId: string; removedUserId: string }>(
+      `/api/v1/families/${encodeURIComponent(familyId)}/members/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+    ),
+
+  leaveFamily: (familyId: string) =>
+    apiRequest<{ familyId: string; left: boolean }>(
+      `/api/v1/families/${encodeURIComponent(familyId)}/leave`,
+      { method: 'POST', body: {} },
+    ),
+
+  transferFamilyOwnership: (familyId: string, targetUserId: string) =>
+    apiRequest<{ family: FamilySummary }>(
+      `/api/v1/families/${encodeURIComponent(familyId)}/transfer-ownership`,
+      { method: 'POST', body: { targetUserId } },
+    ),
+
+  createFamilyAnnouncement: (
+    familyId: string,
+    input: { title: string; body: string; isPinned?: boolean },
+  ) =>
+    apiRequest<{ announcement: FamilyAnnouncementItem }>(
+      `/api/v1/families/${encodeURIComponent(familyId)}/announcements`,
+      { method: 'POST', body: input },
+    ),
+
+  startFamilySession: (
+    familyId: string,
+    input: {
+      title?: string;
+      maxSpeakers?: number;
+      maxParticipants?: number;
+      hostLeavePolicy?: HostLeavePolicy;
+      idempotencyKey?: string;
+    } = {},
+  ) =>
+    apiRequest<{ session: VoiceSessionDetail }>(
+      `/api/v1/families/${encodeURIComponent(familyId)}/sessions`,
+      { method: 'POST', body: input },
+    ),
+
+  getFamilyActiveSession: (familyId: string) =>
+    apiRequest<{ session: VoiceSessionDetail | null }>(
+      `/api/v1/families/${encodeURIComponent(familyId)}/sessions/active`,
+    ),
 };
 
 export function getErrorMessage(error: unknown): string {

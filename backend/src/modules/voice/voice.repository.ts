@@ -26,10 +26,12 @@ export async function revertParticipantRoleAfterSfuFailure(
   input: {
     roomId: string;
     targetUserId: string;
+    targetIdentity?: string | null;
     actorUserId: string;
     previousRole: RoomRole;
     previousSeatIndex: number | null;
     previousMuted: boolean;
+    operationKey?: string | null;
   },
 ): Promise<void> {
   await withTransaction(pool, async (client) => {
@@ -38,6 +40,8 @@ export async function revertParticipantRoleAfterSfuFailure(
        SET role = $3,
            seat_index = $4,
            is_muted = $5,
+           role_updated_at = now(),
+           role_updated_by = $6,
            updated_at = now()
        WHERE room_id = $1
          AND user_id = $2
@@ -49,24 +53,44 @@ export async function revertParticipantRoleAfterSfuFailure(
         input.previousRole,
         input.previousSeatIndex,
         input.previousMuted,
+        input.actorUserId,
       ],
     );
 
-    await client.query(
-      `UPDATE room_outbox_events
-       SET status = 'failed',
-           last_error = 'Reverted due to synchronous LiveKit SFU permission sync failure',
-           processed_at = now()
-       WHERE room_id = $1
-         AND status = 'pending'
-         AND event_type = 'livekit.update_participant'`,
-      [input.roomId],
-    );
+    if (input.operationKey) {
+      await client.query(
+        `UPDATE room_outbox_events
+         SET status = 'failed',
+             last_error = 'Reverted due to synchronous LiveKit SFU permission sync failure',
+             processed_at = now()
+         WHERE room_id = $1
+           AND status = 'pending'
+           AND event_type = 'livekit.update_participant'
+           AND operation_key = $2`,
+        [input.roomId, input.operationKey],
+      );
+    } else {
+      await client.query(
+        `UPDATE room_outbox_events
+         SET status = 'failed',
+             last_error = 'Reverted due to synchronous LiveKit SFU permission sync failure',
+             processed_at = now()
+         WHERE room_id = $1
+           AND status = 'pending'
+           AND event_type = 'livekit.update_participant'
+           AND (
+             target_user_id = $2
+             OR ($3::TEXT IS NOT NULL AND (target_identity = $3 OR payload->>'identity' = $3))
+           )`,
+        [input.roomId, input.targetUserId, input.targetIdentity ?? null],
+      );
+    }
 
     await recordRoomEventTx(client, {
       roomId: input.roomId,
       actorId: input.actorUserId,
-      eventType: 'moderation_role_reverted',
+      userId: input.targetUserId,
+      eventType: 'participant.role_reverted',
       metadata: {
         targetUserId: input.targetUserId,
         revertedToRole: input.previousRole,

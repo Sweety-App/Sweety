@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { resolveRoomPermissions } from '../../modules/rooms/room-permissions.service.js';
 import {
   type AvatarId,
   type CoverImageId,
@@ -18,6 +19,33 @@ import {
 import { AppError } from '../../utils/errors.js';
 import { type SqlExecutor, query } from '../connection/pool.js';
 import { sha256Hex } from './auth.queries.js';
+
+export const ACTIVE_PARTICIPANT_PREDICATE_SQL =
+  "left_at IS NULL AND status IN ('pending', 'joined')";
+
+export interface ActiveRoomMembership {
+  roomId: string;
+  roomStatus: RoomStatus;
+  roomVersion: number;
+  hostUserId: string;
+  isPublic: boolean;
+  maxSpeakers: number;
+  maxParticipants: number;
+  livekitRoomName: string;
+  participantId: string | null;
+  userId: string;
+  username: string;
+  userStatus: string;
+  role: RoomRole | null;
+  status: ParticipantStatus | null;
+  seatIndex: number | null;
+  isMuted: boolean;
+  livekitIdentity: string | null;
+  lastSeenAt: Date | null;
+  disconnectedAt: Date | null;
+  reconnectGraceExpiresAt: Date | null;
+  isBanned: boolean;
+}
 
 export interface CompactRoomRow {
   id: string;
@@ -88,18 +116,181 @@ export async function isUserBannedFromRoom(
            AND (rb.expires_at IS NULL OR rb.expires_at > now())
        )
        OR (
-         SELECT rme.action
-         FROM room_moderation_events rme
-         WHERE rme.room_id = $1
-           AND rme.target_user_id = $2
-           AND rme.action IN ('room_ban', 'room_unban')
-         ORDER BY rme.created_at DESC
-         LIMIT 1
-       ) = 'room_ban'
+         NOT EXISTS (
+           SELECT 1 FROM room_bans rb_any
+           WHERE rb_any.room_id = $1 AND rb_any.user_id = $2
+         )
+         AND (
+           SELECT rme.action
+           FROM room_moderation_events rme
+           WHERE rme.room_id = $1
+             AND rme.target_user_id = $2
+             AND rme.action IN ('room_ban', 'room_unban')
+           ORDER BY rme.created_at DESC
+           LIMIT 1
+         ) = 'room_ban'
+       )
      ) AS banned`,
     [roomId, userId],
   );
   return Boolean(res.rows[0]?.banned);
+}
+
+export async function getActiveRoomMembership(
+  db: SqlExecutor,
+  roomId: string,
+  userId: string,
+): Promise<ActiveRoomMembership | null> {
+  const res = await query<{
+    room_id: string;
+    room_status: RoomStatus;
+    room_version: string | number;
+    host_user_id: string;
+    is_public: boolean;
+    max_speakers: number;
+    max_participants: number;
+    livekit_room_name: string;
+    participant_id: string | null;
+    username: string | null;
+    user_status: string;
+    role: RoomRole | null;
+    participant_status: ParticipantStatus | null;
+    seat_index: number | null;
+    is_muted: boolean | null;
+    livekit_identity: string | null;
+    last_seen_at: Date | null;
+    disconnected_at: Date | null;
+    reconnect_grace_expires_at: Date | null;
+  }>(
+    db,
+    `SELECT
+       r.id AS room_id,
+       r.status AS room_status,
+       r.version AS room_version,
+       r.host_user_id,
+       r.is_public,
+       r.max_speakers,
+       r.max_participants,
+       r.livekit_room_name,
+       rp.id AS participant_id,
+       u.username,
+       u.status AS user_status,
+       rp.role,
+       rp.status AS participant_status,
+       rp.seat_index,
+       rp.is_muted,
+       rp.livekit_identity,
+       rp.last_seen_at,
+       rp.disconnected_at,
+       rp.reconnect_grace_expires_at
+     FROM rooms r
+     JOIN users u ON u.id = $2
+     LEFT JOIN room_participants rp
+       ON rp.room_id = r.id
+      AND rp.user_id = $2
+      AND rp.left_at IS NULL
+      AND rp.status IN ('pending', 'joined')
+     WHERE r.id = $1`,
+    [roomId, userId],
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+
+  const isBanned = await isUserBannedFromRoom(db, roomId, userId);
+
+  return {
+    roomId: row.room_id,
+    roomStatus: row.room_status,
+    roomVersion: Number(row.room_version ?? 1),
+    hostUserId: row.host_user_id,
+    isPublic: row.is_public,
+    maxSpeakers: row.max_speakers,
+    maxParticipants: row.max_participants,
+    livekitRoomName: row.livekit_room_name,
+    participantId: row.participant_id,
+    userId,
+    username: row.username ?? 'Tweo Member',
+    userStatus: row.user_status,
+    role: row.role,
+    status: row.participant_status,
+    seatIndex: row.seat_index,
+    isMuted: row.is_muted ?? true,
+    livekitIdentity: row.livekit_identity,
+    lastSeenAt: row.last_seen_at,
+    disconnectedAt: row.disconnected_at,
+    reconnectGraceExpiresAt: row.reconnect_grace_expires_at,
+    isBanned,
+  };
+}
+
+export async function requireActiveRoomMembership(
+  db: SqlExecutor,
+  roomId: string,
+  userId: string,
+  options: {
+    allowedRoomStatuses?: RoomStatus[];
+    requireMember?: boolean;
+    allowedRoles?: RoomRole[];
+    notMemberMessage?: string;
+    forbiddenMessage?: string;
+  } = {},
+): Promise<ActiveRoomMembership> {
+  const membership = await getActiveRoomMembership(db, roomId, userId);
+  if (!membership) {
+    throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
+  }
+  if (membership.userStatus !== 'active') {
+    throw new AppError(403, 'ACCOUNT_RESTRICTED', 'Your account cannot access this room.');
+  }
+
+  const allowedStatuses = options.allowedRoomStatuses ?? ['live'];
+  if (!allowedStatuses.includes(membership.roomStatus)) {
+    if (membership.roomStatus === 'created') {
+      throw new AppError(409, 'ROOM_NOT_ACTIVE', 'This room has not started yet.');
+    }
+    if (membership.roomStatus === 'ended') {
+      throw new AppError(410, 'ROOM_ENDED', 'This room has ended.');
+    }
+    if (membership.roomStatus === 'expired') {
+      throw new AppError(410, 'ROOM_EXPIRED', 'This room expired due to inactivity.');
+    }
+  }
+
+  if (membership.isBanned) {
+    throw new AppError(403, 'ROOM_BANNED', 'You have been removed from this room.');
+  }
+
+  const requireMember = options.requireMember ?? true;
+  if (requireMember && (!membership.role || !membership.livekitIdentity || !membership.participantId)) {
+    throw new AppError(
+      403,
+      'NOT_ROOM_MEMBER',
+      options.notMemberMessage ?? 'Join the room before accessing this resource.',
+    );
+  }
+
+  if (options.allowedRoles && (!membership.role || !options.allowedRoles.includes(membership.role))) {
+    throw new AppError(
+      403,
+      'FORBIDDEN',
+      options.forbiddenMessage ?? 'You do not have permission for this room action.',
+    );
+  }
+
+  return membership;
+}
+
+export async function bumpRoomVersionTx(client: PoolClient, roomId: string): Promise<number> {
+  const res = await client.query<{ version: string | number }>(
+    `UPDATE rooms
+     SET version = version + 1,
+         last_activity_at = now(),
+         updated_at = now()
+     WHERE id = $1
+     RETURNING version`,
+    [roomId],
+  );
+  return Number(res.rows[0]?.version ?? 1);
 }
 
 export async function hasBlockedRelationship(
@@ -125,15 +316,26 @@ export async function recordRoomEventTx(
   input: {
     roomId: string;
     actorId?: string | null;
+    userId?: string | null;
     eventType: string;
+    roomVersion?: number | null;
+    eventId?: string | null;
     metadata?: Record<string, unknown>;
   },
 ): Promise<void> {
   await query(
     db,
-    `INSERT INTO room_events (room_id, actor_id, event_type, metadata)
-     VALUES ($1, $2, $3, $4::jsonb)`,
-    [input.roomId, input.actorId ?? null, input.eventType, JSON.stringify(input.metadata ?? {})],
+    `INSERT INTO room_events (room_id, actor_id, user_id, event_type, room_version, event_id, metadata)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+    [
+      input.roomId,
+      input.actorId ?? null,
+      input.userId ?? input.actorId ?? null,
+      input.eventType,
+      input.roomVersion ?? null,
+      input.eventId ?? null,
+      JSON.stringify(input.metadata ?? {}),
+    ],
   );
 }
 
@@ -143,13 +345,30 @@ export async function enqueueOutboxEventTx(
     roomId: string;
     eventType: string;
     payload: Record<string, unknown>;
+    targetUserId?: string | null;
+    targetIdentity?: string | null;
+    operationKey?: string | null;
+    maxAttempts?: number;
   },
 ): Promise<void> {
+  const identityFromPayload =
+    typeof input.payload.identity === 'string' ? input.payload.identity : null;
   await query(
     db,
-    `INSERT INTO room_outbox_events (room_id, event_type, payload)
-     VALUES ($1, $2, $3::jsonb)`,
-    [input.roomId, input.eventType, JSON.stringify(input.payload)],
+    `INSERT INTO room_outbox_events (
+       room_id, event_type, payload, target_user_id, target_identity, operation_key, max_attempts
+     )
+     VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)
+     ON CONFLICT (operation_key) WHERE operation_key IS NOT NULL DO NOTHING`,
+    [
+      input.roomId,
+      input.eventType,
+      JSON.stringify(input.payload),
+      input.targetUserId ?? null,
+      input.targetIdentity ?? identityFromPayload,
+      input.operationKey ?? null,
+      input.maxAttempts ?? 5,
+    ],
   );
 }
 
@@ -186,6 +405,7 @@ export async function getRoomDetail(
     CompactRoomRow & {
       topic_note: string | null;
       status: RoomStatus;
+      version: string | number;
       is_public: boolean;
       visibility: RoomVisibility;
       host_leave_policy: HostLeavePolicy;
@@ -200,6 +420,8 @@ export async function getRoomDetail(
       my_membership_status: ParticipantStatus | null;
       my_seat_index: number | null;
       my_muted: boolean | null;
+      my_disconnected_at: Date | null;
+      my_reconnect_grace_expires_at: Date | null;
       has_pending_request: boolean;
       pending_request_count: number;
       last_speaker_request_status: 'pending' | 'approved' | 'rejected' | 'cancelled' | null;
@@ -218,6 +440,7 @@ export async function getRoomDetail(
        r.cover_image_id,
        r.topic_note,
        r.status,
+       r.version,
        r.is_public,
        r.visibility,
        r.host_leave_policy,
@@ -270,6 +493,12 @@ export async function getRoomDetail(
        BOOL_OR(rp.is_muted) FILTER (
          WHERE rp.left_at IS NULL AND rp.status IN ('pending', 'joined') AND rp.user_id = $2
        ) AS my_muted,
+       MAX(rp.disconnected_at) FILTER (
+         WHERE rp.left_at IS NULL AND rp.status IN ('pending', 'joined') AND rp.user_id = $2
+       ) AS my_disconnected_at,
+       MAX(rp.reconnect_grace_expires_at) FILTER (
+         WHERE rp.left_at IS NULL AND rp.status IN ('pending', 'joined') AND rp.user_id = $2
+       ) AS my_reconnect_grace_expires_at,
        EXISTS (
          SELECT 1 FROM room_speaker_requests sr
          WHERE sr.room_id = r.id AND sr.user_id = $2 AND sr.status = 'pending'
@@ -300,11 +529,17 @@ export async function getRoomDetail(
              AND (rb.expires_at IS NULL OR rb.expires_at > now())
          )
          OR (
-           SELECT rme.action FROM room_moderation_events rme
-           WHERE rme.room_id = r.id AND rme.target_user_id = $2 AND rme.action IN ('room_ban', 'room_unban')
-           ORDER BY rme.created_at DESC
-           LIMIT 1
-         ) = 'room_ban'
+           NOT EXISTS (
+             SELECT 1 FROM room_bans rb_any
+             WHERE rb_any.room_id = r.id AND rb_any.user_id = $2
+           )
+           AND (
+             SELECT rme.action FROM room_moderation_events rme
+             WHERE rme.room_id = r.id AND rme.target_user_id = $2 AND rme.action IN ('room_ban', 'room_unban')
+             ORDER BY rme.created_at DESC
+             LIMIT 1
+           ) = 'room_ban'
+         )
        ) AS is_banned,
        EXISTS (
          SELECT 1 FROM room_invitations ri
@@ -390,6 +625,9 @@ export async function getRoomDetail(
       seat_index: number;
       is_muted: boolean;
       joined_at: Date;
+      last_seen_at: Date | null;
+      role_updated_at: Date | null;
+      disconnected_at: Date | null;
     }>(
       db,
       `SELECT
@@ -402,7 +640,10 @@ export async function getRoomDetail(
          rp.status,
          rp.seat_index,
          rp.is_muted,
-         rp.joined_at
+         rp.joined_at,
+         rp.last_seen_at,
+         rp.role_updated_at,
+         rp.disconnected_at
        FROM room_participants rp
        JOIN users u ON u.id = rp.user_id
        JOIN user_profiles up ON up.user_id = u.id
@@ -447,7 +688,10 @@ export async function getRoomDetail(
     seatIndex: sp.seat_index,
     isMuted: sp.is_muted,
     isSpeaking: false,
+    isDisconnected: Boolean(sp.disconnected_at),
     joinedAt: sp.joined_at.toISOString(),
+    lastSeenAt: sp.last_seen_at ? sp.last_seen_at.toISOString() : null,
+    roleUpdatedAt: sp.role_updated_at ? sp.role_updated_at.toISOString() : null,
     livekitIdentity: sp.livekit_identity,
   }));
 
@@ -468,6 +712,7 @@ export async function getRoomDetail(
     topicNote: row.topic_note,
     description: row.topic_note,
     status: row.status,
+    version: Number(row.version ?? 1),
     isPublic: row.is_public,
     visibility: row.visibility,
     hostLeavePolicy: row.host_leave_policy,
@@ -479,6 +724,13 @@ export async function getRoomDetail(
     endedAt: row.ended_at ? row.ended_at.toISOString() : null,
     myRole: row.my_role,
     myMembershipStatus: row.my_membership_status,
+    myPermissions: row.my_role
+      ? resolveRoomPermissions(row.my_role, { seatIndex: row.my_seat_index })
+      : null,
+    myIsDisconnected: Boolean(row.my_disconnected_at),
+    myReconnectGraceExpiresAt: row.my_reconnect_grace_expires_at
+      ? row.my_reconnect_grace_expires_at.toISOString()
+      : null,
     mySeatIndex: row.my_seat_index,
     myMuted: row.my_muted ?? true,
     hasPendingSpeakerRequest: row.has_pending_request,

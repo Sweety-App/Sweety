@@ -7,9 +7,11 @@ let minimizedRoomId: string | null = null;
  * Maintains an active shared `VoiceRoomService` across room minimize/restore transitions
  * so browsing other tabs with the mini-bar keeps LiveKit audio alive instead of leaving the room.
  */
-export function acquireSharedVoiceService(): VoiceRoomService {
+export function acquireSharedVoiceService(mode: 'legacy' | 'session' = 'legacy'): VoiceRoomService {
   if (!sharedVoiceService) {
-    sharedVoiceService = new VoiceRoomService();
+    sharedVoiceService = new VoiceRoomService({ mode });
+  } else {
+    sharedVoiceService.setMode(mode);
   }
   return sharedVoiceService;
 }

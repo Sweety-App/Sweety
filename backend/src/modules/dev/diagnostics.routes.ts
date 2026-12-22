@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { getApps } from 'firebase-admin/app';
 import { type AppEnv, getAllowedCorsOrigins, getEnvDiagnosticSummary } from '../../config/env.js';
 import type { DbHealthResult } from '../../database/connection/pool.js';
+import type { RedisHealthResult } from '../../providers/redis.provider.js';
 import type { MessagingRealtimeHub } from '../realtime/messaging.ws.js';
 
 export interface RegisteredRouteEntry {
@@ -12,6 +13,7 @@ export interface RegisteredRouteEntry {
 export interface DevDiagnosticsRoutesDeps {
   env: AppEnv;
   checkReadiness: () => Promise<DbHealthResult | boolean>;
+  checkRedis?: () => Promise<RedisHealthResult>;
   realtimeHub?: MessagingRealtimeHub;
   getRegisteredRoutes: () => readonly RegisteredRouteEntry[];
   hasCustomFirebaseVerifier: boolean;
@@ -70,6 +72,16 @@ export function registerDevDiagnosticsRoutes(
       dbConnected = false;
     }
 
+    const redisStatus = deps.checkRedis
+      ? await deps.checkRedis().catch(() => ({
+          configured: true,
+          connected: false,
+          required: Boolean(deps.env.REDIS_REQUIRED),
+          status: 'degraded' as const,
+          latencyMs: 0,
+        }))
+      : null;
+
     const firebaseApps = getApps();
     const expectedAppName = deps.env.FIREBASE_PROJECT_ID
       ? `tweo-firebase-admin:${deps.env.FIREBASE_PROJECT_ID}`
@@ -104,6 +116,7 @@ export function registerDevDiagnosticsRoutes(
         status: dbConnected ? 'connected' : 'disconnected',
         ...(dbLatencyMs !== undefined ? { latencyMs: dbLatencyMs } : {}),
       },
+      ...(redisStatus ? { redis: redisStatus } : {}),
       firebaseAdmin: {
         projectIdConfigured: Boolean(deps.env.FIREBASE_PROJECT_ID),
         serviceAccountConfigured: Boolean(

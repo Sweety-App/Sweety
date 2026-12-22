@@ -19,6 +19,13 @@ async function main(): Promise<void> {
     checkReadiness: () => checkDbHealth(pool),
   });
 
+  if (!env.REDIS_URL && env.NODE_ENV !== 'test') {
+    app.log.warn(
+      { module: 'room_management', redisConfigured: false },
+      'REDIS_URL is not configured; Redis presence and cross-instance Pub/Sub are disabled.',
+    );
+  }
+
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;

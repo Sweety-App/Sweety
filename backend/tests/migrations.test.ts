@@ -83,6 +83,8 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0012_friendship_hardening.sql',
       '0013_wallet_gift_hardening.sql',
       '0014_user_platform_role.sql',
+      '0015_room_management_v2.sql',
+      '0016_room_2_0_spaces_and_sessions.sql',
     ]);
     expect(firstRun.alreadyApplied).toEqual([]);
 
@@ -103,6 +105,8 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0012_friendship_hardening.sql',
       '0013_wallet_gift_hardening.sql',
       '0014_user_platform_role.sql',
+      '0015_room_management_v2.sql',
+      '0016_room_2_0_spaces_and_sessions.sql',
     ]);
 
     const tablesRes = await testPool.query<{ table_name: string }>(
@@ -150,6 +154,23 @@ describe('PostgreSQL migrations and schema integrity', () => {
         'user_blocks',
         'reports',
         'admin_audit_logs',
+        'spaces',
+        'space_members',
+        'space_invitations',
+        'space_join_requests',
+        'families',
+        'family_members',
+        'family_invitations',
+        'family_announcements',
+        'voice_sessions',
+        'session_participants',
+        'session_seats',
+        'session_speaker_requests',
+        'space_events',
+        'session_events',
+        'moderation_actions',
+        'outbox_events',
+        'api_idempotency_keys',
         'schema_migrations',
       ]),
     );
@@ -576,6 +597,101 @@ describe('PostgreSQL migrations and schema integrity', () => {
         expect(row.auth_provider).toBe('legacy_phone');
         expect(row.firebase_uid).toBeNull();
       }
+      // Continue upgrading legacy database + seeded room data through 0016_room_2_0_spaces_and_sessions.sql
+      for (const file of [
+        '0012_friendship_hardening.sql',
+        '0013_wallet_gift_hardening.sql',
+        '0014_user_platform_role.sql',
+        '0015_room_management_v2.sql',
+      ]) {
+        await fs.copyFile(path.join(realMigrationsDir, file), path.join(upgradeDir, file));
+      }
+      await runMigrations(upgradePool, upgradeDir);
+
+      // Seed legacy active & ended rooms with host + speaker + listener + message before 0016 runs
+      const legacyUsers = await upgradePool.query<{ id: string }>(
+        `SELECT id FROM users ORDER BY phone_e164 ASC LIMIT 3`,
+      );
+      const u1 = legacyUsers.rows[0]!.id;
+      const u2 = legacyUsers.rows[1]!.id;
+      const u3 = legacyUsers.rows[2]!.id;
+
+      const legacyLiveRoom = await upgradePool.query<{ id: string }>(
+        `INSERT INTO rooms (host_user_id, title, category, status, max_speakers, max_participants, activated_at)
+         VALUES ($1, 'Royal Legacy Party', 'gaming', 'live', 4, 30, now())
+         RETURNING id`,
+        [u1],
+      );
+      const liveRoomId = legacyLiveRoom.rows[0]!.id;
+      await upgradePool.query(
+        `INSERT INTO room_participants (room_id, user_id, role, status, seat_index, is_muted)
+         VALUES ($1, $2, 'host', 'joined', 0, FALSE),
+                ($1, $3, 'speaker', 'joined', 1, FALSE),
+                ($1, $4, 'listener', 'joined', NULL, TRUE)`,
+        [liveRoomId, u1, u2, u3],
+      );
+      await upgradePool.query(
+        `INSERT INTO room_messages (room_id, sender_user_id, body)
+         VALUES ($1, $2, 'Legacy message before 0016')`,
+        [liveRoomId, u2],
+      );
+
+      await fs.copyFile(
+        path.join(realMigrationsDir, '0016_room_2_0_spaces_and_sessions.sql'),
+        path.join(upgradeDir, '0016_room_2_0_spaces_and_sessions.sql'),
+      );
+      const room2UpgradeRun = await runMigrations(upgradePool, upgradeDir);
+      expect(room2UpgradeRun.applied).toEqual(['0016_room_2_0_spaces_and_sessions.sql']);
+
+      const migratedSpaceRes = await upgradePool.query<{
+        id: string;
+        name: string;
+        status: string;
+        member_count: number;
+      }>(
+        `SELECT id, name, status, member_count FROM spaces WHERE legacy_room_id = $1`,
+        [liveRoomId],
+      );
+      expect(migratedSpaceRes.rows[0]).toMatchObject({
+        name: 'Royal Legacy Party',
+        status: 'ACTIVE',
+        member_count: 3,
+      });
+      const migratedSpaceId = migratedSpaceRes.rows[0]!.id;
+
+      const migratedSessionRes = await upgradePool.query<{
+        id: string;
+        status: string;
+        space_id: string;
+      }>(
+        `SELECT id, status, space_id FROM voice_sessions WHERE legacy_room_id = $1`,
+        [liveRoomId],
+      );
+      expect(migratedSessionRes.rows[0]).toMatchObject({
+        space_id: migratedSpaceId,
+        status: 'LIVE',
+      });
+      const migratedSessionId = migratedSessionRes.rows[0]!.id;
+
+      const seatsRes = await upgradePool.query<{ seat_number: number; occupant_user_id: string | null }>(
+        `SELECT seat_number, occupant_user_id FROM session_seats WHERE session_id = $1 ORDER BY seat_number ASC`,
+        [migratedSessionId],
+      );
+      expect(seatsRes.rows).toEqual([
+        { seat_number: 0, occupant_user_id: u1 },
+        { seat_number: 1, occupant_user_id: u2 },
+        { seat_number: 2, occupant_user_id: null },
+        { seat_number: 3, occupant_user_id: null },
+      ]);
+
+      const msgBridgeRes = await upgradePool.query<{ space_id: string; session_id: string }>(
+        `SELECT space_id, session_id FROM room_messages WHERE room_id = $1`,
+        [liveRoomId],
+      );
+      expect(msgBridgeRes.rows[0]).toEqual({
+        space_id: migratedSpaceId,
+        session_id: migratedSessionId,
+      });
     } finally {
       await upgradePool.end();
       await adminPool.query(`DROP DATABASE IF EXISTS ${upgradeDbName}`).catch(() => { });

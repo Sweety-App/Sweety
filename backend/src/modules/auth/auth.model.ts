@@ -510,13 +510,33 @@ export async function deleteUserAccount(pool: Pool, userId: string): Promise<voi
        WHERE host_user_id = $1 AND status IN ('created', 'live')`,
       [userId],
     );
-    await client.query(
+    const affectedRooms = await client.query<{ room_id: string }>(
       `UPDATE room_participants
-       SET left_at = now(), status = 'left', updated_at = now()
-       WHERE user_id = $1 AND left_at IS NULL`,
+       SET left_at = now(),
+           status = 'left',
+           seat_index = NULL,
+           pending_expires_at = NULL,
+           disconnected_at = NULL,
+           reconnect_grace_expires_at = NULL,
+           updated_at = now()
+       WHERE user_id = $1 AND left_at IS NULL
+       RETURNING room_id`,
       [userId],
     );
     await client.query(`DELETE FROM room_speaker_requests WHERE user_id = $1`, [userId]);
+    for (const roomId of [...new Set(affectedRooms.rows.map((r) => r.room_id))]) {
+      await client.query(
+        `UPDATE rooms
+         SET cached_participant_count = (
+               SELECT COUNT(*)::INT FROM room_participants rp
+               WHERE rp.room_id = $1 AND rp.left_at IS NULL AND rp.status IN ('pending', 'joined')
+             ),
+             version = version + 1,
+             updated_at = now()
+         WHERE id = $1`,
+        [roomId],
+      );
+    }
     await client.query(
       `DELETE FROM friend_requests WHERE sender_user_id = $1 OR receiver_user_id = $1`,
       [userId],

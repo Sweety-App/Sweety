@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import type { LiveKitAdapter, LiveKitWebhookEvent } from '../../providers/livekit.provider.js';
+import { assertCanEndRoom, assertCanTransferHost } from '../../modules/rooms/room-permissions.service.js';
 import type {
   CoverImageId,
   HostLeavePolicy,
@@ -9,9 +10,11 @@ import type {
   RoomStatus,
 } from '../../types/contracts.js';
 import { AppError, mapPgError } from '../../utils/errors.js';
+import { SESSION_MAX_PARTICIPANTS, SESSION_MICROPHONE_SEAT_COUNT } from '../../modules/room2/capacity.js';
 import { type SqlExecutor, query, withTransaction } from '../connection/pool.js';
 import { sha256Hex } from './auth.queries.js';
 import {
+  bumpRoomVersionTx,
   enqueueOutboxEventTx,
   generateOpaqueLiveKitRoomName,
   generateOpaqueParticipantIdentity,
@@ -19,9 +22,11 @@ import {
   hasBlockedRelationship,
   isUserBannedFromRoom,
   recordRoomEventTx,
+  requireActiveRoomMembership,
   syncCachedParticipantCountTx,
 } from './room-helpers.js';
 import { validateInviteLinkForUserTx } from './room-invitations.queries.js';
+import { processVoiceSessionWebhookEventTx } from './sessions.queries.js';
 
 export interface RoomLifecycleOptions {
   createdTtlSeconds?: number;
@@ -29,6 +34,7 @@ export interface RoomLifecycleOptions {
   emptyGraceSeconds?: number;
   hostReconnectGraceSeconds?: number;
   pendingJoinTtlSeconds?: number;
+  participantReconnectGraceSeconds?: number;
   hostUserId?: string;
 }
 
@@ -42,8 +48,18 @@ export interface ExpirationSweepResult {
   expiredCount: number;
   expiredRoomIds: string[];
   expiredPendingCount: number;
+  expiredGraceCount: number;
   transferredRoomIds: string[];
   endedByHostLeaveRoomIds: string[];
+}
+
+export interface GraceFinalizedParticipant {
+  roomId: string;
+  userId: string;
+  roomVersion: number;
+  livekitRoomName: string;
+  livekitIdentity: string;
+  remainingParticipants: number;
 }
 
 async function expireStalePendingInRoomTx(client: PoolClient, roomId?: string): Promise<number> {
@@ -53,6 +69,8 @@ async function expireStalePendingInRoomTx(client: PoolClient, roomId?: string): 
          left_at = now(),
          seat_index = NULL,
          pending_expires_at = NULL,
+         disconnected_at = NULL,
+         reconnect_grace_expires_at = NULL,
          updated_at = now()
      WHERE status = 'pending'
        AND left_at IS NULL
@@ -67,10 +85,12 @@ async function expireStalePendingInRoomTx(client: PoolClient, roomId?: string): 
     const affectedRooms = [...new Set(res.rows.map((r) => r.room_id))];
     for (const rid of affectedRooms) {
       await syncCachedParticipantCountTx(client, rid);
+      const roomVersion = await bumpRoomVersionTx(client, rid);
       await recordRoomEventTx(client, {
         roomId: rid,
         actorId: null,
-        eventType: 'pending_reservation_expired',
+        eventType: 'participant.reservation_expired',
+        roomVersion,
         metadata: {
           releasedUserIds: res.rows.filter((r) => r.room_id === rid).map((r) => r.user_id),
         },
@@ -79,6 +99,109 @@ async function expireStalePendingInRoomTx(client: PoolClient, roomId?: string): 
   }
 
   return res.rows.length;
+}
+
+/**
+ * Finalizes participant memberships whose temporary disconnection grace window has elapsed.
+ * Clears speaker seats cleanly, updates capacity caches, stamps host absence if needed, and records `participant.left`.
+ */
+export async function finalizeGraceExpiredParticipantsTx(
+  client: PoolClient,
+  options: { roomId?: string; userId?: string; hostUserId?: string } = {},
+): Promise<{ finalizedCount: number; finalized: GraceFinalizedParticipant[] }> {
+  const res = await client.query<{
+    id: string;
+    room_id: string;
+    user_id: string;
+    livekit_identity: string;
+    host_user_id: string;
+    room_status: RoomStatus;
+    livekit_room_name: string;
+  }>(
+    `SELECT rp.id, rp.room_id, rp.user_id, rp.livekit_identity, r.host_user_id, r.status AS room_status, r.livekit_room_name
+     FROM room_participants rp
+     JOIN rooms r ON r.id = rp.room_id
+     WHERE rp.left_at IS NULL
+       AND rp.status IN ('pending', 'joined')
+       AND rp.reconnect_grace_expires_at IS NOT NULL
+       AND rp.reconnect_grace_expires_at <= now()
+       AND ($1::UUID IS NULL OR rp.room_id = $1)
+       AND ($2::UUID IS NULL OR rp.user_id = $2)
+       AND ($3::UUID IS NULL OR r.host_user_id = $3)
+     FOR UPDATE OF rp SKIP LOCKED`,
+    [options.roomId ?? null, options.userId ?? null, options.hostUserId ?? null],
+  );
+
+  if (res.rows.length === 0) {
+    return { finalizedCount: 0, finalized: [] };
+  }
+
+  const finalized: GraceFinalizedParticipant[] = [];
+  for (const row of res.rows) {
+    await client.query(
+      `UPDATE room_participants
+       SET status = 'left',
+           left_at = now(),
+           seat_index = NULL,
+           pending_expires_at = NULL,
+           disconnected_at = NULL,
+           reconnect_grace_expires_at = NULL,
+           updated_at = now()
+       WHERE id = $1 AND left_at IS NULL`,
+      [row.id],
+    );
+
+    await client.query(
+      `UPDATE room_speaker_requests
+       SET status = 'cancelled', resolved_at = now()
+       WHERE room_id = $1 AND user_id = $2 AND status = 'pending'`,
+      [row.room_id, row.user_id],
+    );
+
+    if (row.host_user_id === row.user_id && row.room_status === 'live') {
+      await client.query(
+        `UPDATE rooms
+         SET host_disconnected_at = COALESCE(host_disconnected_at, now())
+         WHERE id = $1`,
+        [row.room_id],
+      );
+    }
+
+    const remainingParticipants = await syncCachedParticipantCountTx(client, row.room_id);
+    const roomVersion = await bumpRoomVersionTx(client, row.room_id);
+
+    await recordRoomEventTx(client, {
+      roomId: row.room_id,
+      actorId: row.user_id,
+      userId: row.user_id,
+      eventType: 'participant.left',
+      roomVersion,
+      metadata: { reason: 'grace_expired', remainingParticipants },
+    });
+
+    await enqueueOutboxEventTx(client, {
+      roomId: row.room_id,
+      eventType: 'livekit.remove_participant',
+      targetUserId: row.user_id,
+      targetIdentity: row.livekit_identity,
+      payload: {
+        livekitRoomName: row.livekit_room_name,
+        identity: row.livekit_identity,
+        userId: row.user_id,
+      },
+    });
+
+    finalized.push({
+      roomId: row.room_id,
+      userId: row.user_id,
+      roomVersion,
+      livekitRoomName: row.livekit_room_name,
+      livekitIdentity: row.livekit_identity,
+      remainingParticipants,
+    });
+  }
+
+  return { finalizedCount: finalized.length, finalized };
 }
 
 async function reconcileHostAbsenceTx(
@@ -195,27 +318,39 @@ async function reconcileHostAbsenceTx(
            SET role = 'host',
                seat_index = $2,
                is_muted = FALSE,
+               role_updated_at = now(),
+               role_updated_by = $3,
                updated_at = now()
            WHERE id = $1`,
-          [chosenSuccessor.id, nextSeat],
+          [chosenSuccessor.id, nextSeat, room.host_user_id],
         );
+
+        const roomVersion = await bumpRoomVersionTx(client, room.id);
 
         await recordRoomEventTx(client, {
           roomId: room.id,
           actorId: room.host_user_id,
-          eventType: 'host_auto_transferred',
+          userId: chosenSuccessor.user_id,
+          eventType: 'participant.promoted',
+          roomVersion,
           metadata: {
+            reason: 'host_auto_transferred',
             previousHostUserId: room.host_user_id,
             newHostUserId: chosenSuccessor.user_id,
+            role: 'host',
+            seatIndex: nextSeat,
           },
         });
 
         await enqueueOutboxEventTx(client, {
           roomId: room.id,
           eventType: 'livekit.update_participant',
+          targetUserId: chosenSuccessor.user_id,
+          targetIdentity: chosenSuccessor.livekit_identity,
           payload: {
             livekitRoomName: room.livekit_room_name,
             identity: chosenSuccessor.livekit_identity,
+            userId: chosenSuccessor.user_id,
             role: 'host',
           },
         });
@@ -226,21 +361,30 @@ async function reconcileHostAbsenceTx(
     }
 
     // Either policy is 'end' or no eligible candidate could assume host ownership
-    await client.query(
+    const endedRes = await client.query<{ version: string | number }>(
       `UPDATE rooms
        SET status = 'ended',
            ended_at = now(),
            ended_by_user_id = $2,
            host_disconnected_at = NULL,
            cached_participant_count = 0,
+           version = version + 1,
            updated_at = now()
-       WHERE id = $1`,
+       WHERE id = $1
+       RETURNING version`,
       [room.id, room.host_user_id],
     );
+    const roomVersion = Number(endedRes.rows[0]?.version ?? 1);
 
     await client.query(
       `UPDATE room_participants
-       SET status = 'left', left_at = now(), seat_index = NULL, pending_expires_at = NULL, updated_at = now()
+       SET status = 'left',
+           left_at = now(),
+           seat_index = NULL,
+           pending_expires_at = NULL,
+           disconnected_at = NULL,
+           reconnect_grace_expires_at = NULL,
+           updated_at = now()
        WHERE room_id = $1 AND left_at IS NULL`,
       [room.id],
     );
@@ -262,8 +406,10 @@ async function reconcileHostAbsenceTx(
     await recordRoomEventTx(client, {
       roomId: room.id,
       actorId: room.host_user_id,
-      eventType: 'room_ended_host_absence',
-      metadata: { policy: room.host_leave_policy },
+      userId: room.host_user_id,
+      eventType: 'room.ended',
+      roomVersion,
+      metadata: { reason: 'host_absence', policy: room.host_leave_policy },
     });
 
     await enqueueOutboxEventTx(client, {
@@ -287,6 +433,9 @@ export async function expireAbandonedRoomsTx(
   const emptyGrace = Math.max(1, options.emptyGraceSeconds ?? 300);
 
   const expiredPendingCount = await expireStalePendingInRoomTx(client);
+  const graceRes = await finalizeGraceExpiredParticipantsTx(client, {
+    hostUserId: options.hostUserId,
+  });
   const hostAbsenceResult = await reconcileHostAbsenceTx(client, options);
 
   const staleRes = await query<{ id: string; livekit_room_name: string }>(
@@ -326,6 +475,7 @@ export async function expireAbandonedRoomsTx(
            ended_at = now(),
            host_disconnected_at = NULL,
            cached_participant_count = 0,
+           version = version + 1,
            updated_at = now()
        WHERE id = ANY($1::UUID[])`,
       [expiredRoomIds],
@@ -338,6 +488,8 @@ export async function expireAbandonedRoomsTx(
            left_at = now(),
            seat_index = NULL,
            pending_expires_at = NULL,
+           disconnected_at = NULL,
+           reconnect_grace_expires_at = NULL,
            updated_at = now()
        WHERE room_id = ANY($1::UUID[]) AND left_at IS NULL`,
       [expiredRoomIds],
@@ -363,7 +515,7 @@ export async function expireAbandonedRoomsTx(
       await recordRoomEventTx(client, {
         roomId: row.id,
         actorId: null,
-        eventType: 'room_expired',
+        eventType: 'room.expired',
         metadata: { reason: 'abandoned_or_idle' },
       });
       await enqueueOutboxEventTx(client, {
@@ -378,11 +530,12 @@ export async function expireAbandonedRoomsTx(
     expiredCount: expiredRoomIds.length,
     expiredRoomIds,
     expiredPendingCount,
+    expiredGraceCount: graceRes.finalizedCount,
     ...hostAbsenceResult,
   };
 }
 
-/** Flush queued LiveKit side-effect outbox events outside PostgreSQL transactions. */
+/** Flush queued LiveKit side-effect outbox events safely using lease claiming and exponential backoff. */
 export async function processPendingOutboxEvents(
   pool: Pool,
   livekitAdapter?: LiveKitAdapter,
@@ -392,23 +545,40 @@ export async function processPendingOutboxEvents(
     return { processedCount: 0, failedCount: 0 };
   }
 
-  const batchRes = await pool.query<{
-    id: string;
-    event_type: string;
-    payload: Record<string, unknown>;
-  }>(
-    `SELECT id, event_type, payload
-     FROM room_outbox_events
-     WHERE status = 'pending' AND available_at <= now()
-     ORDER BY created_at ASC
-     LIMIT $1`,
-    [limit],
-  );
+  // Short-lived claim transaction ensures multiple workers never double-execute the same LiveKit RPC,
+  // while strictly scoping to `livekit.%` events so gift/WS outbox rows are never hijacked.
+  const claimedRows = await withTransaction(pool, async (client) => {
+    const claimRes = await client.query<{
+      id: string;
+      event_type: string;
+      payload: Record<string, unknown>;
+      attempts: number;
+      max_attempts: number;
+    }>(
+      `WITH claimed AS (
+         SELECT id
+         FROM room_outbox_events
+         WHERE status = 'pending'
+           AND event_type LIKE 'livekit.%'
+           AND available_at <= now()
+         ORDER BY created_at ASC
+         LIMIT $1
+         FOR UPDATE SKIP LOCKED
+       )
+       UPDATE room_outbox_events o
+       SET available_at = now() + interval '30 seconds'
+       FROM claimed c
+       WHERE o.id = c.id
+       RETURNING o.id, o.event_type, o.payload, o.attempts, o.max_attempts`,
+      [limit],
+    );
+    return claimRes.rows;
+  });
 
   let processedCount = 0;
   let failedCount = 0;
 
-  for (const row of batchRes.rows) {
+  for (const row of claimedRows) {
     try {
       const roomName =
         typeof row.payload.livekitRoomName === 'string' ? row.payload.livekitRoomName : null;
@@ -462,14 +632,26 @@ export async function processPendingOutboxEvents(
       processedCount += 1;
     } catch (error) {
       const msg = error instanceof Error ? error.message.slice(0, 300) : 'Outbox delivery failed';
+      const nextAttempts = row.attempts + 1;
+      const maxAttempts = Math.max(1, row.max_attempts ?? 5);
+      const backoffSeconds = Math.min(300, 5 * Math.pow(2, row.attempts));
+      const isExhausted = nextAttempts >= maxAttempts;
       await pool.query(
         `UPDATE room_outbox_events
-         SET attempts = attempts + 1,
-             last_error = $2,
-             available_at = now() + interval '5 seconds',
-             status = CASE WHEN attempts + 1 >= 5 THEN 'failed' ELSE 'pending' END
+         SET attempts = $2::int,
+             last_error = $3::text,
+             available_at = now() + make_interval(secs => $4::double precision),
+             processed_at = CASE WHEN $5::boolean THEN now() ELSE NULL END,
+             status = $6::text
          WHERE id = $1`,
-        [row.id, msg],
+        [
+          row.id,
+          nextAttempts,
+          msg,
+          backoffSeconds,
+          isExhausted,
+          isExhausted ? 'failed' : 'pending',
+        ],
       );
       failedCount += 1;
     }
@@ -501,8 +683,6 @@ export async function createRoom(
     visibility?: 'PUBLIC' | 'PRIVATE';
     topicNote?: string;
     description?: string;
-    maxSpeakers: number;
-    maxParticipants?: number;
     hostLeavePolicy?: HostLeavePolicy;
     coverImageId?: CoverImageId | null;
     activateImmediately?: boolean;
@@ -511,15 +691,8 @@ export async function createRoom(
   policyOptions: RoomCreationPolicyOptions = {},
   livekitAdapter?: LiveKitAdapter,
 ): Promise<RoomDetail> {
-  const maxParticipants = input.maxParticipants ?? 50;
-  if (maxParticipants < input.maxSpeakers) {
-    throw new AppError(
-      400,
-      'VALIDATION_ERROR',
-      'Maximum participants must be at least equal to speaker seats.',
-      { maxParticipants: 'Maximum participants cannot be smaller than speaker seats.' },
-    );
-  }
+  const maxSpeakers = SESSION_MICROPHONE_SEAT_COUNT;
+  const maxParticipants = SESSION_MAX_PARTICIPANTS;
 
   const isPublic = input.visibility ? input.visibility === 'PUBLIC' : (input.isPublic ?? true);
   if (input.isPublic !== undefined && input.visibility !== undefined) {
@@ -625,7 +798,7 @@ export async function createRoom(
           isPublic,
           normalizedDescription,
           initialStatus,
-          input.maxSpeakers,
+          maxSpeakers,
           maxParticipants,
           hostLeavePolicy,
           livekitRoomName,
@@ -639,8 +812,9 @@ export async function createRoom(
 
       if (activateImmediately) {
         await client.query(
-          `INSERT INTO room_participants (room_id, user_id, livekit_identity, role, status, seat_index, is_muted)
-           VALUES ($1, $2, $3, 'host', 'joined', 0, FALSE)`,
+          `INSERT INTO room_participants
+             (room_id, user_id, livekit_identity, role, status, seat_index, is_muted, last_seen_at)
+           VALUES ($1, $2, $3, 'host', 'joined', 0, FALSE, now())`,
           [roomId, hostUserId, generateOpaqueParticipantIdentity()],
         );
       }
@@ -648,7 +822,9 @@ export async function createRoom(
       await recordRoomEventTx(client, {
         roomId,
         actorId: hostUserId,
-        eventType: 'room_created',
+        userId: hostUserId,
+        eventType: 'room.created',
+        roomVersion: 1,
         metadata: {
           status: initialStatus,
           visibility: isPublic ? 'PUBLIC' : 'PRIVATE',
@@ -661,7 +837,9 @@ export async function createRoom(
         await recordRoomEventTx(client, {
           roomId,
           actorId: hostUserId,
-          eventType: 'room_activated',
+          userId: hostUserId,
+          eventType: 'room.started',
+          roomVersion: 1,
           metadata: { immediate: true },
         });
         await enqueueOutboxEventTx(client, {
@@ -773,19 +951,23 @@ export async function activateRoom(
         );
         const seatIndex = seatZeroRes.rowCount === 0 ? 0 : null;
         await client.query(
-          `INSERT INTO room_participants (room_id, user_id, livekit_identity, role, status, seat_index, is_muted)
-           VALUES ($1, $2, $3, 'host', 'joined', $4, FALSE)`,
+          `INSERT INTO room_participants
+             (room_id, user_id, livekit_identity, role, status, seat_index, is_muted, last_seen_at)
+           VALUES ($1, $2, $3, 'host', 'joined', $4, FALSE, now())`,
           [roomId, hostUserId, generateOpaqueParticipantIdentity(), seatIndex],
         );
       }
 
       await syncCachedParticipantCountTx(client, roomId);
+      const roomVersion = await bumpRoomVersionTx(client, roomId);
 
       if (wasCreated) {
         await recordRoomEventTx(client, {
           roomId,
           actorId: hostUserId,
-          eventType: 'room_activated',
+          userId: hostUserId,
+          eventType: 'room.started',
+          roomVersion,
           metadata: { immediate: false },
         });
         await enqueueOutboxEventTx(client, {
@@ -898,9 +1080,22 @@ export async function joinRoom(
           await client.query(
             `UPDATE room_participants
              SET pending_expires_at = now() + make_interval(secs => $2),
+                 disconnected_at = NULL,
+                 reconnect_grace_expires_at = NULL,
+                 last_seen_at = now(),
                  updated_at = now()
              WHERE id = $1`,
             [activeMember.id, pendingTtl],
+          );
+        } else {
+          await client.query(
+            `UPDATE room_participants
+             SET disconnected_at = NULL,
+                 reconnect_grace_expires_at = NULL,
+                 last_seen_at = now(),
+                 updated_at = now()
+             WHERE id = $1`,
+            [activeMember.id],
           );
         }
         if (isHost) {
@@ -1017,8 +1212,8 @@ export async function joinRoom(
 
       await client.query(
         `INSERT INTO room_participants
-           (room_id, user_id, livekit_identity, role, status, pending_expires_at, seat_index, is_muted)
-         VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7)`,
+           (room_id, user_id, livekit_identity, role, status, pending_expires_at, seat_index, is_muted, last_seen_at)
+         VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, now())`,
         [roomId, userId, livekitIdentity, role, pendingExpiresAt, seatIndex, !isHost],
       );
 
@@ -1033,18 +1228,22 @@ export async function joinRoom(
         await client.query(`UPDATE rooms SET host_disconnected_at = NULL WHERE id = $1`, [roomId]);
       }
 
-      await client.query(`UPDATE rooms SET last_activity_at = now() WHERE id = $1`, [roomId]);
       await syncCachedParticipantCountTx(client, roomId);
+      const roomVersion = await bumpRoomVersionTx(client, roomId);
 
       await recordRoomEventTx(client, {
         roomId,
         actorId: userId,
-        eventType: 'participant_join_reserved',
-        metadata: { role, seatIndex },
+        userId,
+        eventType: 'participant.joined',
+        roomVersion,
+        metadata: { role, seatIndex, initialStatus: 'pending' },
       });
       await enqueueOutboxEventTx(client, {
         roomId,
         eventType: 'livekit.ensure_room',
+        targetUserId: userId,
+        targetIdentity: livekitIdentity,
         payload: { livekitRoomName: room.livekit_room_name, maxParticipants: room.max_participants },
       });
 
@@ -1078,57 +1277,102 @@ export async function authorizeLiveKitTokenForMember(
   username: string;
   role: RoomRole;
 }> {
-  const res = await query<{
-    status: RoomStatus;
-    livekit_room_name: string;
-    livekit_identity: string | null;
-    username: string | null;
-    role: RoomRole | null;
-    user_status: string;
-  }>(
-    db,
-    `SELECT
-       r.status,
-       r.livekit_room_name,
-       rp.livekit_identity,
-       u.username,
-       u.status AS user_status,
-       rp.role
-     FROM rooms r
-     JOIN users u ON u.id = $2
-     LEFT JOIN room_participants rp
-       ON rp.room_id = r.id
-      AND rp.user_id = $2
-      AND rp.left_at IS NULL
-      AND rp.status IN ('pending', 'joined')
-     WHERE r.id = $1`,
-    [roomId, userId],
-  );
-  const row = res.rows[0];
-  if (!row) throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
-  if (row.user_status !== 'active') {
-    throw new AppError(403, 'ACCOUNT_RESTRICTED', 'Your account cannot access room audio.');
-  }
-  if (row.status === 'created') {
-    throw new AppError(409, 'ROOM_NOT_ACTIVE', 'This room has not started yet.');
-  }
-  if (row.status === 'ended') {
-    throw new AppError(410, 'ROOM_ENDED', 'This room has ended.');
-  }
-  if (row.status === 'expired') {
-    throw new AppError(410, 'ROOM_EXPIRED', 'This room expired due to inactivity.');
-  }
-  if (await isUserBannedFromRoom(db, roomId, userId)) {
-    throw new AppError(403, 'ROOM_BANNED', 'You have been removed from this room.');
-  }
-  if (!row.role || !row.livekit_identity) {
-    throw new AppError(403, 'NOT_ROOM_MEMBER', 'Join the room before requesting an audio token.');
-  }
+  const member = await requireActiveRoomMembership(db, roomId, userId, {
+    allowedRoomStatuses: ['live'],
+    requireMember: true,
+    notMemberMessage: 'Join the room before requesting an audio token.',
+  });
   return {
-    livekitRoomName: row.livekit_room_name,
-    participantIdentity: row.livekit_identity,
-    username: row.username ?? 'Tweo Member',
-    role: row.role,
+    livekitRoomName: member.livekitRoomName,
+    participantIdentity: member.livekitIdentity!,
+    username: member.username,
+    role: member.role!,
+  };
+}
+
+/**
+ * Reconnects an active or grace-period participant cleanly, restoring presence timestamps,
+ * validating/preserving speaker seat assignment, and bumping room version without re-consuming capacity.
+ */
+export async function reconnectRoomMembership(
+  pool: Pool,
+  roomId: string,
+  userId: string,
+  livekitAdapter?: LiveKitAdapter,
+): Promise<{ room: RoomDetail; roomVersion: number; role: RoomRole; seatIndex: number | null }> {
+  let resultMeta: { roomVersion: number; role: RoomRole; seatIndex: number | null };
+
+  try {
+    resultMeta = await withTransaction(pool, async (client) => {
+      await client.query(`SELECT id FROM rooms WHERE id = $1 FOR UPDATE`, [roomId]);
+      await finalizeGraceExpiredParticipantsTx(client, { roomId, userId });
+
+      const membership = await requireActiveRoomMembership(client, roomId, userId, {
+        allowedRoomStatuses: ['live'],
+        requireMember: true,
+        notMemberMessage: 'Your room membership has ended. Join the room again.',
+      });
+
+      const currentRole = membership.role!;
+      let validSeatIndex = currentRole === 'listener' ? null : membership.seatIndex;
+      if (validSeatIndex !== null && (validSeatIndex < 0 || validSeatIndex >= membership.maxSpeakers)) {
+        validSeatIndex = null;
+      }
+
+      await client.query(
+        `UPDATE room_participants
+         SET status = 'joined',
+             pending_expires_at = NULL,
+             disconnected_at = NULL,
+             reconnect_grace_expires_at = NULL,
+             seat_index = $2,
+             last_seen_at = now(),
+             updated_at = now()
+         WHERE id = $1`,
+        [membership.participantId, validSeatIndex],
+      );
+
+      if (membership.hostUserId === userId) {
+        await client.query(`UPDATE rooms SET host_disconnected_at = NULL WHERE id = $1`, [roomId]);
+      }
+
+      const roomVersion = await bumpRoomVersionTx(client, roomId);
+      await recordRoomEventTx(client, {
+        roomId,
+        actorId: userId,
+        userId,
+        eventType: 'participant.reconnected',
+        roomVersion,
+        metadata: {
+          role: currentRole,
+          seatIndex: validSeatIndex,
+          wasDisconnected: Boolean(membership.disconnectedAt),
+        },
+      });
+
+      await enqueueOutboxEventTx(client, {
+        roomId,
+        eventType: 'livekit.ensure_room',
+        targetUserId: userId,
+        targetIdentity: membership.livekitIdentity,
+        payload: {
+          livekitRoomName: membership.livekitRoomName,
+          maxParticipants: membership.maxParticipants,
+        },
+      });
+
+      return { roomVersion, role: currentRole, seatIndex: validSeatIndex };
+    });
+  } catch (error) {
+    mapPgError(error);
+  }
+
+  await processPendingOutboxEvents(pool, livekitAdapter).catch(() => { });
+  const detail = await getRoomDetail(pool, roomId, userId);
+  if (!detail) throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
+  return {
+    room: detail,
+    ...resultMeta,
   };
 }
 
@@ -1149,15 +1393,21 @@ export async function leaveRoom(
       throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
     }
 
-    const leaveRes = await client.query<{ id: string; status: 'pending' | 'joined' }>(
+    const leaveRes = await client.query<{
+      id: string;
+      status: 'pending' | 'joined';
+      livekit_identity: string;
+    }>(
       `UPDATE room_participants
        SET status = 'left',
            left_at = now(),
            seat_index = NULL,
            pending_expires_at = NULL,
+           disconnected_at = NULL,
+           reconnect_grace_expires_at = NULL,
            updated_at = now()
        WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL
-       RETURNING id, status`,
+       RETURNING id, status, livekit_identity`,
       [roomId, userId],
     );
 
@@ -1190,16 +1440,21 @@ export async function leaveRoom(
     const leftRow = leaveRes.rows[0];
 
     if (leftRow) {
+      const roomVersion = await bumpRoomVersionTx(client, roomId);
       await recordRoomEventTx(client, {
         roomId,
         actorId: userId,
+        userId,
         eventType:
           leftRow.status === 'pending'
-            ? 'participant_reservation_released'
-            : room.host_user_id === userId
-              ? 'host_disconnected'
-              : 'participant_left',
-        metadata: { remainingParticipants },
+            ? 'participant.reservation_released'
+            : 'participant.left',
+        roomVersion,
+        metadata: {
+          remainingParticipants,
+          isHost: room.host_user_id === userId,
+          reason: 'explicit_leave',
+        },
       });
     }
 
@@ -1233,25 +1488,26 @@ export async function closeRoomByHost(
     if (!room) {
       throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
     }
-    if (room.host_user_id !== userId) {
-      throw new AppError(403, 'FORBIDDEN', 'Only the room host can end a room.');
-    }
+    assertCanEndRoom(room.host_user_id === userId);
     if (room.status === 'ended' || room.status === 'expired') {
       throw new AppError(409, 'ROOM_ALREADY_ENDED', 'This room has already ended.');
     }
 
-    await client.query(
+    const closeRes = await client.query<{ version: string | number }>(
       `UPDATE rooms
        SET status = 'ended',
            ended_at = now(),
            ended_by_user_id = $2,
            host_disconnected_at = NULL,
            cached_participant_count = 0,
+           version = version + 1,
            last_activity_at = now(),
            updated_at = now()
-       WHERE id = $1`,
+       WHERE id = $1
+       RETURNING version`,
       [roomId, userId],
     );
+    const roomVersion = Number(closeRes.rows[0]?.version ?? 1);
 
     await client.query(
       `UPDATE room_participants
@@ -1259,6 +1515,8 @@ export async function closeRoomByHost(
            left_at = now(),
            seat_index = NULL,
            pending_expires_at = NULL,
+           disconnected_at = NULL,
+           reconnect_grace_expires_at = NULL,
            updated_at = now()
        WHERE room_id = $1 AND left_at IS NULL`,
       [roomId],
@@ -1279,7 +1537,9 @@ export async function closeRoomByHost(
     await recordRoomEventTx(client, {
       roomId,
       actorId: userId,
-      eventType: 'room_ended',
+      userId,
+      eventType: 'room.ended',
+      roomVersion,
       metadata: { endedBy: 'host' },
     });
     await enqueueOutboxEventTx(client, {
@@ -1326,9 +1586,7 @@ export async function transferHostOwnership(
       );
       const room = roomRes.rows[0];
       if (!room) throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found.');
-      if (room.host_user_id !== input.currentHostUserId) {
-        throw new AppError(403, 'FORBIDDEN', 'Only the current host can transfer room ownership.');
-      }
+      assertCanTransferHost(room.host_user_id === input.currentHostUserId);
       if (room.status !== 'live') {
         throw new AppError(409, 'INVALID_ROOM_STATE', 'Host transfer requires a live active room.');
       }
@@ -1398,10 +1656,13 @@ export async function transferHostOwnership(
       // Move current host to moderator (keeping stage seat if any) and promote new host
       const currentHostUpdateRes = await client.query<{ livekit_identity: string }>(
         `UPDATE room_participants
-         SET role = 'moderator', updated_at = now()
+         SET role = 'moderator',
+             role_updated_at = now(),
+             role_updated_by = $3,
+             updated_at = now()
          WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL
          RETURNING livekit_identity`,
-        [input.roomId, input.currentHostUserId],
+        [input.roomId, input.currentHostUserId, input.currentHostUserId],
       );
       const currentHostIdentity = currentHostUpdateRes.rows[0]?.livekit_identity;
 
@@ -1423,27 +1684,41 @@ export async function transferHostOwnership(
 
       await client.query(
         `UPDATE room_participants
-         SET role = 'host', seat_index = $2, updated_at = now()
+         SET role = 'host',
+             seat_index = $2,
+             role_updated_at = now(),
+             role_updated_by = $3,
+             updated_at = now()
          WHERE id = $1`,
-        [targetPart.id, targetSeat],
+        [targetPart.id, targetSeat, input.currentHostUserId],
       );
+
+      const roomVersion = await bumpRoomVersionTx(client, input.roomId);
 
       await recordRoomEventTx(client, {
         roomId: input.roomId,
         actorId: input.currentHostUserId,
-        eventType: 'host_transferred',
+        userId: input.targetUserId,
+        eventType: 'participant.promoted',
+        roomVersion,
         metadata: {
+          reason: 'host_transferred',
           previousHostUserId: input.currentHostUserId,
           newHostUserId: input.targetUserId,
+          role: 'host',
+          seatIndex: targetSeat,
         },
       });
 
       await enqueueOutboxEventTx(client, {
         roomId: input.roomId,
         eventType: 'livekit.update_participant',
+        targetUserId: input.targetUserId,
+        targetIdentity: targetPart.livekit_identity,
         payload: {
           livekitRoomName: room.livekit_room_name,
           identity: targetPart.livekit_identity,
+          userId: input.targetUserId,
           role: 'host',
         },
       });
@@ -1451,9 +1726,12 @@ export async function transferHostOwnership(
         await enqueueOutboxEventTx(client, {
           roomId: input.roomId,
           eventType: 'livekit.update_participant',
+          targetUserId: input.currentHostUserId,
+          targetIdentity: currentHostIdentity,
           payload: {
             livekitRoomName: room.livekit_room_name,
             identity: currentHostIdentity,
+            userId: input.currentHostUserId,
             role: 'moderator',
           },
         });
@@ -1474,12 +1752,28 @@ export async function transferHostOwnership(
   }
 }
 
-/** Verify and process incoming LiveKit webhook events idempotently with out-of-order and authorization guards. */
+export interface ProcessWebhookOptions {
+  reconnectGraceSeconds?: number;
+  hasOtherActiveConnection?: (roomId: string, userId: string) => Promise<boolean>;
+}
+
+/** Verify and process incoming LiveKit webhook events idempotently with out-of-order and grace-period guards. */
 export async function processLiveKitWebhookEvent(
   pool: Pool,
   event: LiveKitWebhookEvent,
   livekitAdapter?: LiveKitAdapter,
-): Promise<{ duplicate: boolean; applied: boolean; reason?: string }> {
+  options: ProcessWebhookOptions = {},
+): Promise<{
+  duplicate: boolean;
+  applied: boolean;
+  reason?: string;
+  roomId?: string;
+  sessionId?: string;
+  spaceId?: string;
+  userId?: string;
+  roomVersion?: number;
+}> {
+  const graceSeconds = Math.max(5, options.reconnectGraceSeconds ?? 60);
   const outcome = await withTransaction(pool, async (client) => {
     const dedupRes = await client.query<{ event_id: string }>(
       `INSERT INTO livekit_webhook_events (event_id, event_type, room_name, event_created_at)
@@ -1510,6 +1804,13 @@ export async function processLiveKitWebhookEvent(
     );
     const room = roomRes.rows[0];
     if (!room) {
+      const sessionOutcome = await processVoiceSessionWebhookEventTx(client, event, graceSeconds);
+      if (sessionOutcome) {
+        return {
+          ...sessionOutcome,
+          roomVersion: sessionOutcome.sessionVersion,
+        };
+      }
       return { duplicate: false, applied: false, reason: 'unknown_room' };
     }
 
@@ -1523,23 +1824,27 @@ export async function processLiveKitWebhookEvent(
         return { duplicate: false, applied: false, reason: 'room_inactive' };
       }
 
-      await client.query(
+      const resStart = await client.query<{ version: string | number }>(
         `UPDATE rooms
          SET status = CASE WHEN status = 'created' THEN 'live' ELSE status END,
              activated_at = COALESCE(activated_at, $2),
              expires_at = NULL,
              last_activity_at = GREATEST(last_activity_at, $2),
+             version = CASE WHEN status = 'created' THEN version + 1 ELSE version END,
              updated_at = now()
-         WHERE id = $1`,
+         WHERE id = $1
+         RETURNING version`,
         [room.id, event.createdAt],
       );
+      const roomVersion = Number(resStart.rows[0]?.version ?? 1);
       await recordRoomEventTx(client, {
         roomId: room.id,
         actorId: null,
-        eventType: 'webhook_room_started',
-        metadata: { eventId: event.id },
+        eventType: 'room.started',
+        roomVersion,
+        metadata: { eventId: event.id, viaWebhook: true },
       });
-      return { duplicate: false, applied: true };
+      return { duplicate: false, applied: true, roomId: room.id, roomVersion };
     }
 
     const UUID_IDENTITY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1560,9 +1865,11 @@ export async function processLiveKitWebhookEvent(
         user_id: string;
         status: string;
         left_at: Date | null;
+        disconnected_at: Date | null;
         updated_at: Date;
+        last_seen_at: Date | null;
       }>(
-        `SELECT id, user_id, status, left_at, updated_at
+        `SELECT id, user_id, status, left_at, disconnected_at, updated_at, last_seen_at
          FROM room_participants
          WHERE room_id = $1
            AND (livekit_identity = $2 OR ($3::BOOLEAN AND user_id::TEXT = $2))
@@ -1577,6 +1884,8 @@ export async function processLiveKitWebhookEvent(
         await enqueueOutboxEventTx(client, {
           roomId: room.id,
           eventType: 'livekit.remove_participant',
+          targetUserId: userIdToCheck,
+          targetIdentity: event.participantIdentity,
           payload: {
             livekitRoomName: room.livekit_room_name,
             identity: event.participantIdentity,
@@ -1595,6 +1904,8 @@ export async function processLiveKitWebhookEvent(
           await enqueueOutboxEventTx(client, {
             roomId: room.id,
             eventType: 'livekit.remove_participant',
+            targetUserId: userIdToCheck,
+            targetIdentity: event.participantIdentity,
             payload: {
               livekitRoomName: room.livekit_room_name,
               identity: event.participantIdentity,
@@ -1604,10 +1915,15 @@ export async function processLiveKitWebhookEvent(
         return { duplicate: false, applied: false, reason: 'stale_or_unauthorized_join' };
       }
 
+      const wasDisconnected = Boolean(latestPart.disconnected_at);
+
       await client.query(
         `UPDATE room_participants
          SET status = 'joined',
              pending_expires_at = NULL,
+             disconnected_at = NULL,
+             reconnect_grace_expires_at = NULL,
+             last_seen_at = GREATEST(COALESCE(last_seen_at, $2), $2),
              updated_at = GREATEST(updated_at, $2)
          WHERE id = $1`,
         [latestPart.id, event.createdAt],
@@ -1633,13 +1949,22 @@ export async function processLiveKitWebhookEvent(
       }
 
       await syncCachedParticipantCountTx(client, room.id);
+      const roomVersion = await bumpRoomVersionTx(client, room.id);
       await recordRoomEventTx(client, {
         roomId: room.id,
         actorId: latestPart.user_id,
-        eventType: 'webhook_participant_joined',
-        metadata: { eventId: event.id, livekitIdentity: event.participantIdentity },
+        userId: latestPart.user_id,
+        eventType: wasDisconnected ? 'participant.reconnected' : 'participant.joined',
+        roomVersion,
+        metadata: { eventId: event.id, livekitIdentity: event.participantIdentity, viaWebhook: true },
       });
-      return { duplicate: false, applied: true };
+      return {
+        duplicate: false,
+        applied: true,
+        roomId: room.id,
+        userId: latestPart.user_id,
+        roomVersion,
+      };
     }
 
     if (event.event === 'participant_left' && event.participantIdentity) {
@@ -1648,28 +1973,69 @@ export async function processLiveKitWebhookEvent(
         id: string;
         user_id: string;
         updated_at: Date;
+        last_seen_at: Date | null;
       }>(
-        `SELECT id, user_id, updated_at
+        `SELECT id, user_id, updated_at, last_seen_at
          FROM room_participants
          WHERE room_id = $1
            AND left_at IS NULL
-           AND (livekit_identity = $2 OR ($3::BOOLEAN AND user_id::TEXT = $2))`,
+           AND status IN ('pending', 'joined')
+           AND (livekit_identity = $2 OR ($3::BOOLEAN AND user_id::TEXT = $2))
+         ORDER BY created_at DESC
+         LIMIT 1`,
         [room.id, event.participantIdentity, isUuidFallback],
       );
       const activePart = partRes.rows[0];
-      if (!activePart || activePart.updated_at.getTime() > event.createdAt.getTime()) {
+      if (!activePart) {
         return { duplicate: false, applied: false, reason: 'stale_or_absent_leave' };
       }
 
+      const newestTouchMs = Math.max(
+        activePart.updated_at.getTime(),
+        activePart.last_seen_at ? activePart.last_seen_at.getTime() : 0,
+      );
+      if (newestTouchMs > event.createdAt.getTime()) {
+        return { duplicate: false, applied: false, reason: 'stale_leave_before_reconnect' };
+      }
+
+      const hasOtherDevice = options.hasOtherActiveConnection
+        ? await options.hasOtherActiveConnection(room.id, activePart.user_id).catch(() => false)
+        : false;
+      if (hasOtherDevice) {
+        await recordRoomEventTx(client, {
+          roomId: room.id,
+          actorId: activePart.user_id,
+          userId: activePart.user_id,
+          eventType: 'participant.online',
+          metadata: {
+            eventId: event.id,
+            livekitIdentity: event.participantIdentity,
+            keptOnlineByOtherDevice: true,
+          },
+        });
+        return {
+          duplicate: false,
+          applied: false,
+          reason: 'other_device_connected',
+          roomId: room.id,
+          userId: activePart.user_id,
+        };
+      }
+
+      // Put member in temporary reconnect grace window WITHOUT setting status='left' or left_at=now(),
+      // preventing transient LiveKit disconnects from causing 403 NOT_ROOM_MEMBER errors on reconnect/chat.
+      const graceExpiresAt = new Date(
+        Math.max(event.createdAt.getTime(), Date.now()) + graceSeconds * 1000,
+      );
+
       await client.query(
         `UPDATE room_participants
-         SET status = 'left',
-             left_at = now(),
-             seat_index = NULL,
-             pending_expires_at = NULL,
+         SET disconnected_at = COALESCE(disconnected_at, $2),
+             reconnect_grace_expires_at = COALESCE(reconnect_grace_expires_at, $3),
+             is_muted = TRUE,
              updated_at = GREATEST(updated_at, $2)
          WHERE id = $1`,
-        [activePart.id, event.createdAt],
+        [activePart.id, event.createdAt, graceExpiresAt],
       );
 
       if (room.host_user_id === activePart.user_id && room.status === 'live') {
@@ -1688,14 +2054,71 @@ export async function processLiveKitWebhookEvent(
         );
       }
 
-      await syncCachedParticipantCountTx(client, room.id);
+      const roomVersion = await bumpRoomVersionTx(client, room.id);
       await recordRoomEventTx(client, {
         roomId: room.id,
         actorId: activePart.user_id,
-        eventType: 'webhook_participant_left',
-        metadata: { eventId: event.id, livekitIdentity: event.participantIdentity },
+        userId: activePart.user_id,
+        eventType: 'participant.offline',
+        roomVersion,
+        metadata: {
+          eventId: event.id,
+          livekitIdentity: event.participantIdentity,
+          graceExpiresAt: graceExpiresAt.toISOString(),
+        },
       });
-      return { duplicate: false, applied: true };
+      return {
+        duplicate: false,
+        applied: true,
+        roomId: room.id,
+        userId: activePart.user_id,
+        roomVersion,
+      };
+    }
+
+    if (event.event === 'participant_connection_aborted' && event.participantIdentity) {
+      const isUuidFallback = UUID_IDENTITY_RE.test(event.participantIdentity);
+      const partRes = await client.query<{ id: string; user_id: string }>(
+        `SELECT id, user_id
+         FROM room_participants
+         WHERE room_id = $1
+           AND left_at IS NULL
+           AND status IN ('pending', 'joined')
+           AND (livekit_identity = $2 OR ($3::BOOLEAN AND user_id::TEXT = $2))
+         LIMIT 1`,
+        [room.id, event.participantIdentity, isUuidFallback],
+      );
+      const activePart = partRes.rows[0];
+      if (!activePart) {
+        return { duplicate: false, applied: false, reason: 'stale_or_absent_abort' };
+      }
+      const graceExpiresAt = new Date(Date.now() + graceSeconds * 1000);
+      await client.query(
+        `UPDATE room_participants
+         SET disconnected_at = COALESCE(disconnected_at, $2),
+             reconnect_grace_expires_at = COALESCE(reconnect_grace_expires_at, $3),
+             is_muted = TRUE,
+             updated_at = GREATEST(updated_at, $2)
+         WHERE id = $1`,
+        [activePart.id, event.createdAt, graceExpiresAt],
+      );
+      await recordRoomEventTx(client, {
+        roomId: room.id,
+        actorId: activePart.user_id,
+        userId: activePart.user_id,
+        eventType: 'participant.offline',
+        metadata: {
+          eventId: event.id,
+          reason: 'connection_aborted',
+          graceExpiresAt: graceExpiresAt.toISOString(),
+        },
+      });
+      return {
+        duplicate: false,
+        applied: true,
+        roomId: room.id,
+        userId: activePart.user_id,
+      };
     }
 
     if (
@@ -1739,25 +2162,26 @@ export async function processLiveKitWebhookEvent(
       await client.query(
         `UPDATE room_participants
          SET is_muted = $2,
+             last_seen_at = GREATEST(COALESCE(last_seen_at, $3), $3),
              updated_at = GREATEST(updated_at, $3)
          WHERE id = $1`,
         [member.id, nextMuted, event.createdAt],
       );
-      await client.query(
-        `UPDATE rooms SET last_activity_at = now(), updated_at = now() WHERE id = $1`,
-        [room.id],
-      );
+      const roomVersion = await bumpRoomVersionTx(client, room.id);
       await recordRoomEventTx(client, {
         roomId: room.id,
         actorId: member.user_id,
-        eventType: event.event === 'track_published' ? 'webhook_track_published' : 'webhook_track_unpublished',
+        userId: member.user_id,
+        eventType: event.event === 'track_published' ? 'participant.unmuted' : 'participant.muted',
+        roomVersion,
         metadata: {
           eventId: event.id,
           trackSid: event.trackSid ?? null,
           trackType: event.trackType ?? null,
+          viaWebhook: true,
         },
       });
-      return { duplicate: false, applied: true };
+      return { duplicate: false, applied: true, roomId: room.id, userId: member.user_id, roomVersion };
     }
 
     if (event.event === 'room_finished') {
@@ -1767,7 +2191,7 @@ export async function processLiveKitWebhookEvent(
         eventType: 'webhook_room_finished',
         metadata: { eventId: event.id },
       });
-      return { duplicate: false, applied: true };
+      return { duplicate: false, applied: true, roomId: room.id };
     }
 
     return { duplicate: false, applied: false, reason: 'ignored_event_type' };

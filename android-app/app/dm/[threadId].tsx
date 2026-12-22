@@ -198,7 +198,7 @@ export default function DirectConversationScreen() {
         thread={thread}
         connectionState={connectionState}
         onBack={() =>
-          router.canGoBack() ? router.back() : router.replace('/(tabs)/messages')
+          router.canGoBack() ? router.back() : router.replace('/(tabs)/chat')
         }
         onOpenProfile={() =>
           thread?.peer.id
@@ -239,7 +239,7 @@ export default function DirectConversationScreen() {
               <Pressable
                 onPress={() =>
                   isUnauthorizedOrMissing
-                    ? router.replace('/(tabs)/messages')
+                    ? router.replace('/(tabs)/chat')
                     : void threadQuery.refetch()
                 }
                 accessibilityRole="button"
