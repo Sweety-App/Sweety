@@ -10,6 +10,7 @@ import type {
   RoomStatus,
 } from '../../types/contracts.js';
 import { AppError, mapPgError } from '../../utils/errors.js';
+import { SESSION_MAX_PARTICIPANTS, SESSION_MICROPHONE_SEAT_COUNT } from '../../modules/room2/capacity.js';
 import { type SqlExecutor, query, withTransaction } from '../connection/pool.js';
 import { sha256Hex } from './auth.queries.js';
 import {
@@ -682,8 +683,6 @@ export async function createRoom(
     visibility?: 'PUBLIC' | 'PRIVATE';
     topicNote?: string;
     description?: string;
-    maxSpeakers: number;
-    maxParticipants?: number;
     hostLeavePolicy?: HostLeavePolicy;
     coverImageId?: CoverImageId | null;
     activateImmediately?: boolean;
@@ -692,15 +691,8 @@ export async function createRoom(
   policyOptions: RoomCreationPolicyOptions = {},
   livekitAdapter?: LiveKitAdapter,
 ): Promise<RoomDetail> {
-  const maxParticipants = input.maxParticipants ?? 50;
-  if (maxParticipants < input.maxSpeakers) {
-    throw new AppError(
-      400,
-      'VALIDATION_ERROR',
-      'Maximum participants must be at least equal to speaker seats.',
-      { maxParticipants: 'Maximum participants cannot be smaller than speaker seats.' },
-    );
-  }
+  const maxSpeakers = SESSION_MICROPHONE_SEAT_COUNT;
+  const maxParticipants = SESSION_MAX_PARTICIPANTS;
 
   const isPublic = input.visibility ? input.visibility === 'PUBLIC' : (input.isPublic ?? true);
   if (input.isPublic !== undefined && input.visibility !== undefined) {
@@ -806,7 +798,7 @@ export async function createRoom(
           isPublic,
           normalizedDescription,
           initialStatus,
-          input.maxSpeakers,
+          maxSpeakers,
           maxParticipants,
           hostLeavePolicy,
           livekitRoomName,

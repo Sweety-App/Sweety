@@ -189,16 +189,6 @@ export const createRoomSchema = z
       .trim()
       .max(500, 'Description cannot exceed 500 characters.')
       .optional(),
-    maxSpeakers: z.number().int().min(2).max(8).default(8),
-    maxParticipants: z
-      .number()
-      .int()
-      .min(MIN_PARTICIPANTS, `Maximum participant capacity must be at least ${MIN_PARTICIPANTS}.`)
-      .max(
-        MAX_PARTICIPANTS_LIMIT,
-        `Maximum participant capacity cannot exceed ${MAX_PARTICIPANTS_LIMIT}.`,
-      )
-      .default(DEFAULT_MAX_PARTICIPANTS),
     hostLeavePolicy: normalizedHostLeavePolicySchema.optional().default('transfer'),
     coverImageId: z.enum(COVER_IMAGE_IDS).nullable().optional(),
     activateImmediately: z.boolean().optional().default(true),
@@ -206,13 +196,6 @@ export const createRoomSchema = z
   })
   .strict()
   .superRefine((val, ctx) => {
-    if (val.maxParticipants < val.maxSpeakers) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['maxParticipants'],
-        message: 'Maximum participants must be at least equal to speaker seat count.',
-      });
-    }
     if (val.isPublic !== undefined && val.visibility !== undefined) {
       const expected = val.visibility === 'PUBLIC';
       if (val.isPublic !== expected) {
@@ -892,7 +875,6 @@ export const adminSettingsUpdateSchema = z.object({
   welcomeDemoCoins: z.number().int().min(0).max(50000),
   demoRefillAmount: z.number().int().min(50).max(10000),
   demoRefillCooldownHours: z.number().int().min(1).max(168),
-  defaultMaxSpeakers: z.number().int().min(2).max(8),
   roomChatMessagesPer10s: z.number().int().min(1).max(30),
   reason: adminReasonSchema,
 });
@@ -1018,7 +1000,6 @@ export interface AdminPlatformSettings {
   welcomeDemoCoins: number;
   demoRefillAmount: number;
   demoRefillCooldownHours: number;
-  defaultMaxSpeakers: number;
   roomChatMessagesPer10s: number;
   updatedAt: string;
 }

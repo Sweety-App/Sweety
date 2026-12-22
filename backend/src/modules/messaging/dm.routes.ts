@@ -18,6 +18,7 @@ import {
 } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
 import type { MessagingRealtimeHub } from '../realtime/messaging.ws.js';
+import type { RedisProvider } from '../../providers/redis.provider.js';
 
 const threadIdParamSchema = z.object({
   threadId: z.string().uuid('Invalid conversation thread ID.'),
@@ -46,13 +47,14 @@ function readIdempotencyKey(request: FastifyRequest, bodyKey?: string): string |
 export interface DmRoutesDeps {
   pool: Pool;
   env: AppEnv;
+  redis: RedisProvider;
   realtimeHub?: MessagingRealtimeHub;
   verifyFirebaseToken?: FirebaseTokenVerifier;
 }
 
 export function registerDmRoutes(app: FastifyInstance, deps: DmRoutesDeps): void {
   const { pool, env, realtimeHub } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.redis, deps.verifyFirebaseToken);
 
   app.get('/api/v1/dm/threads', { preHandler: requireUserAuth }, async (request) => {
     const query = dmThreadsQuerySchema.parse(request.query);
@@ -99,7 +101,7 @@ export function registerDmRoutes(app: FastifyInstance, deps: DmRoutesDeps): void
             message: result.message,
             cursorOverride: result.cursor,
           })
-          .catch(() => {});
+          .catch(() => { });
       }
 
       return reply.code(result.created ? 201 : 200).send({ message: result.message });
@@ -120,7 +122,7 @@ export function registerDmRoutes(app: FastifyInstance, deps: DmRoutesDeps): void
             readerUserId: request.authUser!.userId,
             readAt: res.readAt,
           })
-          .catch(() => {});
+          .catch(() => { });
       }
 
       return reply.code(200).send({ readAt: res.readAt, unreadCount: 0 });

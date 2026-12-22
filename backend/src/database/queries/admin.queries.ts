@@ -1566,14 +1566,13 @@ export async function getAdminPlatformSettings(db: SqlExecutor): Promise<AdminPl
     welcome_demo_coins: number;
     demo_refill_amount: number;
     demo_refill_cooldown_hours: number;
-    default_max_speakers: number;
     room_chat_messages_per_10s: number;
     updated_at: Date;
   }>(
     db,
     `SELECT
        welcome_demo_coins, demo_refill_amount, demo_refill_cooldown_hours,
-       default_max_speakers, room_chat_messages_per_10s, updated_at
+       room_chat_messages_per_10s, updated_at
      FROM platform_settings WHERE id = 1`,
   );
   const row = res.rows[0]!;
@@ -1581,7 +1580,6 @@ export async function getAdminPlatformSettings(db: SqlExecutor): Promise<AdminPl
     welcomeDemoCoins: row.welcome_demo_coins,
     demoRefillAmount: row.demo_refill_amount,
     demoRefillCooldownHours: row.demo_refill_cooldown_hours,
-    defaultMaxSpeakers: row.default_max_speakers,
     roomChatMessagesPer10s: row.room_chat_messages_per_10s,
     updatedAt: row.updated_at.toISOString(),
   };
@@ -1594,7 +1592,6 @@ export async function updateAdminPlatformSettings(
     welcomeDemoCoins: number;
     demoRefillAmount: number;
     demoRefillCooldownHours: number;
-    defaultMaxSpeakers: number;
     roomChatMessagesPer10s: number;
     reason: string;
   },
@@ -1604,7 +1601,6 @@ export async function updateAdminPlatformSettings(
       welcome_demo_coins: number;
       demo_refill_amount: number;
       demo_refill_cooldown_hours: number;
-      default_max_speakers: number;
       room_chat_messages_per_10s: number;
       updated_at: Date;
     }>(
@@ -1612,18 +1608,16 @@ export async function updateAdminPlatformSettings(
        SET welcome_demo_coins = $1,
            demo_refill_amount = $2,
            demo_refill_cooldown_hours = $3,
-           default_max_speakers = $4,
-           room_chat_messages_per_10s = $5,
-           updated_by_admin_id = $6,
+           room_chat_messages_per_10s = $4,
+           updated_by_admin_id = $5,
            updated_at = now()
        WHERE id = 1
        RETURNING welcome_demo_coins, demo_refill_amount, demo_refill_cooldown_hours,
-                 default_max_speakers, room_chat_messages_per_10s, updated_at`,
+                 room_chat_messages_per_10s, updated_at`,
       [
         input.welcomeDemoCoins,
         input.demoRefillAmount,
         input.demoRefillCooldownHours,
-        input.defaultMaxSpeakers,
         input.roomChatMessagesPer10s,
         input.actorAdminId,
       ],
@@ -1640,7 +1634,6 @@ export async function updateAdminPlatformSettings(
       welcomeDemoCoins: row.welcome_demo_coins,
       demoRefillAmount: row.demo_refill_amount,
       demoRefillCooldownHours: row.demo_refill_cooldown_hours,
-      defaultMaxSpeakers: row.default_max_speakers,
       roomChatMessagesPer10s: row.room_chat_messages_per_10s,
       updatedAt: row.updated_at.toISOString(),
     };

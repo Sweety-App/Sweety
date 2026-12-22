@@ -228,7 +228,7 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
     }
     if (embeddedPg) await embeddedPg.stop();
     if (pgDataDir) await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => {});
-  }, 30_000);
+  }, 120_000);
 
   it('executes the complete 20-step Space -> Voice Session -> Speaker -> End -> Restart lifecycle while preserving Space and permanent memberships', async () => {
     const env = makeTestEnv();
@@ -255,6 +255,14 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       const userC = await createCompletedUser(app, 'r2_e2e_c', 'r2_mem_c', 'Member C');
       const userD = await createCompletedUser(app, 'r2_e2e_d', 'r2_mem_d', 'Member D');
 
+      const capacityOverrideSpace = await app.inject({
+        method: 'POST',
+        url: '/api/v1/spaces',
+        headers: { authorization: `Bearer ${userA.accessToken}` },
+        payload: { name: 'Capacity Override Attempt', defaultMaxSpeakers: 2, defaultMaxParticipants: 2 },
+      });
+      expect(capacityOverrideSpace.statusCode).toBe(400);
+
       // 1-2. User A creates permanent Space
       const createSpaceRes = await app.inject({
         method: 'POST',
@@ -266,8 +274,6 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
           category: 'gaming',
           spaceType: 'PUBLIC_PARTY',
           visibility: 'PUBLIC',
-          defaultMaxSpeakers: 3,
-          defaultMaxParticipants: 25,
           defaultHostLeavePolicy: 'transfer',
         },
       });
@@ -281,6 +287,7 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       const spaceId = createBody.data.space.id;
       expect(createBody.data.space.myRole).toBe('OWNER');
       expect(createBody.data.space.status).toBe('ACTIVE');
+      expect(createBody.data.space.defaultMaxSpeakers).toBe(10);
 
       // Discovery shows the newly created public Space
       const discRes = await app.inject({
@@ -318,17 +325,27 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       expect(members.find((m) => m.userId === userB.userId)?.role).toBe('MEMBER');
 
       // 5. User A starts Voice Session #1 inside the Space
+      const capacityOverrideSession = await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${spaceId}/sessions`,
+        headers: { authorization: `Bearer ${userA.accessToken}` },
+        payload: { title: 'Capacity Override Attempt', maxSpeakers: 2, maxParticipants: 2 },
+      });
+      expect(capacityOverrideSession.statusCode).toBe(400);
+
       const startRes = await app.inject({
         method: 'POST',
         url: `/api/v1/spaces/${spaceId}/sessions`,
         headers: { authorization: `Bearer ${userA.accessToken}` },
-        payload: { title: 'Round 1 Matchmaking', maxSpeakers: 3 },
+        payload: { title: 'Round 1 Matchmaking' },
       });
       expect(startRes.statusCode, startRes.body).toBe(201);
       const session1 = (startRes.json() as { data: { session: VoiceSessionDetail } }).data.session;
       expect(session1.status).toBe('OPEN');
       expect(session1.myRole).toBe('HOST');
-      expect(session1.seats).toHaveLength(3);
+      expect(session1.maxSpeakers).toBe(10);
+      expect(session1.maxParticipants).toBe(500);
+      expect(session1.seats).toHaveLength(10);
       expect(session1.seats[0]?.occupantUserId).toBe(userA.userId);
       const participantsCheck: SessionParticipantItem[] = session1.participants;
       expect(participantsCheck.some((p) => p.userId === userA.userId && p.role === 'HOST')).toBe(
@@ -362,7 +379,7 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       expect(joinB.statusCode, joinB.body).toBe(200);
       const joinBData = (
         joinB.json() as {
-          data: { session: VoiceSessionDetail; role: string; rtcToken: string };
+          data: { session: VoiceSessionDetail; role: string; rtcToken: string; participantIdentity: string };
         }
       ).data;
       expect(joinBData.role).toBe('LISTENER');
@@ -371,6 +388,15 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       expect(spies.signParticipantToken).toHaveBeenCalledWith(
         expect.objectContaining({ userId: userB.userId, role: 'LISTENER' }),
       );
+      const reconnectB = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${session1.id}/join`,
+        headers: { authorization: `Bearer ${userB.accessToken}` },
+        payload: { connectionId: 'conn-b-reconnect' },
+      });
+      expect(reconnectB.statusCode, reconnectB.body).toBe(200);
+      expect((reconnectB.json() as { data: { participantIdentity: string } }).data.participantIdentity)
+        .toBe(joinBData.participantIdentity);
 
       const joinC = await app.inject({
         method: 'POST',
@@ -388,6 +414,13 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
         payload: { connectionId: 'conn-d-1' },
       });
       expect(joinD.statusCode).toBe(200);
+      const sessionAfterListenerJoins = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sessions/${session1.id}`,
+        headers: { authorization: `Bearer ${userA.accessToken}` },
+      });
+      const afterListenerData = (sessionAfterListenerJoins.json() as { data: { session: VoiceSessionDetail } }).data.session;
+      expect(afterListenerData.seats.filter((seat) => seat.occupantUserId !== null)).toHaveLength(1);
 
       // 9. User B requests to become a speaker
       const reqBRes = await app.inject({
@@ -423,7 +456,7 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
         expect.objectContaining({ livekitRoomName: session1.livekitRoomName, role: 'SPEAKER' }),
       );
 
-      // 11. User C requests speaker and User A approves -> C takes final speaker seat 2
+      // 11. User C requests speaker and User A approves -> C takes speaker seat 2
       const reqCRes = await app.inject({
         method: 'POST',
         url: `/api/v1/sessions/${session1.id}/speaker-requests`,
@@ -438,7 +471,7 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       expect(appCRes.statusCode).toBe(200);
       expect((appCRes.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(2);
 
-      // Speaker capacity check (3/3 seats occupied: Host A, B, C): approving D must fail 409
+      // Listener D can take the next open seat under the ten-seat policy.
       const reqDRes = await app.inject({
         method: 'POST',
         url: `/api/v1/sessions/${session1.id}/speaker-requests`,
@@ -450,10 +483,72 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
         url: `/api/v1/sessions/${session1.id}/speaker-requests/${reqD.id}/approve`,
         headers: { authorization: `Bearer ${userA.accessToken}` },
       });
-      expect(appDFail.statusCode).toBe(409);
-      expect((appDFail.json() as { error: { code: string } }).error.code).toBe(
-        'SPEAKER_CAPACITY_REACHED',
+      expect(appDFail.statusCode, appDFail.body).toBe(200);
+      expect((appDFail.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(3);
+
+      const extraSpeakers = await Promise.all(
+        ['E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M'].map((suffix) =>
+          createCompletedUser(app, `r2_e2e_${suffix.toLowerCase()}`, `r2_mem_${suffix.toLowerCase()}`, `Member ${suffix}`),
+        ),
       );
+      for (const member of extraSpeakers) {
+        const joined = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sessions/${session1.id}/join`,
+          headers: { authorization: `Bearer ${member.accessToken}` },
+          payload: {},
+        });
+        expect(joined.statusCode, joined.body).toBe(200);
+      }
+
+      for (const member of extraSpeakers.slice(0, 5)) {
+        const requestRes = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sessions/${session1.id}/speaker-requests`,
+          headers: { authorization: `Bearer ${member.accessToken}` },
+        });
+        const request = (requestRes.json() as { data: { request: SessionSpeakerRequestItem } }).data.request;
+        const approval = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sessions/${session1.id}/speaker-requests/${request.id}/approve`,
+          headers: { authorization: `Bearer ${userA.accessToken}` },
+        });
+        expect(approval.statusCode, approval.body).toBe(200);
+      }
+
+      const finalSeatRequests = await Promise.all(
+        extraSpeakers.slice(5, 7).map(async (member) => {
+          const response = await app.inject({
+            method: 'POST',
+            url: `/api/v1/sessions/${session1.id}/speaker-requests`,
+            headers: { authorization: `Bearer ${member.accessToken}` },
+          });
+          return (response.json() as { data: { request: SessionSpeakerRequestItem } }).data.request;
+        }),
+      );
+      const lastSeatApprovals = await Promise.all(
+        finalSeatRequests.map((request) =>
+          app.inject({
+            method: 'POST',
+            url: `/api/v1/sessions/${session1.id}/speaker-requests/${request.id}/approve`,
+            headers: { authorization: `Bearer ${userA.accessToken}` },
+          }),
+        ),
+      );
+      expect(lastSeatApprovals.map((response) => response.statusCode).sort()).toEqual([200, 409]);
+
+      const eleventhRequestRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${session1.id}/speaker-requests`,
+        headers: { authorization: `Bearer ${extraSpeakers[8]!.accessToken}` },
+      });
+      const eleventhRequest = (eleventhRequestRes.json() as { data: { request: SessionSpeakerRequestItem } }).data.request;
+      const eleventhApproval = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${session1.id}/speaker-requests/${eleventhRequest.id}/approve`,
+        headers: { authorization: `Bearer ${userA.accessToken}` },
+      });
+      expect(eleventhApproval.statusCode).toBe(409);
 
       // 12-14. User B leaves Session #1 -> seat 1 freed, C still active speaker, B remains Space MEMBER!
       const leaveBRes = await app.inject({
@@ -464,15 +559,22 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       });
       expect(leaveBRes.statusCode).toBe(200);
       expect((leaveBRes.json() as { data: { sessionEnded: boolean } }).data.sessionEnded).toBe(false);
+      const releasedSeatApproval = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${session1.id}/speaker-requests/${eleventhRequest.id}/approve`,
+        headers: { authorization: `Bearer ${userA.accessToken}` },
+      });
+      expect(releasedSeatApproval.statusCode, releasedSeatApproval.body).toBe(200);
+      expect((releasedSeatApproval.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(1);
 
-      // Verify seats & C remained SPEAKER while D can now take seat 1!
+      // Verify the released seat was reassigned to the waiting listener.
       const seatsRes = await app.inject({
         method: 'GET',
         url: `/api/v1/sessions/${session1.id}/seats`,
         headers: { authorization: `Bearer ${userC.accessToken}` },
       });
       const seats = (seatsRes.json() as { data: { seats: SessionSeatItem[] } }).data.seats;
-      expect(seats.find((s) => s.seatNumber === 1)?.occupantUserId).toBeNull();
+      expect(seats.find((s) => s.seatNumber === 1)?.occupantUserId).toBe(extraSpeakers[8]!.userId);
       expect(seats.find((s) => s.seatNumber === 2)?.occupantUserId).toBe(userC.userId);
 
       // Verify User B is STILL a permanent Space MEMBER
@@ -1336,7 +1438,7 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
         method: 'POST',
         url: '/api/v1/rooms',
         headers: { authorization: `Bearer ${host.accessToken}` },
-        payload: { title: 'Legacy Room Bridge Test', category: 'chill', maxSpeakers: 4 },
+        payload: { title: 'Legacy Room Bridge Test', category: 'chill' },
       });
       expect(legCreate.statusCode).toBe(201);
       const legacyRoomId = (legCreate.json() as { room: { id: string } }).room.id;

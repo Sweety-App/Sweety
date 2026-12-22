@@ -9,6 +9,14 @@ import { okResponse } from '../room2/response.js';
 import { SPACE_TYPES } from '../room2/room2.types.js';
 import type { SessionsService } from '../sessions/sessions.service.js';
 import type { SpacesService } from '../spaces/spaces.service.js';
+import type { RedisProvider } from '../../providers/redis.provider.js';
+
+interface UserRoutesDeps {
+  pool: Pool;
+  env: AppEnv;
+  redis: RedisProvider;
+  verifyFirebaseToken?: FirebaseTokenVerifier;
+}
 
 const discoveryQuerySchema = z.object({
   category: z.string().trim().max(32).optional(),
@@ -38,13 +46,19 @@ export function registerDiscoveryRoutes(
   deps: {
     pool: Pool;
     env: AppEnv;
+    redis: RedisProvider;
     spacesService: SpacesService;
     sessionsService: SessionsService;
     verifyFirebaseToken?: FirebaseTokenVerifier;
   },
 ): void {
   const { pool, env, spacesService, sessionsService } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
+  const requireUserAuth = createRequireUserAuth(
+    pool,
+    env,
+    deps.redis,
+    deps.verifyFirebaseToken,
+  );
 
   app.get('/api/v1/discovery/spaces', { preHandler: requireUserAuth }, async (request) => {
     const q = discoveryQuerySchema.parse(request.query);

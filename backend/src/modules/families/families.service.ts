@@ -159,8 +159,6 @@ export class FamiliesService {
     familyId: string;
     starterUserId: string;
     title?: string;
-    maxSpeakers?: number;
-    maxParticipants?: number;
     hostLeavePolicy?: HostLeavePolicy;
     idempotencyKey?: string;
   }) {
@@ -170,8 +168,6 @@ export class FamiliesService {
       spaceId: mapping.spaceId,
       starterUserId: input.starterUserId,
       title: input.title,
-      maxSpeakers: input.maxSpeakers,
-      maxParticipants: input.maxParticipants,
       hostLeavePolicy: input.hostLeavePolicy,
       idempotencyKey: input.idempotencyKey,
     });

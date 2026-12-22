@@ -53,6 +53,7 @@ import type { RoomPresenceService } from './room-presence.service.js';
 import { approveSpeakerRequestWithLiveKit } from '../voice/livekit/livekit.moderation.service.js';
 import { registerVoiceControllerRoutes } from '../voice/voice.controller.js';
 import { issueVoiceRoomToken } from '../voice/voice.service.js';
+import { RedisProvider } from '../../providers/redis.provider.js';
 
 const heartbeatBodySchema = z
   .object({
@@ -131,6 +132,7 @@ function readIdempotencyKey(
 export interface RoomRoutesDeps {
   pool: Pool;
   env: AppEnv;
+  redis: RedisProvider;
   livekitAdapter: LiveKitAdapter;
   inviteResolveMaxPerMinute?: number;
   realtimeHub?: MessagingRealtimeHub;
@@ -142,7 +144,7 @@ export interface RoomRoutesDeps {
 
 export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): void {
   const { pool, env, livekitAdapter, realtimeHub, roomPresence, roomEventBus, room2RedisLayer } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.redis, deps.verifyFirebaseToken);
 
   const createRoomRateLimit =
     env.NODE_ENV === 'test'
@@ -235,7 +237,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
           });
         }
       }
-      await syncLegacyRoomProjection(pool, room.id).catch(() => {});
+      await syncLegacyRoomProjection(pool, room.id).catch(() => { });
       return reply.code(201).send({ room });
     },
   );
@@ -273,7 +275,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
         data: { hostUserId: room.host.id },
       });
     }
-    await syncLegacyRoomProjection(pool, room.id).catch(() => {});
+    await syncLegacyRoomProjection(pool, room.id).catch(() => { });
     return { room };
   });
 
@@ -330,7 +332,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
       });
     }
 
-    await syncLegacyRoomProjection(pool, room.id).catch(() => {});
+    await syncLegacyRoomProjection(pool, room.id).catch(() => { });
     return {
       room,
       ...tokenPayload,
@@ -374,7 +376,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
           data: { participantCount: leftOutcome.remainingParticipants },
         });
       }
-      await syncLegacyRoomProjection(pool, roomId).catch(() => {});
+      await syncLegacyRoomProjection(pool, roomId).catch(() => { });
       return reply.code(204).send();
     },
   );
@@ -395,7 +397,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     } else {
       realtimeHub?.broadcastRoomEnded(roomId);
     }
-    await syncLegacyRoomProjection(pool, roomId).catch(() => {});
+    await syncLegacyRoomProjection(pool, roomId).catch(() => { });
     return { room };
   };
 
@@ -447,7 +449,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
           data: { reason: 'host_transferred' },
         });
       }
-      await syncLegacyRoomProjection(pool, roomId).catch(() => {});
+      await syncLegacyRoomProjection(pool, roomId).catch(() => { });
       return { room };
     },
   );

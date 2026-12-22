@@ -433,7 +433,7 @@ export function buildApp({
       });
 
       if (env.NODE_ENV !== 'test' && resolvedRedis.enabled) {
-        void room2RedisLayer.sessionPresence.reconcileFromPostgres(pool).catch(() => {});
+        void room2RedisLayer.sessionPresence.reconcileFromPostgres(pool).catch(() => { });
       }
 
       app.addHook('onClose', async () => {
@@ -445,12 +445,19 @@ export function buildApp({
       registerAuthRoutes(app, {
         pool,
         env,
+        redis: resolvedRedis,
         verifyFirebaseToken,
       });
-      registerUserRoutes(app, { pool, env, verifyFirebaseToken });
+      registerUserRoutes(app, {
+        pool,
+        env,
+        redis: resolvedRedis,
+        verifyFirebaseToken,
+      });
       registerRoomRoutes(app, {
         pool,
         env,
+        redis: resolvedRedis,
         livekitAdapter: resolvedLiveKitAdapter,
         inviteResolveMaxPerMinute,
         realtimeHub,
@@ -462,12 +469,14 @@ export function buildApp({
       registerSpaceRoutes(app, {
         pool,
         env,
+        redis: resolvedRedis,
         spacesService,
         verifyFirebaseToken,
       });
       registerSessionRoutes(app, {
         pool,
         env,
+        redis: resolvedRedis,
         sessionsService,
         verifyFirebaseToken,
       });
@@ -475,19 +484,22 @@ export function buildApp({
         pool,
         env,
         familiesService,
+        redis: resolvedRedis,
         verifyFirebaseToken,
       });
       registerDiscoveryRoutes(app, {
         pool,
         env,
+        redis: resolvedRedis,
         spacesService,
         sessionsService,
         verifyFirebaseToken,
       });
-      registerSearchRoutes(app, { pool, env, verifyFirebaseToken });
+      registerSearchRoutes(app, { pool, env, redis: resolvedRedis, verifyFirebaseToken });
       registerEconomyRoutes(app, {
         pool,
         env,
+        redis: resolvedRedis,
         realtimeHub,
         room2Events: room2RedisLayer.events,
         verifyFirebaseToken,
@@ -500,8 +512,8 @@ export function buildApp({
         roomEventBus,
         roomPresence,
       });
-      registerSocialRoutes(app, { pool, env, realtimeHub, verifyFirebaseToken });
-      registerDmRoutes(app, { pool, env, realtimeHub, verifyFirebaseToken });
+      registerSocialRoutes(app, { pool, env, realtimeHub, redis: resolvedRedis, verifyFirebaseToken });
+      registerDmRoutes(app, { pool, env, redis: resolvedRedis, realtimeHub, verifyFirebaseToken });
 
       if (env.NODE_ENV !== 'test' && env.ROOM_SWEEP_INTERVAL_MS > 0) {
         roomSweepActive = true;
@@ -518,13 +530,13 @@ export function buildApp({
             },
             resolvedLiveKitAdapter,
           ).catch(() => { });
-          void sweepEmptyVoiceSessions(pool, env.SESSION_EMPTY_GRACE_SECONDS).catch(() => {});
-          void finalizeSessionGraceExpired(pool).catch(() => {});
+          void sweepEmptyVoiceSessions(pool, env.SESSION_EMPTY_GRACE_SECONDS).catch(() => { });
+          void finalizeSessionGraceExpired(pool).catch(() => { });
           void processPendingOutboxEvents(pool, resolvedLiveKitAdapter).catch(() => { });
           void processRoom2OutboxEvents(pool, {
             livekitAdapter: resolvedLiveKitAdapter,
             publisher: room2RedisLayer.events,
-          }).catch(() => {});
+          }).catch(() => { });
           void processPendingGiftOutboxEvents(pool, realtimeHub!).catch(() => { });
         }, env.ROOM_SWEEP_INTERVAL_MS);
         sweepTimer.unref();
@@ -539,12 +551,12 @@ export function buildApp({
         const presenceSvc = roomPresence;
         const presenceTimer = setInterval(() => {
           void presenceSvc.runCleanupSweep().catch(() => { });
-          void finalizeSessionGraceExpired(pool).catch(() => {});
+          void finalizeSessionGraceExpired(pool).catch(() => { });
           void processPendingOutboxEvents(pool, resolvedLiveKitAdapter).catch(() => { });
           void processRoom2OutboxEvents(pool, {
             livekitAdapter: resolvedLiveKitAdapter,
             publisher: room2RedisLayer.events,
-          }).catch(() => {});
+          }).catch(() => { });
         }, env.ROOM_PRESENCE_SWEEP_INTERVAL_MS);
         presenceTimer.unref();
 

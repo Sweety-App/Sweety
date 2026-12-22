@@ -48,21 +48,19 @@ export interface SessionsServiceDeps {
 }
 
 export class SessionsService {
-  constructor(private readonly deps: SessionsServiceDeps) {}
+  constructor(private readonly deps: SessionsServiceDeps) { }
 
   private async flushOutbox(): Promise<void> {
     await processRoom2OutboxEvents(this.deps.pool, {
       livekitAdapter: this.deps.livekitAdapter,
       publisher: this.deps.redisLayer.events,
-    }).catch(() => {});
+    }).catch(() => { });
   }
 
   async startSession(input: {
     spaceId: string;
     starterUserId: string;
     title?: string;
-    maxSpeakers?: number;
-    maxParticipants?: number;
     hostLeavePolicy?: HostLeavePolicy;
     idempotencyKey?: string;
   }) {
@@ -134,6 +132,7 @@ export class SessionsService {
     return detail;
   }
 
+
   async joinSession(input: {
     sessionId: string;
     userId: string;
@@ -141,46 +140,168 @@ export class SessionsService {
     deviceLabel?: string;
     idempotencyKey?: string;
   }) {
-    await this.deps.redisLayer.rateLimit.consume(
-      input.userId,
-      'join_session',
-      this.deps.env.ROOM2_RATE_LIMIT_MAX_ACTIONS,
-      this.deps.env.ROOM2_RATE_LIMIT_WINDOW_SECONDS,
-    );
+    const joinStartedAt = performance.now();
 
-    const joined = await joinVoiceSession(this.deps.pool, input.sessionId, input.userId, {
-      idempotencyKey: input.idempotencyKey,
-    });
+    const measure = async <T,>(
+      stage: string,
+      operation: () => Promise<T>
+    ): Promise<T> => {
+      const startedAt = performance.now();
 
-    await this.deps.redisLayer.presence.markUserOnline(input.userId, input.connectionId);
-    await this.deps.redisLayer.presence.touchSpacePresence(joined.session.spaceId, input.userId);
-    await this.deps.redisLayer.sessionPresence.touchSessionParticipant({
-      sessionId: joined.session.id,
-      spaceId: joined.session.spaceId,
-      userId: input.userId,
-      role: joined.role,
-      connectionId: input.connectionId,
-      isMuted: joined.session.myMuted,
-    });
-    if (input.connectionId) {
-      await this.deps.redisLayer.connections.registerConnection({
-        userId: input.userId,
-        connectionId: input.connectionId,
-        spaceId: joined.session.spaceId,
-        sessionId: joined.session.id,
-        deviceLabel: input.deviceLabel ?? null,
-      });
-    }
-    await this.deps.redisLayer.sessionStateCache.invalidate(joined.session.id);
+      try {
+        const result = await operation();
 
-    const tokenPayload = await this.issueToken(joined.session.id, input.userId);
-    await this.flushOutbox();
+        console.info('[JOIN INTERNAL]', {
+          stage,
+          status: 'SUCCESS',
+          durationMs: Math.round(performance.now() - startedAt),
+          totalDurationMs: Math.round(
+            performance.now() - joinStartedAt
+          ),
+          sessionId: input.sessionId,
+          userId: input.userId,
+        });
 
-    return {
-      session: joined.session,
-      ...tokenPayload,
+        return result;
+      } catch (error) {
+        console.error('[JOIN INTERNAL ERROR]', {
+          stage,
+          status: 'FAILED',
+          durationMs: Math.round(performance.now() - startedAt),
+          totalDurationMs: Math.round(
+            performance.now() - joinStartedAt
+          ),
+          sessionId: input.sessionId,
+          userId: input.userId,
+          error:
+            error instanceof Error
+              ? error.message
+              : String(error),
+          stack:
+            error instanceof Error ? error.stack : undefined,
+        });
+
+        throw error;
+      }
     };
+
+    try {
+      // 1. Redis rate limit
+      await measure('REDIS_RATE_LIMIT', () =>
+        this.deps.redisLayer.rateLimit.consume(
+          input.userId,
+          'join_session',
+          this.deps.env.ROOM2_RATE_LIMIT_MAX_ACTIONS,
+          this.deps.env.ROOM2_RATE_LIMIT_WINDOW_SECONDS
+        )
+      );
+
+      // 2. PostgreSQL join transaction
+      const joined = await measure('POSTGRES_JOIN_VOICE_SESSION', () =>
+        joinVoiceSession(
+          this.deps.pool,
+          input.sessionId,
+          input.userId,
+          {
+            idempotencyKey: input.idempotencyKey,
+          }
+        )
+      );
+
+      // 3. Redis user presence
+      await measure('REDIS_MARK_USER_ONLINE', () =>
+        this.deps.redisLayer.presence.markUserOnline(
+          input.userId,
+          input.connectionId
+        )
+      );
+
+      // 4. Redis space presence
+      await measure('REDIS_TOUCH_SPACE_PRESENCE', () =>
+        this.deps.redisLayer.presence.touchSpacePresence(
+          joined.session.spaceId,
+          input.userId
+        )
+      );
+
+      // 5. Redis session participant presence
+      await measure('REDIS_TOUCH_SESSION_PARTICIPANT', () =>
+        this.deps.redisLayer.sessionPresence.touchSessionParticipant({
+          sessionId: joined.session.id,
+          spaceId: joined.session.spaceId,
+          userId: input.userId,
+          role: joined.role,
+          connectionId: input.connectionId,
+          isMuted: joined.session.myMuted,
+        })
+      );
+
+      // 6. Register connection only if connectionId exists
+      if (input.connectionId) {
+        await measure('REDIS_REGISTER_CONNECTION', () =>
+          this.deps.redisLayer.connections.registerConnection({
+            userId: input.userId,
+            connectionId: input.connectionId!,
+            spaceId: joined.session.spaceId,
+            sessionId: joined.session.id,
+            deviceLabel: input.deviceLabel ?? null,
+          })
+        );
+      } else {
+        console.info('[JOIN INTERNAL]', {
+          stage: 'REDIS_REGISTER_CONNECTION',
+          status: 'SKIPPED',
+          reason: 'No connectionId provided',
+        });
+      }
+
+      // 7. Invalidate session cache
+      await measure('REDIS_INVALIDATE_SESSION_CACHE', () =>
+        this.deps.redisLayer.sessionStateCache.invalidate(
+          joined.session.id
+        )
+      );
+
+      // 8. Generate LiveKit token
+      const tokenPayload = await measure('ISSUE_LIVEKIT_TOKEN', () =>
+        this.issueToken(joined.session.id, input.userId)
+      );
+
+      // 9. Process outbox events
+      await measure('FLUSH_OUTBOX', () =>
+        this.flushOutbox()
+      );
+
+      // 10. Final result
+      console.info('[JOIN INTERNAL COMPLETE]', {
+        sessionId: input.sessionId,
+        userId: input.userId,
+        totalDurationMs: Math.round(
+          performance.now() - joinStartedAt
+        ),
+      });
+
+      return {
+        session: joined.session,
+        ...tokenPayload,
+      };
+    } catch (error) {
+      console.error('[JOIN INTERNAL FAILED]', {
+        sessionId: input.sessionId,
+        userId: input.userId,
+        totalDurationMs: Math.round(
+          performance.now() - joinStartedAt
+        ),
+        error:
+          error instanceof Error
+            ? error.message
+            : String(error),
+      });
+
+      throw error;
+    }
   }
+
 
   async leaveSession(input: { sessionId: string; userId: string; connectionId?: string }) {
     const result = await leaveVoiceSession(this.deps.pool, input.sessionId, input.userId);
@@ -214,19 +335,62 @@ export class SessionsService {
   }
 
   async issueToken(sessionId: string, userId: string, ttlSeconds?: number) {
-    const claim = await authorizeSessionLiveKitMember(this.deps.pool, sessionId, userId);
+    const measure = async <T>(stage: string, operation: () => Promise<T>): Promise<T> => {
+      const startedAt = Date.now();
+
+      try {
+        const result = await operation();
+
+        console.info("[TOKEN PERFORMANCE]", {
+          stage,
+          durationMs: Date.now() - startedAt,
+          status: "success",
+        });
+
+        return result;
+      } catch (error) {
+        console.error("[TOKEN PERFORMANCE ERROR]", {
+          stage,
+          durationMs: Date.now() - startedAt,
+          error: error instanceof Error ? error.message : String(error),
+        });
+
+        throw error;
+      }
+    };
+
+    const totalStartedAt = Date.now();
+
+    // 1. Measure PostgreSQL authorization
+    const claim = await measure(
+      "POSTGRES_AUTHORIZE_LIVEKIT_MEMBER",
+      () => authorizeSessionLiveKitMember(this.deps.pool, sessionId, userId),
+    );
+
     const effectiveTtl = ttlSeconds ?? LIVEKIT_DEFAULT_TOKEN_TTL_SECONDS;
-    const rtcToken = await this.deps.livekitAdapter.signParticipantToken({
-      livekitRoomName: claim.livekitRoomName,
-      identity: claim.participantIdentity,
-      userId,
-      username: claim.username,
-      role: claim.role,
-      ttlSeconds: effectiveTtl,
-    });
+
+    // 2. Measure LiveKit token signing
+    const rtcToken = await measure(
+      "LIVEKIT_TOKEN_SIGNING",
+      () =>
+        this.deps.livekitAdapter.signParticipantToken({
+          livekitRoomName: claim.livekitRoomName,
+          identity: claim.participantIdentity,
+          userId,
+          username: claim.username,
+          role: claim.role,
+          ttlSeconds: effectiveTtl,
+        }),
+    );
+
     const expiresAt = new Date(Date.now() + effectiveTtl * 1000).toISOString();
+
     const permissions = resolveSessionPermissions(claim.role, null, {
       moderatorCanPublish: this.deps.env.MODERATOR_CAN_PUBLISH_AUDIO,
+    });
+
+    console.info("[TOKEN PERFORMANCE COMPLETE]", {
+      totalDurationMs: Date.now() - totalStartedAt,
     });
 
     return {
@@ -336,7 +500,7 @@ export class SessionsService {
           livekitRoomName: res.livekitRoomName,
           identity: res.targetIdentity,
         })
-        .catch(() => {});
+        .catch(() => { });
     }
     await this.deps.redisLayer.sessionPresence.removeSessionParticipant(
       input.sessionId,

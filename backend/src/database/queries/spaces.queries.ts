@@ -43,6 +43,7 @@ import type {
   SpaceVisibility,
   VoiceSessionSummary,
 } from '../../modules/room2/room2.types.js';
+import { SESSION_MAX_PARTICIPANTS, SESSION_MICROPHONE_SEAT_COUNT } from '../../modules/room2/capacity.js';
 
 export interface CreateSpaceInput {
   ownerUserId: string;
@@ -54,8 +55,6 @@ export interface CreateSpaceInput {
   coverImageUrl?: string | null;
   spaceType?: SpaceType;
   visibility?: SpaceVisibility;
-  defaultMaxSpeakers?: number;
-  defaultMaxParticipants?: number;
   defaultHostLeavePolicy?: HostLeavePolicy;
   settings?: Partial<SpaceSettings>;
   maxOwnedLimit?: number;
@@ -341,8 +340,8 @@ export async function createSpace(pool: Pool, input: CreateSpaceInput): Promise<
   const spaceType: SpaceType = input.spaceType ?? 'PUBLIC_PARTY';
   const visibility: SpaceVisibility =
     input.visibility ?? (spaceType === 'PUBLIC_PARTY' ? 'PUBLIC' : 'PRIVATE');
-  const maxSpeakers = Math.min(Math.max(input.defaultMaxSpeakers ?? 8, 2), 8);
-  const maxParticipants = Math.min(Math.max(input.defaultMaxParticipants ?? 50, maxSpeakers), 500);
+  const maxSpeakers = SESSION_MICROPHONE_SEAT_COUNT;
+  const maxParticipants = SESSION_MAX_PARTICIPANTS;
   const settings = normalizeSettings(input.settings, spaceType, visibility);
 
   let createdId = '';
@@ -463,8 +462,6 @@ export async function updateSpace(
     language?: string | null;
     coverImageId?: CoverImageId | null;
     visibility?: SpaceVisibility;
-    defaultMaxSpeakers?: number;
-    defaultMaxParticipants?: number;
     defaultHostLeavePolicy?: HostLeavePolicy;
     settings?: Partial<SpaceSettings>;
   },
@@ -499,8 +496,8 @@ export async function updateSpace(
       );
 
       const nextVisibility = input.visibility ?? space.visibility;
-      const nextSpeakers = input.defaultMaxSpeakers ?? space.default_max_speakers;
-      const nextMaxParticipants = input.defaultMaxParticipants ?? space.default_max_participants;
+      const nextSpeakers = SESSION_MICROPHONE_SEAT_COUNT;
+      const nextMaxParticipants = SESSION_MAX_PARTICIPANTS;
       if (nextMaxParticipants < nextSpeakers) {
         throw new AppError(
           400,

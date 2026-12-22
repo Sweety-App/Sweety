@@ -30,6 +30,14 @@ import type { RealtimeEventPublisher } from '../room2/redis.services.js';
 import { GIFT_CATEGORIES, sendGiftSchema } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
 import type { MessagingRealtimeHub } from '../realtime/messaging.ws.js';
+import type { RedisProvider } from '../../providers/redis.provider.js';
+
+interface UserRoutesDeps {
+  pool: Pool;
+  env: AppEnv;
+  redis: RedisProvider;
+  verifyFirebaseToken?: FirebaseTokenVerifier;
+}
 
 const roomIdParamSchema = z.object({
   roomId: z.string().uuid('Invalid room ID.'),
@@ -69,6 +77,7 @@ const cursorHistoryQuerySchema = z.object({
 export interface EconomyRoutesDeps {
   pool: Pool;
   env: AppEnv;
+  redis: RedisProvider;
   realtimeHub?: MessagingRealtimeHub;
   room2Events?: RealtimeEventPublisher;
   verifyFirebaseToken?: FirebaseTokenVerifier;
@@ -76,7 +85,7 @@ export interface EconomyRoutesDeps {
 
 export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesDeps): void {
   const { pool, env, realtimeHub, room2Events } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.redis, deps.verifyFirebaseToken);
 
   // Gift Catalogue & Categories
   app.get('/api/v1/gifts/categories', { preHandler: requireUserAuth }, async () => {
@@ -133,11 +142,11 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
         env.NODE_ENV === 'test'
           ? undefined
           : {
-              rateLimit: {
-                max: 15,
-                timeWindow: '1 minute',
-              },
+            rateLimit: {
+              max: 15,
+              timeWindow: '1 minute',
             },
+          },
     },
     async (request) => {
       return claimDemoRefill(pool, request.authUser!.userId);
@@ -207,11 +216,11 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
         env.NODE_ENV === 'test'
           ? undefined
           : {
-              rateLimit: {
-                max: 30,
-                timeWindow: '1 minute',
-              },
+            rateLimit: {
+              max: 30,
+              timeWindow: '1 minute',
             },
+          },
     },
     async (request, reply) => {
       const { roomId } = roomIdParamSchema.parse(request.params);
@@ -236,7 +245,7 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
       });
 
       if (!result.idempotentReplay && realtimeHub) {
-        await processPendingGiftOutboxEvents(pool, realtimeHub).catch(() => {});
+        await processPendingGiftOutboxEvents(pool, realtimeHub).catch(() => { });
       }
 
       return reply.code(201).send({
@@ -294,11 +303,11 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
         env.NODE_ENV === 'test'
           ? undefined
           : {
-              rateLimit: {
-                max: 30,
-                timeWindow: '1 minute',
-              },
+            rateLimit: {
+              max: 30,
+              timeWindow: '1 minute',
             },
+          },
     },
     async (request, reply) => {
       const { sessionId } = sessionIdParamSchema.parse(request.params);
@@ -328,7 +337,7 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
                 chatMessage: result.chatMessage,
               },
             })
-            .catch(() => {});
+            .catch(() => { });
         }
         if (result.chatMessage) {
           await room2Events
@@ -340,7 +349,7 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
               version: result.sessionVersion,
               payload: { message: result.chatMessage },
             })
-            .catch(() => {});
+            .catch(() => { });
         }
       }
 

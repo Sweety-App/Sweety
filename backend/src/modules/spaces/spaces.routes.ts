@@ -14,6 +14,7 @@ import {
   SPACE_VISIBILITIES,
 } from '../room2/room2.types.js';
 import type { SpacesService } from './spaces.service.js';
+import { RedisProvider } from '../../providers/redis.provider.js';
 
 const spaceIdParamSchema = z.object({
   spaceId: z.string().uuid('Invalid Space ID.'),
@@ -47,8 +48,6 @@ const createSpaceBodySchema = z
     coverImageUrl: z.string().trim().url().max(500).nullable().optional(),
     spaceType: z.enum(SPACE_TYPES).optional().default('PUBLIC_PARTY'),
     visibility: z.enum(SPACE_VISIBILITIES).optional(),
-    defaultMaxSpeakers: z.coerce.number().int().min(2).max(8).optional().default(8),
-    defaultMaxParticipants: z.coerce.number().int().min(2).max(500).optional().default(50),
     defaultHostLeavePolicy: z.enum(HOST_LEAVE_POLICIES).optional().default('transfer'),
     settings: z
       .object({
@@ -71,8 +70,6 @@ const updateSpaceBodySchema = z
     language: z.string().trim().min(2).max(32).nullable().optional(),
     coverImageId: z.enum(COVER_IMAGE_IDS).nullable().optional(),
     visibility: z.enum(SPACE_VISIBILITIES).optional(),
-    defaultMaxSpeakers: z.coerce.number().int().min(2).max(8).optional(),
-    defaultMaxParticipants: z.coerce.number().int().min(2).max(500).optional(),
     defaultHostLeavePolicy: z.enum(HOST_LEAVE_POLICIES).optional(),
     settings: z
       .object({
@@ -177,12 +174,13 @@ export function registerSpaceRoutes(
   deps: {
     pool: Pool;
     env: AppEnv;
+    redis: RedisProvider;
     spacesService: SpacesService;
     verifyFirebaseToken?: FirebaseTokenVerifier;
   },
 ): void {
   const { pool, env, spacesService } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.redis, deps.verifyFirebaseToken);
 
   app.post('/api/v1/spaces', { preHandler: requireUserAuth }, async (request, reply) => {
     const body = createSpaceBodySchema.parse(request.body);
@@ -196,8 +194,6 @@ export function registerSpaceRoutes(
       coverImageUrl: body.coverImageUrl,
       spaceType: body.spaceType,
       visibility: body.visibility,
-      defaultMaxSpeakers: body.defaultMaxSpeakers,
-      defaultMaxParticipants: body.defaultMaxParticipants,
       defaultHostLeavePolicy: body.defaultHostLeavePolicy,
       settings: body.settings,
       idempotencyKey: readIdempotencyHeader(request, body.idempotencyKey),

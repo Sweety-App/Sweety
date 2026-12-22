@@ -33,6 +33,7 @@ import {
 } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
 
+
 const wsClientFrameSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ping') }).strict(),
   z
@@ -118,87 +119,87 @@ export type WsServerEvent =
   | { type: 'room.subscribed'; roomId: string; syncCursor: string | null }
   | { type: 'room.unsubscribed'; roomId: string; reason?: string }
   | {
-      type: 'room.sync';
-      roomId: string;
-      messages: RoomChatMessage[];
-      syncCursor: string | null;
-    }
+    type: 'room.sync';
+    roomId: string;
+    messages: RoomChatMessage[];
+    syncCursor: string | null;
+  }
   | {
-      type: 'room.message.created';
-      roomId: string;
-      message: RoomChatMessage;
-      cursor: string;
-    }
+    type: 'room.message.created';
+    roomId: string;
+    message: RoomChatMessage;
+    cursor: string;
+  }
   | {
-      type: 'room.gift.delivered';
-      roomId: string;
-      gift: RoomGiftDeliveredEvent;
-    }
+    type: 'room.gift.delivered';
+    roomId: string;
+    gift: RoomGiftDeliveredEvent;
+  }
   | {
-      type: 'room.event';
-      roomId: string;
-      event: RoomEventEnvelope;
-    }
+    type: 'room.event';
+    roomId: string;
+    event: RoomEventEnvelope;
+  }
   | { type: 'space.subscribed'; spaceId: string }
   | { type: 'space.unsubscribed'; spaceId: string; reason?: string }
   | { type: 'session.subscribed'; sessionId: string; spaceId: string }
   | { type: 'session.unsubscribed'; sessionId: string; reason?: string }
   | Room2EventEnvelope
   | {
-      type: 'room.typing';
-      roomId: string;
-      userId: string;
-      isTyping: boolean;
-    }
+    type: 'room.typing';
+    roomId: string;
+    userId: string;
+    isTyping: boolean;
+  }
   | { type: 'room.ended'; roomId: string }
   | { type: 'dm.subscribed'; threadId: string; syncCursor: string | null }
   | { type: 'dm.unsubscribed'; threadId: string }
   | {
-      type: 'dm.sync';
-      thread: DmThreadSummary;
-      messages: DmMessage[];
-      syncCursor: string | null;
-    }
+    type: 'dm.sync';
+    thread: DmThreadSummary;
+    messages: DmMessage[];
+    syncCursor: string | null;
+  }
   | {
-      type: 'dm.message.created';
-      threadId: string;
-      message: DmMessage;
-      cursor: string;
-    }
+    type: 'dm.message.created';
+    threadId: string;
+    message: DmMessage;
+    cursor: string;
+  }
   | { type: 'dm.inbox.updated'; thread: DmThreadSummary }
   | {
-      type: 'dm.thread.read';
-      threadId: string;
-      userId: string;
-      readAt: string;
-      unreadCount: number;
-    }
+    type: 'dm.thread.read';
+    threadId: string;
+    userId: string;
+    readAt: string;
+    unreadCount: number;
+  }
   | { type: 'dm.peer.read'; threadId: string; userId: string; readAt: string }
   | {
-      type: 'social.relationship.updated';
-      kind:
-        | 'request_sent'
-        | 'request_accepted'
-        | 'request_rejected'
-        | 'request_cancelled'
-        | 'friend_removed'
-        | 'user_blocked';
-      peerUserId: string;
-      requestId?: string;
-    }
+    type: 'social.relationship.updated';
+    kind:
+    | 'request_sent'
+    | 'request_accepted'
+    | 'request_rejected'
+    | 'request_cancelled'
+    | 'friend_removed'
+    | 'user_blocked';
+    peerUserId: string;
+    requestId?: string;
+  }
   | {
-      type: 'ack';
-      requestId?: string;
-      idempotencyKey?: string;
-      message: RoomChatMessage | DmMessage;
-    }
+    type: 'ack';
+    requestId?: string;
+    idempotencyKey?: string;
+    message: RoomChatMessage | DmMessage;
+  }
   | {
-      type: 'error';
-      code: string;
-      message: string;
-      requestId?: string;
-      targetId?: string;
-    };
+    type: 'error';
+    code: string;
+    message: string;
+    requestId?: string;
+    targetId?: string;
+  };
 
 interface ClientConnection {
   ws: WebSocket;
@@ -241,12 +242,12 @@ export interface MessagingRealtimeHub {
     userId: string;
     peerUserId: string;
     kind:
-      | 'request_sent'
-      | 'request_accepted'
-      | 'request_rejected'
-      | 'request_cancelled'
-      | 'friend_removed'
-      | 'user_blocked';
+    | 'request_sent'
+    | 'request_accepted'
+    | 'request_rejected'
+    | 'request_cancelled'
+    | 'friend_removed'
+    | 'user_blocked';
     requestId?: string;
   }) => void;
   getConnectedClientCount: () => number;
@@ -605,7 +606,7 @@ export function createMessagingRealtimeHub(deps: {
         });
         return;
       }
-      await onTypingUpdate?.(msg.roomId, conn.userId, msg.isTyping).catch(() => {});
+      await onTypingUpdate?.(msg.roomId, conn.userId, msg.isTyping).catch(() => { });
       const subscribers = connectionsByRoom.get(msg.roomId);
       if (subscribers) {
         for (const sub of [...subscribers]) {
@@ -851,7 +852,7 @@ export function createMessagingRealtimeHub(deps: {
         `${redis.keyPrefix}:ws:${channelSuffix}`,
         JSON.stringify({ instanceId: hubInstanceId, ...payload }),
       )
-      .catch(() => {});
+      .catch(() => { });
   };
 
   const ensureLegacyRedisSubscribed = () => {
@@ -874,12 +875,12 @@ export function createMessagingRealtimeHub(deps: {
             parsed.roomId,
             parsed.message,
             parsed.cursorOverride ?? undefined,
-          ).catch(() => {});
+          ).catch(() => { });
         } catch {
           // Ignore malformed pub/sub payload
         }
       })
-      .catch(() => {});
+      .catch(() => { });
     void redis
       .subscribe(giftChannel, (raw) => {
         if (closed) return;
@@ -890,12 +891,12 @@ export function createMessagingRealtimeHub(deps: {
             gift: RoomGiftDeliveredEvent;
           };
           if (parsed.instanceId === hubInstanceId) return;
-          void broadcastRoomGiftDeliveredInternal(parsed.roomId, parsed.gift).catch(() => {});
+          void broadcastRoomGiftDeliveredInternal(parsed.roomId, parsed.gift).catch(() => { });
         } catch {
           // Ignore malformed pub/sub payload
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   };
 
   return {
@@ -918,7 +919,16 @@ export function createMessagingRealtimeHub(deps: {
 
         void (async () => {
           try {
-            const claims = await authenticateBearerToken(pool, env, token, verifyFirebaseToken);
+            if (!redis) {
+              throw new Error('Redis provider is not configured for WebSocket authentication.');
+            }
+            const claims = await authenticateBearerToken(
+              pool,
+              env,
+              redis,
+              token,
+              verifyFirebaseToken,
+            );
             if (closed || socket.destroyed) return;
             wss.handleUpgrade(request, socket, head, (ws) => {
               wss.emit('connection', ws, request);
@@ -1022,10 +1032,10 @@ export function createMessagingRealtimeHub(deps: {
         typeof envelope.payload.inviteeUserId === 'string'
           ? envelope.payload.inviteeUserId
           : typeof envelope.payload.userId === 'string' &&
-              (envelope.event === 'space.join_request.approved' ||
-                envelope.event === 'space.join_request.rejected' ||
-                envelope.event === 'space.member.removed' ||
-                envelope.event === 'session.participant.removed')
+            (envelope.event === 'space.join_request.approved' ||
+              envelope.event === 'space.join_request.rejected' ||
+              envelope.event === 'space.member.removed' ||
+              envelope.event === 'session.participant.removed')
             ? envelope.payload.userId
             : null;
       if (targetUid) {

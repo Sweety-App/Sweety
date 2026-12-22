@@ -9,6 +9,7 @@ import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import { okResponse, sendCreated } from '../room2/response.js';
 import { SESSION_ROLES } from '../room2/room2.types.js';
 import type { SessionsService } from './sessions.service.js';
+import { RedisProvider } from '../../providers/redis.provider.js';
 
 const spaceIdParamSchema = z.object({ spaceId: z.string().uuid('Invalid Space ID.') });
 const sessionIdParamSchema = z.object({ sessionId: z.string().uuid('Invalid session ID.') });
@@ -28,8 +29,6 @@ const sessionMessageParamSchema = z.object({
 const startSessionBodySchema = z
   .object({
     title: z.string().trim().min(1).max(120).optional(),
-    maxSpeakers: z.coerce.number().int().min(2).max(8).optional(),
-    maxParticipants: z.coerce.number().int().min(2).max(500).optional(),
     hostLeavePolicy: z.enum(HOST_LEAVE_POLICIES).optional(),
     idempotencyKey: z.string().trim().min(8).max(128).optional(),
   })
@@ -101,12 +100,19 @@ export function registerSessionRoutes(
   deps: {
     pool: Pool;
     env: AppEnv;
+    redis: RedisProvider;
     sessionsService: SessionsService;
     verifyFirebaseToken?: FirebaseTokenVerifier;
   },
 ): void {
-  const { pool, env, sessionsService } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
+  const { pool, env, redis, sessionsService } = deps;
+
+  const requireUserAuth = createRequireUserAuth(
+    pool,
+    env,
+    redis,
+    deps.verifyFirebaseToken,
+  );
 
   app.post(
     '/api/v1/spaces/:spaceId/sessions',
@@ -118,8 +124,6 @@ export function registerSessionRoutes(
         spaceId,
         starterUserId: request.authUser!.userId,
         title: body.title,
-        maxSpeakers: body.maxSpeakers,
-        maxParticipants: body.maxParticipants,
         hostLeavePolicy: body.hostLeavePolicy,
         idempotencyKey: readIdempotencyHeader(request, body.idempotencyKey),
       });
@@ -158,18 +162,129 @@ export function registerSessionRoutes(
     return okResponse('Session loaded successfully.', { session });
   });
 
-  app.post('/api/v1/sessions/:sessionId/join', { preHandler: requireUserAuth }, async (request) => {
-    const { sessionId } = sessionIdParamSchema.parse(request.params);
-    const body = joinSessionBodySchema.parse(request.body ?? {});
-    const data = await sessionsService.joinSession({
-      sessionId,
-      userId: request.authUser!.userId,
-      connectionId: body.connectionId,
-      deviceLabel: body.deviceLabel,
-      idempotencyKey: readIdempotencyHeader(request, body.idempotencyKey),
-    });
-    return okResponse('Joined voice session successfully.', data);
-  });
+
+  app.post(
+    '/api/v1/sessions/:sessionId/join',
+    { preHandler: requireUserAuth },
+    async (request, reply) => {
+      const startedAt = performance.now();
+      const requestId = request.id;
+
+      let sessionId = 'unknown';
+      let userId = 'unknown';
+
+      const logStage = (stage: string, startTime: number, extra = {}) => {
+        request.log.info({
+          requestId,
+          stage,
+          durationMs: Math.round(performance.now() - startTime),
+          totalDurationMs: Math.round(performance.now() - startedAt),
+          sessionId,
+          userId,
+          ...extra,
+        }, '[JOIN PERFORMANCE]');
+      };
+
+      request.log.info({
+        requestId,
+        stage: 'JOIN_REQUEST_RECEIVED',
+        method: request.method,
+        url: request.url,
+        timestamp: new Date().toISOString(),
+      }, '[JOIN DEBUG]');
+
+      try {
+        // 1. Validate parameters
+        let stageStart = performance.now();
+
+        const params = sessionIdParamSchema.parse(request.params);
+        sessionId = params.sessionId;
+
+        logStage('PARAMS_VALIDATED', stageStart);
+
+        // 2. Validate body
+        stageStart = performance.now();
+
+        const body = joinSessionBodySchema.parse(request.body ?? {});
+
+        logStage('BODY_VALIDATED', stageStart, {
+          hasConnectionId: Boolean(body.connectionId),
+          hasDeviceLabel: Boolean(body.deviceLabel),
+          hasIdempotencyKey: Boolean(
+            readIdempotencyHeader(request, body.idempotencyKey)
+          ),
+        });
+
+        userId = request.authUser!.userId;
+
+        // 3. Execute join service
+        stageStart = performance.now();
+
+        request.log.info({
+          requestId,
+          stage: 'JOIN_SERVICE_STARTED',
+          sessionId,
+          userId,
+        }, '[JOIN DEBUG]');
+
+        const data = await sessionsService.joinSession({
+          sessionId,
+          userId,
+          connectionId: body.connectionId,
+          deviceLabel: body.deviceLabel,
+          idempotencyKey: readIdempotencyHeader(
+            request,
+            body.idempotencyKey
+          ),
+        });
+
+        logStage('JOIN_SERVICE_COMPLETED', stageStart);
+
+        // 4. Return response
+        stageStart = performance.now();
+
+        const response = okResponse(
+          'Joined voice session successfully.',
+          data
+        );
+
+        logStage('RESPONSE_PREPARED', stageStart);
+
+        request.log.info({
+          requestId,
+          stage: 'JOIN_SUCCESS',
+          totalDurationMs: Math.round(
+            performance.now() - startedAt
+          ),
+          sessionId,
+          userId,
+        }, '[JOIN DEBUG]');
+
+        return response;
+
+      } catch (error) {
+        request.log.error({
+          requestId,
+          stage: 'JOIN_FAILED',
+          totalDurationMs: Math.round(
+            performance.now() - startedAt
+          ),
+          sessionId,
+          userId,
+          errorName: error instanceof Error ? error.name : 'Unknown',
+          errorMessage: error instanceof Error
+            ? error.message
+            : String(error),
+          errorStack: error instanceof Error
+            ? error.stack
+            : undefined,
+        }, '[JOIN ERROR]');
+
+        throw error;
+      }
+    }
+  );
+
 
   app.post('/api/v1/sessions/:sessionId/leave', { preHandler: requireUserAuth }, async (request) => {
     const { sessionId } = sessionIdParamSchema.parse(request.params);
@@ -438,6 +553,7 @@ export function registerSessionRoutes(
     const chat = await sessionsService.listMessages(sessionId, request.authUser!.userId, q);
     return okResponse('Session messages loaded.', chat);
   });
+
 
   app.post(
     '/api/v1/sessions/:sessionId/messages',

@@ -9,6 +9,14 @@ import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import { okResponse, sendCreated } from '../room2/response.js';
 import { FAMILY_ROLES, SPACE_VISIBILITIES } from '../room2/room2.types.js';
 import type { FamiliesService } from './families.service.js';
+import type { RedisProvider } from '../../providers/redis.provider.js';
+
+interface UserRoutesDeps {
+  pool: Pool;
+  env: AppEnv;
+  redis: RedisProvider;
+  verifyFirebaseToken?: FirebaseTokenVerifier;
+}
 
 const familyIdParamSchema = z.object({ familyId: z.string().uuid('Invalid Family ID.') });
 const familyMemberParamSchema = z.object({
@@ -67,8 +75,6 @@ const announcementSchema = z
 const startSessionSchema = z
   .object({
     title: z.string().trim().min(1).max(120).optional(),
-    maxSpeakers: z.coerce.number().int().min(2).max(8).optional(),
-    maxParticipants: z.coerce.number().int().min(2).max(500).optional(),
     hostLeavePolicy: z.enum(HOST_LEAVE_POLICIES).optional(),
     idempotencyKey: z.string().trim().min(8).max(128).optional(),
   })
@@ -96,12 +102,13 @@ export function registerFamilyRoutes(
   deps: {
     pool: Pool;
     env: AppEnv;
+    redis: RedisProvider;
     familiesService: FamiliesService;
     verifyFirebaseToken?: FirebaseTokenVerifier;
   },
 ): void {
   const { pool, env, familiesService } = deps;
-  const requireUserAuth = createRequireUserAuth(pool, env, deps.verifyFirebaseToken);
+  const requireUserAuth = createRequireUserAuth(pool, env, deps.redis, deps.verifyFirebaseToken);
 
   app.post('/api/v1/families', { preHandler: requireUserAuth }, async (request, reply) => {
     const body = createFamilySchema.parse(request.body);
@@ -244,8 +251,6 @@ export function registerFamilyRoutes(
         familyId,
         starterUserId: request.authUser!.userId,
         title: body.title,
-        maxSpeakers: body.maxSpeakers,
-        maxParticipants: body.maxParticipants,
         hostLeavePolicy: body.hostLeavePolicy,
         idempotencyKey: readIdempotencyHeader(request, body.idempotencyKey),
       });
