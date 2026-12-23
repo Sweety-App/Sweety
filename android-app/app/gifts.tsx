@@ -112,7 +112,7 @@ export default function GiftCatalogueAndHistoryScreen() {
     enabled: Boolean(selectedGiftTxId),
   });
 
-  const balance = walletQuery.data?.coinBalance ?? user?.coinBalance ?? 0;
+  const balance = walletQuery.data?.availableDiamonds ?? user?.coinBalance ?? 0;
   const categories = categoriesQuery.data?.categories ?? [];
   const gifts = useMemo(
     () => (giftsQuery.data?.gifts ?? []).filter((g) => g.active),
@@ -524,7 +524,7 @@ export default function GiftCatalogueAndHistoryScreen() {
                       {detailItem.quantity}x {detailItem.giftName}
                     </Text>
                     <Text style={styles.receiptCost}>
-                      {detailItem.totalCoinCost.toLocaleString()} demo coins (
+                      {detailItem.totalCoinCost.toLocaleString()} diamonds (
                       {detailItem.unitCoinCost} each)
                     </Text>
                   </View>

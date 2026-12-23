@@ -25,6 +25,9 @@ export const envSchema = z
     FIREBASE_CLIENT_EMAIL: z.string().trim().email().optional(),
     FIREBASE_PRIVATE_KEY: z.string().min(1).optional(),
     FIREBASE_WEB_API_KEY: z.string().trim().min(1).optional(),
+    GOOGLE_PLAY_PACKAGE_NAME: z.string().trim().min(1).default('com.tweovoice.app'),
+    GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL: z.string().trim().email().optional(),
+    GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY: z.string().min(1).optional(),
     STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'),
     LOCAL_STORAGE_DIR: z.string().trim().min(1).default('storage'),
     PUBLIC_API_BASE_URL: z.string().trim().url().optional(),
@@ -152,6 +155,16 @@ export const envSchema = z
         code: z.ZodIssueCode.custom,
         path: ['FIREBASE_CLIENT_EMAIL'],
         message: 'Provide both FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY together.',
+      });
+    }
+    if (
+      (val.GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL && !val.GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY) ||
+      (!val.GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL && val.GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL'],
+        message: 'Provide both GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL and GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY together.',
       });
     }
     if (val.FIREBASE_PRIVATE_KEY) {

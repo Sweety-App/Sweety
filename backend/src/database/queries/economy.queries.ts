@@ -12,7 +12,6 @@ import {
   type RoomGiftFeedItem,
   type RoomParticipant,
   type RoomRole,
-  type WalletSummary,
   type WalletTransaction,
   type WalletTransactionStatus,
   resolveAvatarId,
@@ -144,125 +143,6 @@ export async function getGiftById(db: SqlExecutor, giftId: string): Promise<Gift
     displayOrder: r.display_order,
     active: r.active,
   };
-}
-
-export async function getWalletSummary(
-  db: SqlExecutor,
-  userId: string,
-): Promise<WalletSummary | null> {
-  const res = await query<{
-    wallet_id: string;
-    coin_balance: number;
-    last_demo_refill_at: Date | null;
-    created_at: Date;
-    updated_at: Date;
-    demo_refill_amount: number;
-    demo_refill_cooldown_hours: number;
-  }>(
-    db,
-    `SELECT
-       wa.wallet_id,
-       wa.coin_balance,
-       wa.last_demo_refill_at,
-       wa.created_at,
-       wa.updated_at,
-       ps.demo_refill_amount,
-       ps.demo_refill_cooldown_hours
-     FROM wallet_accounts wa
-     CROSS JOIN platform_settings ps
-     WHERE wa.user_id = $1 AND ps.id = 1`,
-    [userId],
-  );
-
-  const row = res.rows[0];
-  if (!row) return null;
-
-  const cooldownMs = row.demo_refill_cooldown_hours * 3_600_000;
-  const nextRefillMs = row.last_demo_refill_at ? row.last_demo_refill_at.getTime() + cooldownMs : 0;
-  const cooldownExpired = Date.now() >= nextRefillMs;
-
-  return {
-    walletId: row.wallet_id,
-    coinBalance: row.coin_balance,
-    canClaimDemoRefill: cooldownExpired,
-    nextRefillAt: cooldownExpired ? null : new Date(nextRefillMs).toISOString(),
-    refillAmount: row.demo_refill_amount,
-    createdAt: row.created_at.toISOString(),
-    updatedAt: row.updated_at.toISOString(),
-  };
-}
-
-export async function claimDemoRefill(pool: Pool, userId: string): Promise<WalletSummary> {
-  return withTransaction(pool, async (client) => {
-    const res = await client.query<{
-      wallet_id: string;
-      coin_balance: number;
-      last_demo_refill_at: Date | null;
-      created_at: Date;
-      demo_refill_amount: number;
-      demo_refill_cooldown_hours: number;
-    }>(
-      `SELECT
-         wa.wallet_id,
-         wa.coin_balance,
-         wa.last_demo_refill_at,
-         wa.created_at,
-         ps.demo_refill_amount,
-         ps.demo_refill_cooldown_hours
-       FROM wallet_accounts wa
-       CROSS JOIN platform_settings ps
-       WHERE wa.user_id = $1 AND ps.id = 1
-       FOR UPDATE OF wa`,
-      [userId],
-    );
-
-    const row = res.rows[0];
-    if (!row) throw new AppError(404, 'WALLET_NOT_FOUND', 'Wallet account not found.');
-
-    const cooldownMs = row.demo_refill_cooldown_hours * 3_600_000;
-    const nextRefillMs = row.last_demo_refill_at
-      ? row.last_demo_refill_at.getTime() + cooldownMs
-      : 0;
-    if (Date.now() < nextRefillMs) {
-      throw new AppError(
-        429,
-        'REFILL_COOLDOWN',
-        'Demo coin refill is still on cooldown. Try again later.',
-      );
-    }
-
-    const balanceBefore = row.coin_balance;
-    const nextBalance = balanceBefore + row.demo_refill_amount;
-    if (!Number.isSafeInteger(nextBalance) || row.demo_refill_amount <= 0) {
-      throw new AppError(400, 'INVALID_REFILL', 'Invalid demo coin refill amount.');
-    }
-
-    const updatedRes = await client.query<{ updated_at: Date }>(
-      `UPDATE wallet_accounts
-       SET coin_balance = $1, last_demo_refill_at = now(), updated_at = now()
-       WHERE user_id = $2
-       RETURNING updated_at`,
-      [nextBalance, userId],
-    );
-
-    await client.query(
-      `INSERT INTO wallet_transactions
-         (user_id, entry_type, status, delta, balance_before, balance_after, description, reference_id, actor_user_id, metadata)
-       VALUES ($1, 'demo_topup', 'completed', $2, $3, $4, 'Demo coin refill', $5, $1, '{"source":"self_refill"}'::jsonb)`,
-      [userId, row.demo_refill_amount, balanceBefore, nextBalance, userId],
-    );
-
-    const nextAllowedAt = new Date(Date.now() + cooldownMs).toISOString();
-    return {
-      walletId: row.wallet_id,
-      coinBalance: nextBalance,
-      canClaimDemoRefill: false,
-      nextRefillAt: nextAllowedAt,
-      refillAmount: row.demo_refill_amount,
-      createdAt: row.created_at.toISOString(),
-      updatedAt: updatedRes.rows[0]!.updated_at.toISOString(),
-    };
-  });
 }
 
 function mapWalletTransactionRow(r: {
@@ -559,8 +439,8 @@ export async function sendRoomGift(
   try {
     return await withTransaction(pool, async (client) => {
       // Lock sender wallet row first so concurrent retries & debits serialize cleanly
-      const walletRes = await client.query<{ coin_balance: number }>(
-        `SELECT coin_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
+      const walletRes = await client.query<{ coin_balance: number; purchased_diamonds: number; earned_diamonds: number; wallet_debt: number }>(
+        `SELECT coin_balance, purchased_diamonds, earned_diamonds, wallet_debt FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
         [input.senderUserId],
       );
       const currentBalance = walletRes.rows[0]?.coin_balance;
@@ -747,28 +627,34 @@ export async function sendRoomGift(
         throw new AppError(400, 'INVALID_TOTAL_COST', 'Calculated coin cost is invalid.');
       }
       if (currentBalance < totalCost) {
-        throw new AppError(409, 'INSUFFICIENT_COINS', 'Insufficient demo coin balance.');
+        throw new AppError(409, 'INSUFFICIENT_DIAMONDS', 'Insufficient diamond balance.');
       }
+      if (walletRes.rows[0]!.wallet_debt > 0) throw new AppError(409, 'WALLET_REVIEW_REQUIRED', 'Gift sending is unavailable while a purchase reversal is reconciled.');
 
       const nextBalance = currentBalance - totalCost;
+      const earnedSpent = Math.min(walletRes.rows[0]!.earned_diamonds, totalCost);
+      const purchasedSpent = totalCost - earnedSpent;
       const recipientDisplayName = flags.recipient_display_name ?? 'Member';
       const senderDisplayName = flags.sender_display_name ?? 'Member';
 
       await client.query(
-        `UPDATE wallet_accounts SET coin_balance = $1, updated_at = now() WHERE user_id = $2`,
-        [nextBalance, input.senderUserId],
+        `UPDATE wallet_accounts SET coin_balance = $1, earned_diamonds = earned_diamonds - $2,
+           purchased_diamonds = purchased_diamonds - $3, updated_at = now() WHERE user_id = $4`,
+        [nextBalance, earnedSpent, purchasedSpent, input.senderUserId],
       );
 
       const walletTxRes = await client.query<{ id: string }>(
         `INSERT INTO wallet_transactions
-           (user_id, entry_type, status, delta, balance_before, balance_after, description, reference_id, idempotency_key, actor_user_id, request_payload_hash, metadata)
-         VALUES ($1, 'gift_sent', 'completed', $2, $3, $4, $5, $6, $7, $1, $8, $9::jsonb)
+           (user_id, entry_type, status, delta, balance_before, balance_after, purchased_delta, earned_delta, description, reference_id, idempotency_key, actor_user_id, request_payload_hash, metadata)
+         VALUES ($1, 'gift_sent', 'completed', $2, $3, $4, $5, $6, $7, $8, $9, $1, $10, $11::jsonb)
          RETURNING id`,
         [
           input.senderUserId,
           -totalCost,
           currentBalance,
           nextBalance,
+          -purchasedSpent,
+          -earnedSpent,
           `Sent ${input.quantity}x ${gift.name} to ${recipientDisplayName}`,
           input.roomId,
           input.idempotencyKey,
@@ -1151,8 +1037,10 @@ async function listGiftHistoryByRole(
     db,
     `SELECT
        gt.id,
-       COALESCE(gt.room_id, gt.session_id) AS room_id,
-       COALESCE(r.title, vs.title, sp2.name, 'Voice Session') AS room_title,
+       COALESCE(gt.room_id, gt.session_id, gt.context_id, gt.id) AS room_id,
+       COALESCE(r.title, vs.title, sp2.name,
+         CASE gt.context_type WHEN 'direct' THEN 'Direct gift' WHEN 'profile' THEN 'Profile gift' END,
+         'Voice Session') AS room_title,
        gt.gift_id,
        g.name AS gift_name,
        g.description AS gift_description,
@@ -1274,8 +1162,10 @@ export async function getGiftTransactionById(
     db,
     `SELECT
        gt.id,
-       COALESCE(gt.room_id, gt.session_id) AS room_id,
-       COALESCE(r.title, vs.title, sp2.name, 'Voice Session') AS room_title,
+       COALESCE(gt.room_id, gt.session_id, gt.context_id, gt.id) AS room_id,
+       COALESCE(r.title, vs.title, sp2.name,
+         CASE gt.context_type WHEN 'direct' THEN 'Direct gift' WHEN 'profile' THEN 'Profile gift' END,
+         'Voice Session') AS room_title,
        gt.gift_id,
        g.name AS gift_name,
        g.description AS gift_description,
@@ -1549,8 +1439,8 @@ export async function sendSessionGift(
 
   try {
     return await withTransaction(pool, async (client) => {
-      const walletRes = await client.query<{ coin_balance: number }>(
-        `SELECT coin_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
+      const walletRes = await client.query<{ coin_balance: number; purchased_diamonds: number; earned_diamonds: number; wallet_debt: number }>(
+        `SELECT coin_balance, purchased_diamonds, earned_diamonds, wallet_debt FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
         [input.senderUserId],
       );
       const currentBalance = walletRes.rows[0]?.coin_balance;
@@ -1703,28 +1593,32 @@ export async function sendSessionGift(
         throw new AppError(400, 'INVALID_TOTAL_COST', 'Calculated coin cost is invalid.');
       }
       if (currentBalance < totalCost) {
-        throw new AppError(409, 'INSUFFICIENT_COINS', 'Insufficient demo coin balance.');
+        throw new AppError(409, 'INSUFFICIENT_DIAMONDS', 'Insufficient diamond balance.');
       }
+      if (walletRes.rows[0]!.wallet_debt > 0) throw new AppError(409, 'WALLET_REVIEW_REQUIRED', 'Gift sending is unavailable while a purchase reversal is reconciled.');
 
       const nextBalance = currentBalance - totalCost;
+      const earnedSpent = Math.min(walletRes.rows[0]!.earned_diamonds, totalCost);
+      const purchasedSpent = totalCost - earnedSpent;
       const recipientDisplayName = flags.recipient_display_name ?? flags.recipient_username ?? 'Member';
       const senderDisplayName = flags.sender_display_name ?? flags.sender_username ?? 'Member';
 
-      await client.query(`UPDATE wallet_accounts SET coin_balance = $1, updated_at = now() WHERE user_id = $2`, [
-        nextBalance,
-        input.senderUserId,
-      ]);
+      await client.query(`UPDATE wallet_accounts SET coin_balance = $1, earned_diamonds = earned_diamonds - $2,
+        purchased_diamonds = purchased_diamonds - $3, updated_at = now() WHERE user_id = $4`,
+        [nextBalance, earnedSpent, purchasedSpent, input.senderUserId]);
 
       const walletTxRes = await client.query<{ id: string }>(
         `INSERT INTO wallet_transactions
-           (user_id, entry_type, status, delta, balance_before, balance_after, description, reference_id, idempotency_key, actor_user_id, request_payload_hash, metadata)
-         VALUES ($1, 'gift_sent', 'completed', $2, $3, $4, $5, $6, $7, $1, $8, $9::jsonb)
+           (user_id, entry_type, status, delta, balance_before, balance_after, purchased_delta, earned_delta, description, reference_id, idempotency_key, actor_user_id, request_payload_hash, metadata)
+         VALUES ($1, 'gift_sent', 'completed', $2, $3, $4, $5, $6, $7, $8, $9, $1, $10, $11::jsonb)
          RETURNING id`,
         [
           input.senderUserId,
           -totalCost,
           currentBalance,
           nextBalance,
+          -purchasedSpent,
+          -earnedSpent,
           `Sent ${input.quantity}x ${gift.name} to ${recipientDisplayName}`,
           input.sessionId,
           input.idempotencyKey,

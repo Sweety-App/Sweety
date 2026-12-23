@@ -384,11 +384,6 @@ async function syncOrCreateFirebaseUserInTx(
     );
     userId = createdRes.rows[0]!.id;
 
-    const settingsRes = await client.query<{ welcome_demo_coins: number }>(
-      `SELECT welcome_demo_coins FROM platform_settings WHERE id = 1`,
-    );
-    const welcomeCoins = settingsRes.rows[0]?.welcome_demo_coins ?? 1000;
-
     await client.query(
       `INSERT INTO user_profiles (user_id, display_name, avatar_id, profile_photo_url)
        VALUES ($1, $2, $3, $4)`,
@@ -396,19 +391,10 @@ async function syncOrCreateFirebaseUserInTx(
     );
 
     await client.query(
-      `INSERT INTO wallet_accounts (user_id, coin_balance)
-       VALUES ($1, $2)`,
-      [userId, welcomeCoins],
+      `INSERT INTO wallet_accounts (user_id, coin_balance, earned_diamonds)
+       VALUES ($1, 0, 0)`,
+      [userId],
     );
-
-    if (welcomeCoins > 0) {
-      await client.query(
-        `INSERT INTO wallet_transactions
-          (user_id, entry_type, status, delta, balance_before, balance_after, description, reference_id, idempotency_key, actor_user_id, metadata)
-         VALUES ($1, 'welcome_grant', 'completed', $2, 0, $2, 'Welcome demo coins', $3, $4, $1, '{"source":"onboarding"}'::jsonb)`,
-        [userId, welcomeCoins, userId, `welcome:${userId}`],
-      );
-    }
   }
 
   const user = await getUserMe(client, userId);

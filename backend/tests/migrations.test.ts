@@ -85,6 +85,8 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0014_user_platform_role.sql',
       '0015_room_management_v2.sql',
       '0016_room_2_0_spaces_and_sessions.sql',
+      '0017_room_10_seats_and_speaker_invitations.sql',
+      '0018_diamond_wallet_rewards_and_purchases.sql',
     ]);
     expect(firstRun.alreadyApplied).toEqual([]);
 
@@ -107,6 +109,8 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0014_user_platform_role.sql',
       '0015_room_management_v2.sql',
       '0016_room_2_0_spaces_and_sessions.sql',
+      '0017_room_10_seats_and_speaker_invitations.sql',
+      '0018_diamond_wallet_rewards_and_purchases.sql',
     ]);
 
     const tablesRes = await testPool.query<{ table_name: string }>(
@@ -149,6 +153,12 @@ describe('PostgreSQL migrations and schema integrity', () => {
         'gifts',
         'wallet_accounts',
         'wallet_transactions',
+        'diamond_packages',
+        'purchase_orders',
+        'reward_tasks',
+        'user_task_progress',
+        'reward_claims',
+        'engagement_sessions',
         'gift_transactions',
         'notifications',
         'user_blocks',
@@ -174,6 +184,11 @@ describe('PostgreSQL migrations and schema integrity', () => {
         'schema_migrations',
       ]),
     );
+
+    const packageCount = await testPool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM diamond_packages WHERE active = TRUE`,
+    );
+    expect(Number(packageCount.rows[0]?.count)).toBe(6);
 
     const giftsCount = await testPool.query<{ count: string }>(
       'SELECT COUNT(*)::text AS count FROM gifts',
@@ -314,14 +329,15 @@ describe('PostgreSQL migrations and schema integrity', () => {
     ).rejects.toMatchObject({ code: '23514' });
 
     await testPool.query(
-      `INSERT INTO wallet_accounts (user_id, coin_balance) VALUES ($1, 100), ($2, 50)`,
+      `INSERT INTO wallet_accounts (user_id, coin_balance, earned_diamonds)
+       VALUES ($1, 100, 100), ($2, 50, 50)`,
       [userA, userB],
     );
 
     // One live room per host
     const roomRes = await testPool.query<{ id: string }>(
       `INSERT INTO rooms (host_user_id, title, category, max_speakers)
-       VALUES ($1, $2, 'tech', 4) RETURNING id`,
+       VALUES ($1, $2, 'tech', 10) RETURNING id`,
       [userA, 'Late Night Systems'],
     );
     const roomId = roomRes.rows[0]!.id;
@@ -455,13 +471,13 @@ describe('PostgreSQL migrations and schema integrity', () => {
       const beforeBalance = walletRes.rows[0]!.coin_balance;
       const nextBalance = beforeBalance - gift.coin_cost;
       await client.query(
-        `UPDATE wallet_accounts SET coin_balance = $1, updated_at = now() WHERE user_id = $2`,
-        [nextBalance, userA],
+        `UPDATE wallet_accounts SET coin_balance = $1, earned_diamonds = earned_diamonds - $2, updated_at = now() WHERE user_id = $3`,
+        [nextBalance, gift.coin_cost, userA],
       );
       const txRes = await client.query<{ id: string }>(
         `INSERT INTO wallet_transactions
-          (user_id, entry_type, delta, balance_before, balance_after, description, reference_id, idempotency_key)
-         VALUES ($1, 'gift_sent', $2, $3, $4, $5, $6, $7)
+          (user_id, entry_type, delta, balance_before, balance_after, earned_delta, description, reference_id, idempotency_key)
+         VALUES ($1, 'gift_sent', $2, $3, $4, $2, $5, $6, $7)
          RETURNING id`,
         [
           userA,

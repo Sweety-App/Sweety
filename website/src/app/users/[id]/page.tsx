@@ -148,7 +148,7 @@ export default function UserDetailsPage() {
                     </div>
                     <div>
                       <dt style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                        Demo Coin Balance
+                        Diamond Balance
                       </dt>
                       <dd className="tabular" style={{ margin: 0, fontWeight: 600 }}>
                         {user.coinBalance.toLocaleString()}
@@ -268,7 +268,7 @@ export default function UserDetailsPage() {
                           gap: 10,
                         }}
                       >
-                        <div style={{ fontWeight: 600 }}>Demo Coin Adjustment (Admin only)</div>
+                        <div style={{ fontWeight: 600 }}>Diamond Adjustment (Admin only)</div>
                         <div style={{ display: 'flex', gap: 8 }}>
                           <input
                             type="number"
@@ -299,7 +299,7 @@ export default function UserDetailsPage() {
                     </>
                   ) : (
                     <div className="banner banner-warning">
-                      Role changes and demo coin adjustments require{' '}
+                      Role changes and diamond adjustments require{' '}
                       <span className="mono">admin</span> role.
                     </div>
                   )}
@@ -315,7 +315,7 @@ export default function UserDetailsPage() {
                 <AdminEmptyState
                   icon={<ClipboardList size={20} strokeWidth={1.75} />}
                   title="No moderation actions recorded"
-                  body="Status, role, and demo wallet adjustments on this user appear here."
+                  body="Status, role, and wallet adjustments on this user appear here."
                 />
               ) : (
                 <div className="table-scroll">
@@ -381,7 +381,7 @@ export default function UserDetailsPage() {
 
             <ConfirmActionModal
               open={coinConfirmOpen}
-              title={`Adjust @${user.username} demo coins by ${parsedDelta >= 0 ? `+${parsedDelta}` : parsedDelta}?`}
+              title={`Adjust @${user.username} diamonds by ${parsedDelta >= 0 ? `+${parsedDelta}` : parsedDelta}?`}
               description={`Recorded reason: "${coinReason}". This creates an immutable ledger entry.`}
               confirmLabel="Apply Coin Adjustment"
               danger={parsedDelta < 0}

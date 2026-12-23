@@ -72,7 +72,7 @@ export default function SettingsScreen() {
           route: '/profile/edit' as const,
         },
         {
-          label: 'Demo Wallet',
+          label: 'Diamond Wallet',
           icon: Coins,
           orbBg: colors.status.warningBg,
           orbColor: colors.status.coins,

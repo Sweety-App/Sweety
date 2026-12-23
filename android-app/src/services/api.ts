@@ -13,6 +13,7 @@ import {
   type BlockedUserItem,
   type CoverImageId,
   type CreatedRoomInviteLink,
+  type DiamondPackage,
   DISCOVER_PAGE_LIMIT,
   type DiscoveryPeopleTab,
   type DiscoveryPersonItem,
@@ -34,6 +35,7 @@ import {
   type PrivacySettings,
   type PublicProfile,
   type RelationshipStatusResponse,
+  type RewardTask,
   type RoomCategory,
   type RoomCategoryStatsItem,
   type RoomChatMessage,
@@ -1188,7 +1190,7 @@ export const api = {
       method: 'DELETE',
     }),
 
-  // Gifts & Demo Wallet
+  // Gifts & Diamond Wallet
   listGiftCategories: () =>
     apiRequest<{ categories: GiftCategoryItem[] }>('/api/v1/gifts/categories'),
 
@@ -1227,21 +1229,58 @@ export const api = {
 
   getWallet: () => apiRequest<WalletSummary>('/api/v1/wallet'),
 
-  claimDemoRefill: () =>
-    apiRequest<WalletSummary>('/api/v1/wallet/demo-topup', { method: 'POST', body: {} }),
+  listWalletPackages: () =>
+    apiRequest<{ packages: DiamondPackage[] }>('/api/v1/wallet/packages'),
+
+  verifyWalletPurchase: (input: { productId: string; purchaseToken: string }) =>
+    apiRequest<{ status: string; wallet?: WalletSummary; idempotentReplay?: boolean; reversed?: boolean }>(
+      '/api/v1/wallet/purchases/verify', { method: 'POST', body: input },
+    ),
+
+  sendWalletGift: (input: {
+    recipientUserId: string;
+    giftId: string;
+    quantity: number;
+    idempotencyKey: string;
+    contextType: 'direct' | 'profile';
+  }) => apiRequest<{ giftTransactionId: string; newBalance: number; giftName: string; totalCost: number }>(
+    '/api/v1/wallet/gifts/send', { method: 'POST', body: input },
+  ),
+
+  listWalletGiftHistory: (options?: { cursor?: string | null; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (options?.cursor) qs.set('cursor', options.cursor);
+    if (typeof options?.limit === 'number') qs.set('limit', String(options.limit));
+    const suffix = qs.toString();
+    return apiRequest<{ sent: GiftHistoryItem[]; received: GiftHistoryItem[]; sentNextCursor: string | null; receivedNextCursor: string | null }>(
+      `/api/v1/wallet/gifts/history${suffix ? `?${suffix}` : ''}`,
+    );
+  },
+
+  listWalletRewardTasks: () => apiRequest<{ tasks: RewardTask[] }>('/api/v1/wallet/rewards/tasks'),
+
+  claimWalletReward: (input: { taskCode: string; idempotencyKey: string }) =>
+    apiRequest<{ claimId: string; idempotentReplay: boolean; wallet: WalletSummary }>(
+      '/api/v1/wallet/rewards/claim', { method: 'POST', body: input },
+    ),
+
+  listWalletRewardHistory: (limit = 30) =>
+    apiRequest<{ rewards: Array<{ id: string; taskCode: string; title: string; category: string; rewardDiamonds: number; createdAt: string }> }>(
+      `/api/v1/wallet/rewards/history?limit=${limit}`,
+    ),
 
   listWalletTransactions: (
-    filter?: 'all' | 'credits' | 'gifts' | 'admin',
+    filter?: 'all' | WalletTransaction['entryType'],
     options?: { cursor?: string | null; limit?: number },
   ) => {
     const qs = new URLSearchParams();
-    if (filter && filter !== 'all') qs.set('filter', filter);
+    if (filter && filter !== 'all') qs.set('type', filter);
     if (options?.cursor) qs.set('cursor', options.cursor);
     if (typeof options?.limit === 'number') qs.set('limit', String(options.limit));
     const suffix = qs.toString();
     return apiRequest<{
       transactions: WalletTransaction[];
-      coinBalance: number;
+      wallet: WalletSummary;
       nextCursor: string | null;
     }>(`/api/v1/wallet/transactions${suffix ? `?${suffix}` : ''}`);
   },

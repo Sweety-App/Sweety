@@ -76,7 +76,7 @@ export const adminWalletAdjustSchema = z.object({
     .number()
     .int()
     .refine((n) => n !== 0 && Math.abs(n) <= 100000, {
-      message: 'Adjustment must be a non-zero integer within ±100,000 demo coins.',
+      message: 'Adjustment must be a non-zero integer within ±100,000 diamonds.',
     }),
   reason: adminReasonSchema,
 });

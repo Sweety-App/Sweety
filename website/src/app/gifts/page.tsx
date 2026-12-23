@@ -131,7 +131,7 @@ export default function GiftCatalogueManagementPage() {
                 <AdminEmptyState
                   icon={<Gift size={20} strokeWidth={1.75} />}
                   title="No virtual gifts configured"
-                  body="Create virtual gifts priced in demo coins for room participants."
+                  body="Create virtual gifts priced in diamonds for room participants."
                   action={
                     isAdmin ? (
                       <button
@@ -153,7 +153,7 @@ export default function GiftCatalogueManagementPage() {
                           <th>Gift</th>
                           <th>Icon Key</th>
                           <th>Tier</th>
-                          <th>Demo Coin Cost</th>
+                          <th>Diamond Cost</th>
                           <th>Status</th>
                           <th>Actions</th>
                         </tr>
@@ -274,7 +274,7 @@ export default function GiftCatalogueManagementPage() {
 
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                     <div className="field">
-                      <label htmlFor="gift-cost">Demo coin cost</label>
+                      <label htmlFor="gift-cost">Diamond cost</label>
                       <input
                         id="gift-cost"
                         type="number"

@@ -165,7 +165,7 @@ export default function UserManagementPage() {
                         <th>User</th>
                         <th>Role</th>
                         <th>Status</th>
-                        <th>Demo Coins</th>
+                        <th>Diamonds</th>
                         <th>Reports</th>
                         <th>Joined</th>
                         <th>Actions</th>

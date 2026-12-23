@@ -112,8 +112,8 @@ const adminWalletGrantSchema = z
     amount: z
       .number()
       .int()
-      .min(1, 'Demo coin grant must be at least 1 coin.')
-      .max(100000, 'Demo coin grant cannot exceed 100,000 coins.'),
+      .min(1, 'Diamond grant must be at least 1 diamond.')
+      .max(100000, 'Diamond grant cannot exceed 100,000 diamonds.'),
     reason: adminReasonSchema,
     idempotencyKey: z.string().trim().min(8).max(128).optional(),
   })

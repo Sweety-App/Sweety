@@ -667,22 +667,58 @@ export interface GiftCatalogItem {
 
 export interface WalletSummary {
   walletId?: string;
-  coinBalance: number;
-  canClaimDemoRefill: boolean;
-  nextRefillAt: string | null;
-  refillAmount: number;
+  availableDiamonds: number;
+  purchasedDiamonds: number;
+  earnedDiamonds: number;
+  walletDebt: number;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface DiamondPackage {
+  id: string;
+  productId: string;
+  name: string;
+  diamondAmount: number;
+  bonusAmount: number;
+  displayOrder: number;
+}
+
+export interface RewardTask {
+  id: string;
+  taskCode: string;
+  category: string;
+  title: string;
+  description: string;
+  rewardDiamonds: number;
+  minimumEngagementSeconds: number;
+  dailyLimit: number;
+  claimsToday: number;
+  completed: boolean;
 }
 
 export interface WalletTransaction {
   id: string;
   walletId?: string;
-  entryType: 'welcome_grant' | 'demo_topup' | 'gift_sent' | 'admin_adjustment';
+  entryType:
+    | 'welcome_grant'
+    | 'demo_topup'
+    | 'diamond_purchase'
+    | 'recharge_bonus'
+    | 'task_reward'
+    | 'daily_reward'
+    | 'referral_reward'
+    | 'gift_sent'
+    | 'gift_received'
+    | 'refund'
+    | 'legacy_diamond_credit'
+    | 'admin_adjustment';
   status?: WalletTransactionStatus;
   delta: number;
   balanceBefore?: number;
   balanceAfter: number;
+  purchasedDelta?: number;
+  earnedDelta?: number;
   description: string;
   referenceId?: string | null;
   giftTransactionId?: string | null;

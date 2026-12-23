@@ -706,8 +706,8 @@ export async function adminAdjustUserWallet(
 
   try {
     return await withTransaction(pool, async (client) => {
-      const walletRes = await client.query<{ coin_balance: number }>(
-        `SELECT coin_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
+      const walletRes = await client.query<{ coin_balance: number; purchased_diamonds: number; earned_diamonds: number; wallet_debt: number }>(
+        `SELECT coin_balance, purchased_diamonds, earned_diamonds, wallet_debt FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
         [input.targetUserId],
       );
       const current = walletRes.rows[0]?.coin_balance;
@@ -749,32 +749,54 @@ export async function adminAdjustUserWallet(
         }
       }
 
-      const nextBalance = current + input.delta;
-      if (!Number.isSafeInteger(nextBalance) || nextBalance < 0) {
+      const requestedBalance = current + input.delta;
+      if (!Number.isSafeInteger(requestedBalance) || requestedBalance < 0) {
         throw new AppError(409, 'INSUFFICIENT_COINS', 'Adjustment would produce negative balance.');
       }
 
+      const account = walletRes.rows[0]!;
+      let purchasedDelta = 0;
+      let earnedDelta = 0;
+      let debtDelta = 0;
+      if (input.delta > 0) {
+        const debtPaid = Math.min(account.wallet_debt, input.delta);
+        debtDelta = -debtPaid;
+        earnedDelta = input.delta - debtPaid;
+      } else {
+        const amount = -input.delta;
+        earnedDelta = -Math.min(account.earned_diamonds, amount);
+        purchasedDelta = -(amount + earnedDelta);
+      }
+      const actualDelta = purchasedDelta + earnedDelta;
+      const nextBalance = current + actualDelta;
+
       await client.query(
-        `UPDATE wallet_accounts SET coin_balance = $1, updated_at = now() WHERE user_id = $2`,
-        [nextBalance, input.targetUserId],
+        `UPDATE wallet_accounts SET coin_balance = $1, purchased_diamonds = purchased_diamonds + $2,
+           earned_diamonds = earned_diamonds + $3, wallet_debt = wallet_debt + $4, updated_at = now()
+         WHERE user_id = $5`,
+        [nextBalance, purchasedDelta, earnedDelta, debtDelta, input.targetUserId],
       );
 
       const txRes = await client.query<{ id: string }>(
         `INSERT INTO wallet_transactions
-           (user_id, entry_type, status, delta, balance_before, balance_after, description, reference_id, idempotency_key, actor_admin_id, request_payload_hash, metadata)
-         VALUES ($1, 'admin_adjustment', 'completed', $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
+           (user_id, entry_type, status, delta, balance_before, balance_after, purchased_delta, earned_delta, debt_delta,
+            description, reference_id, idempotency_key, actor_admin_id, request_payload_hash, metadata)
+         VALUES ($1, 'admin_adjustment', 'completed', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
          RETURNING id`,
         [
           input.targetUserId,
-          input.delta,
+          actualDelta,
           current,
           nextBalance,
+          purchasedDelta,
+          earnedDelta,
+          debtDelta,
           `Admin adjustment: ${input.reason}`,
           input.actorAdminId,
           input.idempotencyKey ?? null,
           input.actorAdminId,
           input.idempotencyKey ? payloadDigest : null,
-          JSON.stringify({ source: 'admin_grant', reason: input.reason }),
+          JSON.stringify({ source: 'admin_adjustment', reason: input.reason, requestedDelta: input.delta }),
         ],
       );
 

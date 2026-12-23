@@ -44,6 +44,7 @@
       "./plugins/withFirebaseBom",
       "expo-router",
       "expo-dev-client",
+      "expo-iap",
       "expo-secure-store",
       [
         "@livekit/react-native-expo-plugin",

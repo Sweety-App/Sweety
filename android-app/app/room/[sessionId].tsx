@@ -973,7 +973,7 @@ export default function LiveRoomScreen() {
     );
   }
 
-  const walletBalance = walletQuery.data?.coinBalance ?? user?.coinBalance ?? 0;
+  const walletBalance = walletQuery.data?.availableDiamonds ?? user?.coinBalance ?? 0;
   const giftRecipients = giftRecipientsQuery.data?.recipients ?? [];
   const giftCatalog = giftCatalogQuery.data?.gifts ?? [];
   const giftFeed: RoomGiftFeedItem[] = giftFeedQuery.data?.gifts ?? [];

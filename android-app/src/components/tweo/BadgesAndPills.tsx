@@ -29,7 +29,7 @@ export interface CoinBalancePillProps {
 }
 
 /**
- * Tabular amber coin balance pill navigating cleanly to Wallet.
+ * Tabular diamond balance pill navigating cleanly to Wallet.
  */
 export const CoinBalancePill = React.memo(function CoinBalancePill({
   balance,
@@ -70,7 +70,7 @@ export const CoinBalancePill = React.memo(function CoinBalancePill({
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`Wallet coin balance ${balance}`}
+      accessibilityLabel={`Diamond balance ${balance}`}
       style={({ pressed }) => [pressed && styles.pressed]}
     >
       {body}

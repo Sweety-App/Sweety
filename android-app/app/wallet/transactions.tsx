@@ -39,9 +39,10 @@ import type { WalletTransaction } from '@/types/api';
 
 const FILTERS = [
   { key: 'all', label: 'All' },
-  { key: 'credits', label: 'Credits' },
-  { key: 'gifts', label: 'Gifts Sent' },
-  { key: 'admin', label: 'Adjustments' },
+  { key: 'diamond_purchase', label: 'Purchases' },
+  { key: 'task_reward', label: 'Rewards' },
+  { key: 'gift_sent', label: 'Gifts' },
+  { key: 'refund', label: 'Refunds' },
 ] as const;
 
 export default function TransactionHistoryScreen() {
@@ -82,7 +83,7 @@ export default function TransactionHistoryScreen() {
     return list;
   }, [txQuery.data?.pages]);
 
-  const currentBalance = txQuery.data?.pages[0]?.coinBalance;
+  const currentBalance = txQuery.data?.pages[0]?.wallet.availableDiamonds;
   const detailTx = detailQuery.data?.transaction;
 
   const renderTx = ({ item }: { item: WalletTransaction }) => {
@@ -91,7 +92,7 @@ export default function TransactionHistoryScreen() {
       <Pressable
         onPress={() => setSelectedTxId(item.id)}
         accessibilityRole="button"
-        accessibilityLabel={`${item.description}, ${isCredit ? '+' : ''}${item.delta} coins`}
+        accessibilityLabel={`${item.description}, ${isCredit ? '+' : ''}${item.delta} diamonds`}
         style={({ pressed }) => [styles.row, pressed && styles.pressed]}
       >
         <View style={styles.copy}>
@@ -125,7 +126,7 @@ export default function TransactionHistoryScreen() {
         <Pressable
           onPress={() => (router.canGoBack() ? router.back() : router.replace('/wallet'))}
           accessibilityRole="button"
-          accessibilityLabel="Back to demo wallet"
+          accessibilityLabel="Back to diamond wallet"
           style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
         >
           <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
@@ -134,8 +135,8 @@ export default function TransactionHistoryScreen() {
           <Text style={styles.headerTitle}>Transaction History</Text>
           <Text style={[styles.headerSubtitle, tabularNums]}>
             {typeof currentBalance === 'number'
-              ? `Current balance: ${currentBalance.toLocaleString()} demo coins`
-              : 'Authoritative PostgreSQL coin ledger'}
+              ? `Current balance: ${currentBalance.toLocaleString()} diamonds`
+              : 'Your secure diamond ledger'}
           </Text>
         </View>
       </View>
@@ -217,7 +218,7 @@ export default function TransactionHistoryScreen() {
               <History size={26} color={colors.text.muted} />
               <Text style={styles.stateTitle}>No transactions found</Text>
               <Text style={styles.stateBody}>
-                Welcome grants, demo coin refills, and virtual gift debits appear in this ledger.
+                Diamond purchases, rewards, gifts, and adjustments appear in this ledger.
               </Text>
               {filter !== 'all' ? (
                 <Pressable
@@ -276,7 +277,7 @@ export default function TransactionHistoryScreen() {
                     detailTx.delta >= 0 ? styles.credit : styles.debit,
                   ]}
                 >
-                  {detailTx.delta >= 0 ? `+${detailTx.delta}` : detailTx.delta} coins
+                  {detailTx.delta >= 0 ? `+${detailTx.delta}` : detailTx.delta} diamonds
                 </Text>
                 <Text style={styles.detailDesc}>{detailTx.description}</Text>
 
@@ -287,13 +288,13 @@ export default function TransactionHistoryScreen() {
                     label="Balance Before"
                     value={
                       typeof detailTx.balanceBefore === 'number'
-                        ? `${detailTx.balanceBefore.toLocaleString()} coins`
+                        ? `${detailTx.balanceBefore.toLocaleString()} diamonds`
                         : '—'
                     }
                   />
                   <DetailRow
                     label="Balance After"
-                    value={`${detailTx.balanceAfter.toLocaleString()} coins`}
+                    value={`${detailTx.balanceAfter.toLocaleString()} diamonds`}
                   />
                   <DetailRow
                     label="Timestamp"

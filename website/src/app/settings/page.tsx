@@ -137,7 +137,7 @@ export default function AdminSettingsPage() {
                   ) : null}
 
                   <div className="field">
-                    <label htmlFor="set-welcome-coins">Welcome demo coin grant (new users)</label>
+                    <label htmlFor="set-welcome-coins">Legacy welcome grant setting (unused)</label>
                     <input
                       id="set-welcome-coins"
                       type="number"
@@ -298,7 +298,7 @@ export default function AdminSettingsPage() {
             <ConfirmActionModal
               open={confirmOpen}
               title="Apply platform defaults?"
-              description="These runtime limits affect newly registered demo wallets, room creation defaults, and chat rate limits."
+              description="These runtime limits affect room creation defaults and chat rate limits."
               confirmLabel="Save Settings"
               danger={false}
               loading={updateSettingsMutation.isPending}

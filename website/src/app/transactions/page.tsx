@@ -59,7 +59,7 @@ export default function DemoTransactionHistoryPage() {
 
             <div className="toolbar-filters">
               <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                Non-monetary demo coin ledger
+                Diamond wallet ledger
               </span>
               <select
                 aria-label="Filter by ledger entry type"
@@ -80,7 +80,7 @@ export default function DemoTransactionHistoryPage() {
           </div>
 
           {txQuery.isPending ? (
-            <AdminLoadingPanel label="Loading demo coin ledger..." />
+            <AdminLoadingPanel label="Loading diamond ledger..." />
           ) : txQuery.isError ? (
             <AdminErrorPanel
               title="Could not load demo transactions"
@@ -90,7 +90,7 @@ export default function DemoTransactionHistoryPage() {
           ) : transactions.length === 0 ? (
             <AdminEmptyState
               icon={<History size={20} strokeWidth={1.75} />}
-              title="No demo coin transactions"
+              title="No diamond transactions"
               body="Welcome grants, demo refills, gift transfers, and admin coin adjustments appear here."
               action={
                 q || entryType !== 'all' ? (

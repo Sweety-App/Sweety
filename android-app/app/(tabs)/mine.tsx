@@ -984,7 +984,7 @@ export default function MineProfileTabScreen() {
                   },
                   {
                     label: 'Transaction History',
-                    meta: 'Coin transactions',
+                    meta: 'Diamond transactions',
                     icon: History,
                     route: '/wallet/transactions',
                   },

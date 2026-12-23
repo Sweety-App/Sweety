@@ -754,10 +754,10 @@ export interface GiftCatalogItem {
 
 export interface WalletSummary {
   walletId: string;
-  coinBalance: number;
-  canClaimDemoRefill: boolean;
-  nextRefillAt: string | null;
-  refillAmount: number;
+  availableDiamonds: number;
+  purchasedDiamonds: number;
+  earnedDiamonds: number;
+  walletDebt: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -765,11 +765,25 @@ export interface WalletSummary {
 export interface WalletTransaction {
   id: string;
   walletId: string;
-  entryType: 'welcome_grant' | 'demo_topup' | 'gift_sent' | 'admin_adjustment';
+  entryType:
+    | 'welcome_grant'
+    | 'demo_topup'
+    | 'diamond_purchase'
+    | 'recharge_bonus'
+    | 'task_reward'
+    | 'daily_reward'
+    | 'referral_reward'
+    | 'gift_sent'
+    | 'gift_received'
+    | 'refund'
+    | 'legacy_diamond_credit'
+    | 'admin_adjustment';
   status: WalletTransactionStatus;
   delta: number;
   balanceBefore: number;
   balanceAfter: number;
+  purchasedDelta?: number;
+  earnedDelta?: number;
   description: string;
   referenceId: string | null;
   giftTransactionId: string | null;
@@ -847,7 +861,7 @@ export const adminWalletAdjustSchema = z
       .number()
       .int()
       .refine((n) => n !== 0 && Math.abs(n) <= 100000, {
-        message: 'Adjustment must be a non-zero integer within ±100,000 demo coins.',
+        message: 'Adjustment must be a non-zero integer within ±100,000 diamonds.',
       }),
     reason: adminReasonSchema,
     idempotencyKey: z.string().trim().min(8).max(128).optional(),

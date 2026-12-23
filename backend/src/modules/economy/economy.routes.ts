@@ -3,10 +3,8 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import type { AppEnv } from '../../config/env.js';
 import {
-  claimDemoRefill,
   getGiftById,
   getGiftTransactionById,
-  getWalletSummary,
   getWalletTransactionById,
   listActiveGiftCategories,
   listActiveGifts,
@@ -16,11 +14,22 @@ import {
   listSentGiftHistory,
   listSessionEligibleGiftRecipients,
   listSessionGiftFeed,
-  listWalletTransactions,
   processPendingGiftOutboxEvents,
   sendRoomGift,
   sendSessionGift,
 } from '../../database/queries/economy.queries.js';
+import {
+  claimDiamondReward,
+  creditVerifiedPlayPurchase,
+  getDiamondWallet,
+  listDiamondPackages,
+  listDiamondWalletTransactions,
+  listRewardHistory,
+  listRewardTasks,
+  reversePurchase,
+  sendProfileGift,
+} from '../../database/queries/diamond-wallet.queries.js';
+import { verifyGooglePlayProductPurchase } from './google-play.service.js';
 import { getSessionDetail } from '../../database/queries/sessions.queries.js';
 import { getRoomDetail } from '../../database/queries/room-helpers.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
@@ -63,16 +72,36 @@ const giftCatalogQuerySchema = z.object({
   category: z.enum(GIFT_CATEGORIES).optional(),
 });
 
-const walletTransactionsQuerySchema = z.object({
-  filter: z.enum(['all', 'credits', 'gifts', 'admin']).optional().default('all'),
-  cursor: z.string().trim().min(1).max(512).optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional().default(30),
-});
-
 const cursorHistoryQuerySchema = z.object({
   cursor: z.string().trim().min(1).max(512).optional(),
   limit: z.coerce.number().int().min(1).max(50).optional().default(20),
 });
+
+const walletTransactionsQuerySchemaV2 = z.object({
+  type: z.enum(['all', 'diamond_purchase', 'recharge_bonus', 'task_reward', 'daily_reward', 'referral_reward', 'gift_sent', 'gift_received', 'refund', 'admin_adjustment']).default('all'),
+  cursor: z.string().trim().min(1).max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+});
+
+const purchaseVerifySchema = z.object({
+  productId: z.string().trim().min(3).max(150),
+  purchaseToken: z.string().trim().min(20).max(4096),
+}).strict();
+
+const rewardClaimSchema = z.object({
+  taskCode: z.string().trim().min(2).max(80),
+  idempotencyKey: z.string().trim().min(8).max(128),
+}).strict();
+
+const walletGiftSendSchema = z.object({
+  recipientUserId: z.string().uuid(),
+  giftId: z.string().uuid(),
+  quantity: z.number().int().min(1).max(99),
+  idempotencyKey: z.string().trim().min(8).max(128),
+  contextType: z.enum(['direct', 'profile']).default('profile'),
+}).strict();
+
+const rewardHistoryQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30) });
 
 export interface EconomyRoutesDeps {
   pool: Pool;
@@ -125,37 +154,40 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
     return { gift };
   });
 
-  // Demo Wallet & Ledger
+  // Diamond wallet and immutable ledger
   app.get('/api/v1/wallet', { preHandler: requireUserAuth }, async (request) => {
-    const summary = await getWalletSummary(pool, request.authUser!.userId);
+    const summary = await getDiamondWallet(pool, request.authUser!.userId);
     if (!summary) {
       throw new AppError(404, 'WALLET_NOT_FOUND', 'Wallet account not found.');
     }
     return summary;
   });
 
-  app.post(
-    '/api/v1/wallet/demo-topup',
-    {
-      preHandler: requireUserAuth,
-      config:
-        env.NODE_ENV === 'test'
-          ? undefined
-          : {
-            rateLimit: {
-              max: 15,
-              timeWindow: '1 minute',
-            },
-          },
-    },
-    async (request) => {
-      return claimDemoRefill(pool, request.authUser!.userId);
-    },
-  );
+  app.get('/api/v1/wallet/packages', { preHandler: requireUserAuth }, async () => ({ packages: await listDiamondPackages(pool) }));
+
+  app.post('/api/v1/wallet/purchases/verify', { preHandler: requireUserAuth }, async (request) => {
+    const body = purchaseVerifySchema.parse(request.body);
+    const verified = await verifyGooglePlayProductPurchase(env, body.productId, body.purchaseToken, request.authUser!.userId);
+    if (verified.purchaseState === 1) {
+      return { ...(await reversePurchase(pool, body.purchaseToken, true)), status: 'revoked' };
+    }
+    if (verified.purchaseState !== 0) throw new AppError(409, 'PURCHASE_PENDING', 'Google Play has not completed this purchase yet.');
+    const result = await creditVerifiedPlayPurchase(pool, {
+      userId: request.authUser!.userId,
+      productId: body.productId,
+      purchaseToken: body.purchaseToken,
+      orderId: verified.orderId,
+      purchasedAt: verified.purchasedAt,
+    });
+    return { ...result, status: 'credited' };
+  });
 
   app.get('/api/v1/wallet/transactions', { preHandler: requireUserAuth }, async (request) => {
-    const query = walletTransactionsQuerySchema.parse(request.query);
-    return listWalletTransactions(pool, request.authUser!.userId, query);
+    const query = walletTransactionsQuerySchemaV2.parse(request.query);
+    return listDiamondWalletTransactions(pool, request.authUser!.userId, {
+      ...query,
+      type: query.type === 'all' ? undefined : query.type,
+    });
   });
 
   app.get(
@@ -171,6 +203,45 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
       return { transaction };
     },
   );
+
+  app.get('/api/v1/wallet/gifts', { preHandler: requireUserAuth }, async (request) => {
+    const query = giftCatalogQuerySchema.parse(request.query);
+    return { gifts: await listActiveGifts(pool, query.category) };
+  });
+
+  app.post('/api/v1/wallet/gifts/send', { preHandler: requireUserAuth }, async (request, reply) => {
+    const body = walletGiftSendSchema.parse(request.body);
+    const result = await sendProfileGift(pool, {
+      ...body,
+      senderUserId: request.authUser!.userId,
+    });
+    return reply.code(result.idempotentReplay ? 200 : 201).send(result);
+  });
+
+  app.get('/api/v1/wallet/gifts/history', { preHandler: requireUserAuth }, async (request) => {
+    const query = cursorHistoryQuerySchema.parse(request.query);
+    const userId = request.authUser!.userId;
+    const [sent, received] = await Promise.all([
+      listSentGiftHistory(pool, userId, query),
+      listReceivedGiftHistory(pool, userId, query),
+    ]);
+    return { sent: sent.gifts, received: received.gifts, sentNextCursor: sent.nextCursor, receivedNextCursor: received.nextCursor };
+  });
+
+  app.get('/api/v1/wallet/rewards/tasks', { preHandler: requireUserAuth }, async (request) => ({
+    tasks: await listRewardTasks(pool, request.authUser!.userId),
+  }));
+
+  app.post('/api/v1/wallet/rewards/claim', { preHandler: requireUserAuth }, async (request, reply) => {
+    const body = rewardClaimSchema.parse(request.body);
+    const result = await claimDiamondReward(pool, request.authUser!.userId, body.taskCode, body.idempotencyKey);
+    return reply.code(result.idempotentReplay ? 200 : 201).send(result);
+  });
+
+  app.get('/api/v1/wallet/rewards/history', { preHandler: requireUserAuth }, async (request) => {
+    const query = rewardHistoryQuerySchema.parse(request.query);
+    return { rewards: await listRewardHistory(pool, request.authUser!.userId, query.limit) };
+  });
 
   // Room Gift Recipients, Feed & Atomic Gift Sending
   app.get(
