@@ -53,6 +53,7 @@ export function createLiveKitAdapter(env: AppEnv): LiveKitAdapter {
       const client = getRoomService();
       const participant = await client.getParticipant(input.livekitRoomName, input.identity);
       const audioTracks = participant.tracks.filter((track) => track.type === TrackType.AUDIO);
+      if (audioTracks.length === 0) return;
       await Promise.all(
         audioTracks.map((track) =>
           client.mutePublishedTrack(input.livekitRoomName, input.identity, track.sid, input.muted),
@@ -60,6 +61,11 @@ export function createLiveKitAdapter(env: AppEnv): LiveKitAdapter {
       );
     } catch (error) {
       if (isNotFoundRpcError(error)) return;
+      // LiveKit Cloud disables server-initiated unmuting (muted = false) unless enable_remote_unmute
+      // is turned on; local SDK already handles self-unmute safely without failing the HTTP sync.
+      if (!input.muted && error instanceof ServerError && error.status >= 400 && error.status < 500) {
+        return;
+      }
       throw wrapLiveKitRpcError('MutePublishedTrack', error);
     }
   };

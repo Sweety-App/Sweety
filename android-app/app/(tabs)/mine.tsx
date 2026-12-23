@@ -604,12 +604,12 @@ export default function MineProfileTabScreen() {
                   onPress={() => router.push('/profile/edit')}
                   style={styles.verifyButton}
                 >
-                  <CheckCircle2
+                  <Pencil
                     size={15}
                     color={BRAND.primary}
                   />
                   <Text style={styles.verifyText}>
-                    Verify profile
+                    Edit profile
                   </Text>
                 </Pressable>
               </View>

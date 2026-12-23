@@ -21,6 +21,7 @@ import type {
 
 export interface UseVoiceRoomOptions extends VoiceRoomServiceOptions {
   roomId: string;
+  roomTitle?: string;
   mode?: 'legacy' | 'session';
   enabled?: boolean;
   initialCredentials?: VoiceConnectCredentials | null;
@@ -34,11 +35,12 @@ const SPEAKER_BATCH_INTERVAL_MS = 140;
 
 /**
  * React hook bridging `VoiceRoomService` into screens with batched active-speaker updates,
- * foreground/background audio recovery, directory correlation, and automatic unmount cleanup.
+ * foreground/background audio recovery, directory correlation, verified output routing, and cleanup.
  */
 export function useVoiceRoom(options: UseVoiceRoomOptions) {
   const {
     roomId,
+    roomTitle,
     mode = 'legacy',
     enabled = true,
     initialCredentials = null,
@@ -56,11 +58,11 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
   if (!serviceRef.current) {
     serviceRef.current = isIsolatedTestInstanceRef.current
       ? new VoiceRoomService({
-        mode,
-        provider,
-        audioSession,
-        backendBridge,
-      })
+          mode,
+          provider,
+          audioSession,
+          backendBridge,
+        })
       : acquireSharedVoiceService(mode);
   }
 
@@ -83,12 +85,13 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
   invitationTokenRef.current = invitationToken;
   const autoEnableMicRef = useRef(autoEnableMicIfAllowed);
   autoEnableMicRef.current = autoEnableMicIfAllowed;
+  const roomTitleRef = useRef(roomTitle);
+  roomTitleRef.current = roomTitle;
 
   useEffect(() => {
     const service = serviceRef.current!;
 
     const unsubSnapshot = service.subscribe((next) => {
-      // Flush state transitions immediately; batch high-frequency speaker/audio-level ticks
       const prev = pendingSnapshotRef.current ?? service.getSnapshot();
       const isStructuralChange =
         next.connectionState !== prev.connectionState ||
@@ -97,12 +100,20 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
         next.myRole !== prev.myRole ||
         next.micPermission !== prev.micPermission ||
         next.audioOutput !== prev.audioOutput ||
+        next.isAudioSessionActive !== prev.isAudioSessionActive ||
+        next.audioInterruptionActive !== prev.audioInterruptionActive ||
+        next.networkTransport !== prev.networkTransport ||
         next.lastError !== prev.lastError ||
-        next.participants.length !== prev.participants.length;
+        next.participants.length !== prev.participants.length ||
+        next.availableAudioOutputs.length !== prev.availableAudioOutputs.length;
 
       pendingSnapshotRef.current = next;
 
-      if (next.connectionState === 'ended' && next.endedReason && lastEndNotifiedRef.current !== next.endedReason) {
+      if (
+        next.connectionState === 'ended' &&
+        next.endedReason &&
+        lastEndNotifiedRef.current !== next.endedReason
+      ) {
         lastEndNotifiedRef.current = next.endedReason;
         onRoomEndedRef.current?.(next.endedReason);
       }
@@ -149,6 +160,7 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
 
     void serviceRef.current
       ?.joinRoom(roomId, {
+        roomTitle: roomTitleRef.current,
         initialCredentials: initialCredentialsRef.current ?? undefined,
         initialDirectory: directoryRef.current,
         invitationToken: invitationTokenRef.current,
@@ -191,12 +203,16 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
 
   const toggleMicrophone = useCallback(async () => {
     const service = serviceRef.current!;
-    const current = service.getSnapshot().isMicrophoneEnabled;
-    return service.setMicrophoneEnabled(!current);
+    const before = service.getSnapshot().isMicrophoneEnabled;
+    return service.setMicrophoneEnabled(!before);
   }, []);
 
   const setMicrophoneEnabled = useCallback(async (next: boolean) => {
     return serviceRef.current!.setMicrophoneEnabled(next);
+  }, []);
+
+  const selectAudioOutput = useCallback(async (route: VoiceAudioOutputRoute) => {
+    return serviceRef.current!.selectAudioOutput(route);
   }, []);
 
   const cycleAudioOutput = useCallback(async () => {
@@ -209,18 +225,20 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
     await service.selectAudioOutput(nextRoute);
   }, []);
 
+  const openAudioRoutePicker = useCallback(async () => {
+    await serviceRef.current!.openAudioRoutePicker();
+  }, []);
+
+  const openPermissionSettings = useCallback(async () => {
+    await serviceRef.current!.openPermissionSettings();
+  }, []);
+
   const retryConnect = useCallback(async () => {
     if (!roomId) return;
     await serviceRef.current!.reconnectRoom(roomId);
   }, [roomId]);
 
   const leaveVoiceRoom = useCallback(async () => {
-    console.log('[VOICE LEAVE CALLED]', {
-      roomId,
-      connectionState: serviceRef.current?.getSnapshot().connectionState,
-      timestamp: new Date().toISOString(),
-    });
-    console.trace('[VOICE LEAVE CALL STACK]');
     manualLeaveReportedRef.current = true;
     setMinimizedVoiceRoom(null);
     if (!isIsolatedTestInstanceRef.current) {
@@ -247,17 +265,36 @@ export function useVoiceRoom(options: UseVoiceRoomOptions) {
     [snapshot.participants],
   );
 
-  return {
-    ...snapshot,
-    localParticipant,
-    toggleMicrophone,
-    setMicrophoneEnabled,
-    cycleAudioOutput,
-    retryConnect,
-    leaveVoiceRoom,
-    syncServerRole,
-    requestMicrophoneAccess,
-    markMinimized,
-    service: serviceRef.current,
-  };
+  return useMemo(
+    () => ({
+      ...snapshot,
+      localParticipant,
+      toggleMicrophone,
+      setMicrophoneEnabled,
+      selectAudioOutput,
+      cycleAudioOutput,
+      openAudioRoutePicker,
+      openPermissionSettings,
+      retryConnect,
+      leaveVoiceRoom,
+      syncServerRole,
+      requestMicrophoneAccess,
+      markMinimized,
+    }),
+    [
+      snapshot,
+      localParticipant,
+      toggleMicrophone,
+      setMicrophoneEnabled,
+      selectAudioOutput,
+      cycleAudioOutput,
+      openAudioRoutePicker,
+      openPermissionSettings,
+      retryConnect,
+      leaveVoiceRoom,
+      syncServerRole,
+      requestMicrophoneAccess,
+      markMinimized,
+    ],
+  );
 }

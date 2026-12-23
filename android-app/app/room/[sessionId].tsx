@@ -4,6 +4,7 @@ import {
   Animated,
   Easing,
   FlatList,
+  ImageBackground,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -14,12 +15,21 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import Svg, { Defs, RadialGradient as SvgRadialGradient, Rect, Stop } from 'react-native-svg';
+import Svg, {
+  Circle,
+  Defs,
+  LinearGradient as SvgLinearGradient,
+  RadialGradient as SvgRadialGradient,
+  Rect,
+  Stop,
+} from 'react-native-svg';
 import {
+  ArrowUp,
   Check,
   ChevronDown,
   Coins,
@@ -50,12 +60,12 @@ import {
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
-import { AvatarWithPresence, StateView } from '@/components/tweo';
+import { AvatarWithPresence, GiftArtwork, StateView } from '@/components/tweo';
 import { useMessaging } from '@/context/messaging';
 import { useSession } from '@/context/session';
 import { useVoiceRoom } from '@/hooks/useVoiceRoom';
 import { api, getErrorMessage } from '@/services/api';
-import type { VoiceDirectoryParticipant, VoiceParticipantState } from '@/services/voice/voice.types';
+import type { VoiceParticipantState } from '@/services/voice/voice.types';
 import {
   brandColors,
   colors,
@@ -79,7 +89,8 @@ import {
   type VoiceSessionDetail,
   mapSessionRoleToRoomRole,
 } from '@/types/api';
-import GradientBackground from '@/components/tweo/GradientBackground';
+
+import roomBackgroundImage from '../../assets/images/room-background.png';
 
 type ActiveModalSheet =
   | null
@@ -92,15 +103,72 @@ type ActiveModalSheet =
 
 const QUICK_REACTIONS = ['❤️', '🔥', '👏', '✨', '💎'] as const;
 const GIFT_QUANTITIES = [1, 5, 10] as const;
+const MAX_FLOATING_CHAT_ITEMS = 4;
+const FLOATING_CHAT_TTL_MS = 7500;
+const JOIN_NOTICE_TTL_MS = 5000;
+const GIFT_NOTICE_TTL_MS = 4500;
+
+interface FloatingChatEntry {
+  id: string;
+  message: RoomChatMessage;
+}
 
 interface SpeakerStageProps {
   session: VoiceSessionDetail;
   voiceByUserId: Map<string, VoiceParticipantState>;
   pendingRequestUserIds: Set<string>;
   canManageRequests: boolean;
+  compactStage: boolean;
   onSelectParticipant: (p: SessionParticipantItem) => void;
   onPressEmptySeat: (seatNumber: number) => void;
 }
+
+/**
+ * Non-interactive atmospheric layer: renders user's `room-background.png` at natural cover aspect
+ * ratio underneath a dark rose-red (`#140B12` -> `#2A0B1B`) SVG scrim + subtle crimson/gold aura.
+ */
+const RoomAtmosphericBackdrop = React.memo(function RoomAtmosphericBackdrop() {
+  return (
+    <View pointerEvents="none" style={styles.backdropContainer}>
+      <ImageBackground
+        source={roomBackgroundImage}
+        resizeMode="cover"
+        blurRadius={3}
+        style={StyleSheet.absoluteFill}
+      />
+      <Svg
+        pointerEvents="none"
+        width="100%"
+        height="100%"
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        style={StyleSheet.absoluteFill}
+      >
+        <Defs>
+          <SvgLinearGradient id="tweoRoomScrim" x1="0%" y1="0%" x2="0%" y2="100%">
+            <Stop offset="0%" stopColor="#2A0B1B" stopOpacity="0.62" />
+            <Stop offset="34%" stopColor="#140B12" stopOpacity="0.32" />
+            <Stop offset="68%" stopColor="#140B12" stopOpacity="0.60" />
+            <Stop offset="100%" stopColor="#140B12" stopOpacity="0.90" />
+          </SvgLinearGradient>
+          <SvgRadialGradient id="tweoRoseAura" cx="50%" cy="22%" r="54%">
+            <Stop offset="0%" stopColor="#B80D48" stopOpacity="0.28" />
+            <Stop offset="48%" stopColor="#D9385A" stopOpacity="0.12" />
+            <Stop offset="100%" stopColor="#140B12" stopOpacity="0" />
+          </SvgRadialGradient>
+          <SvgRadialGradient id="tweoHostGoldGlow" cx="22%" cy="25%" r="28%">
+            <Stop offset="0%" stopColor="#F5C75E" stopOpacity="0.16" />
+            <Stop offset="55%" stopColor="#D6A63D" stopOpacity="0.06" />
+            <Stop offset="100%" stopColor="#140B12" stopOpacity="0" />
+          </SvgRadialGradient>
+        </Defs>
+        <Rect x="0" y="0" width="100" height="100" fill="url(#tweoRoomScrim)" />
+        <Circle cx="50" cy="22" r="54" fill="url(#tweoRoseAura)" />
+        <Circle cx="24" cy="26" r="28" fill="url(#tweoHostGoldGlow)" />
+      </Svg>
+    </View>
+  );
+});
 
 const SpeakingPulseHalo = React.memo(function SpeakingPulseHalo({
   active,
@@ -168,20 +236,356 @@ const SpeakingPulseHalo = React.memo(function SpeakingPulseHalo({
   );
 });
 
+/**
+ * Ephemeral animated floating chat bubble: enters smoothly from lower-left, stays readable,
+ * fades out cleanly, and opens the full chat sheet when tapped.
+ */
+const FloatingChatBubble = React.memo(function FloatingChatBubble({
+  entry,
+  onExpire,
+  onOpenChat,
+}: {
+  entry: FloatingChatEntry;
+  onExpire: (id: string) => void;
+  onOpenChat: () => void;
+}) {
+  const progress = useRef(new Animated.Value(0)).current;
+  const expiredRef = useRef(false);
+
+  useEffect(() => {
+    expiredRef.current = false;
+    progress.setValue(0);
+
+    const enterAnim = Animated.timing(progress, {
+      toValue: 1,
+      duration: 240,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    });
+    enterAnim.start();
+
+    let exitAnim: Animated.CompositeAnimation | null = null;
+    const holdTimer = setTimeout(() => {
+      exitAnim = Animated.timing(progress, {
+        toValue: 0,
+        duration: 380,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: true,
+      });
+      exitAnim.start(({ finished }) => {
+        if (finished && !expiredRef.current) {
+          expiredRef.current = true;
+          onExpire(entry.id);
+        }
+      });
+    }, FLOATING_CHAT_TTL_MS);
+
+    return () => {
+      clearTimeout(holdTimer);
+      enterAnim.stop();
+      exitAnim?.stop();
+    };
+  }, [entry.id, onExpire, progress]);
+
+  const { message } = entry;
+  const senderLabel = message.sender.displayName || message.sender.username || 'User';
+
+  return (
+    <Animated.View
+      pointerEvents="box-none"
+      style={{
+        opacity: progress.interpolate({ inputRange: [0, 1], outputRange: [0.15, 1] }),
+        transform: [
+          { translateX: progress.interpolate({ inputRange: [0, 1], outputRange: [-18, 0] }) },
+          { translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) },
+        ],
+      }}
+    >
+      <Pressable
+        onPress={onOpenChat}
+        accessibilityRole="button"
+        accessibilityLabel={`${senderLabel}: ${message.body}. Tap to open room chat`}
+        style={({ pressed }) => [
+          styles.floatingMsgRow,
+          message.kind === 'gift' && styles.floatingGiftMsg,
+          pressed && styles.seatPressed,
+        ]}
+      >
+        <AvatarWithPresence name={senderLabel} avatarId={message.sender.avatarId} size={22} tone="stage" />
+        <Text style={styles.floatingMsgText} numberOfLines={2}>
+          <Text style={styles.floatingMsgName}>{senderLabel}: </Text>
+          {message.body}
+        </Text>
+      </Pressable>
+    </Animated.View>
+  );
+});
+
+const FloatingChatFeed = React.memo(function FloatingChatFeed({
+  entries,
+  onExpire,
+  onOpenChat,
+}: {
+  entries: FloatingChatEntry[];
+  onExpire: (id: string) => void;
+  onOpenChat: () => void;
+}) {
+  if (entries.length === 0) return null;
+
+  return (
+    <View pointerEvents="box-none" style={styles.floatingChatZone}>
+      {entries.map((entry) => (
+        <FloatingChatBubble
+          key={entry.id}
+          entry={entry}
+          onExpire={onExpire}
+          onOpenChat={onOpenChat}
+        />
+      ))}
+    </View>
+  );
+});
+
+/**
+ * Floating participant joined card positioned between stage and floating chat.
+ * Renders the upward-arrow speaker promotion button ONLY when `isHostViewer` (`session.myRole === 'HOST'`)
+ * is true and the joined participant is currently a `LISTENER`.
+ */
+const FloatingJoinNoticeCard = React.memo(function FloatingJoinNoticeCard({
+  participant,
+  isHostViewer,
+  hasAvailableSpeakerSeat,
+  isPromoting,
+  onPromote,
+  onDismiss,
+}: {
+  participant: SessionParticipantItem;
+  isHostViewer: boolean;
+  hasAvailableSpeakerSeat: boolean;
+  isPromoting: boolean;
+  onPromote: (target: SessionParticipantItem) => void;
+  onDismiss: (userId: string) => void;
+}) {
+  const anim = useRef(new Animated.Value(0)).current;
+  const dismissedRef = useRef(false);
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
+  const animateOut = useCallback(
+    (uid: string) => {
+      if (dismissedRef.current) return;
+      dismissedRef.current = true;
+      Animated.timing(anim, {
+        toValue: 0,
+        duration: 240,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: true,
+      }).start(() => {
+        onDismissRef.current(uid);
+      });
+    },
+    [anim],
+  );
+
+  useEffect(() => {
+    dismissedRef.current = false;
+    anim.setValue(0);
+    const enter = Animated.spring(anim, {
+      toValue: 1,
+      damping: 18,
+      stiffness: 170,
+      useNativeDriver: true,
+    });
+    enter.start();
+
+    return () => {
+      enter.stop();
+    };
+  }, [anim, participant.userId]);
+
+  useEffect(() => {
+    if (isPromoting) return;
+    const timer = setTimeout(() => {
+      animateOut(participant.userId);
+    }, JOIN_NOTICE_TTL_MS);
+    return () => clearTimeout(timer);
+  }, [animateOut, isPromoting, participant.userId]);
+
+  const showPromoteArrow = isHostViewer && participant.role === 'LISTENER';
+  const displayName = participant.displayName || participant.username || 'Member';
+
+  return (
+    <Animated.View
+      pointerEvents="box-none"
+      style={{
+        alignSelf: 'flex-start',
+        maxWidth: '94%',
+        opacity: anim,
+        transform: [
+          { scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.93, 1] }) },
+          { translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) },
+        ],
+      }}
+    >
+      <View style={styles.joinNoticeCard}>
+        <AvatarWithPresence name={displayName} avatarId={participant.avatarId} size={38} tone="stage" />
+        <View style={styles.joinNoticeCopy}>
+          <View style={styles.joinNoticeMetaRow}>
+            <Text style={styles.joinNoticeEyebrow}>JOINED THE ROOM</Text>
+            <View style={styles.joinRoleTag}>
+              <Text style={styles.joinRoleTagText}>{participant.role}</Text>
+            </View>
+          </View>
+          <Text style={styles.joinNoticeText} numberOfLines={1}>
+            <Text style={styles.joinNoticeName}>{displayName}</Text> joined the room
+          </Text>
+        </View>
+        {showPromoteArrow ? (
+          <Pressable
+            disabled={isPromoting}
+            onPress={() => onPromote(participant)}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: isPromoting || !hasAvailableSpeakerSeat, busy: isPromoting }}
+            accessibilityLabel={`Promote ${displayName} to speaker`}
+            style={({ pressed }) => [
+              styles.promoteJoinButton,
+              !hasAvailableSpeakerSeat && styles.promoteJoinButtonDisabled,
+              isPromoting && styles.promoteJoinButtonBusy,
+              pressed && hasAvailableSpeakerSeat && !isPromoting && styles.promoteJoinButtonPressed,
+            ]}
+          >
+            {isPromoting ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <ArrowUp size={17} color="#FFFFFF" />
+            )}
+          </Pressable>
+        ) : null}
+        <Pressable
+          onPress={() => animateOut(participant.userId)}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={`Dismiss ${displayName} join notification`}
+          style={styles.joinNoticeClose}
+        >
+          <X size={15} color="#E9DCE3" />
+        </Pressable>
+      </View>
+    </Animated.View>
+  );
+});
+
+/**
+ * Right-side gold/amber floating gift notification displaying the true gift sender identity.
+ */
+const FloatingGiftToast = React.memo(function FloatingGiftToast({
+  alert,
+  currentUserId,
+  onDismiss,
+}: {
+  alert: RoomGiftDeliveredEvent;
+  currentUserId?: string | null;
+  onDismiss: (giftTransactionId: string) => void;
+}) {
+  const anim = useRef(new Animated.Value(0)).current;
+  const dismissedRef = useRef(false);
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
+  const animateDismiss = useCallback(
+    (txId: string) => {
+      if (dismissedRef.current) return;
+      dismissedRef.current = true;
+      Animated.timing(anim, {
+        toValue: 0,
+        duration: 240,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: true,
+      }).start(() => {
+        onDismissRef.current(txId);
+      });
+    },
+    [anim],
+  );
+
+  useEffect(() => {
+    dismissedRef.current = false;
+    anim.setValue(0);
+    const enter = Animated.spring(anim, {
+      toValue: 1,
+      damping: 17,
+      stiffness: 165,
+      useNativeDriver: true,
+    });
+    enter.start();
+
+    const timer = setTimeout(() => {
+      animateDismiss(alert.giftTransactionId);
+    }, GIFT_NOTICE_TTL_MS);
+
+    return () => {
+      clearTimeout(timer);
+      enter.stop();
+    };
+  }, [alert.giftTransactionId, anim, animateDismiss]);
+
+  const senderName = alert.sender.displayName || alert.sender.username || 'Guest';
+  const recipientIsMe = Boolean(currentUserId && alert.recipient.id === currentUserId);
+  const recipientLabel = recipientIsMe
+    ? 'you'
+    : alert.recipient.displayName || alert.recipient.username || 'the host';
+  const qtyText = alert.quantity > 1 ? `${alert.quantity}× ` : 'a ';
+
+  return (
+    <Animated.View
+      pointerEvents="box-none"
+      style={{
+        alignSelf: 'flex-end',
+        maxWidth: '88%',
+        opacity: anim,
+        transform: [
+          { translateX: anim.interpolate({ inputRange: [0, 1], outputRange: [44, 0] }) },
+          { scale: anim.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }) },
+        ],
+      }}
+    >
+      <Pressable
+        onPress={() => animateDismiss(alert.giftTransactionId)}
+        accessibilityRole="button"
+        accessibilityLabel={`${senderName} sent ${recipientLabel} ${qtyText}${alert.giftName}`}
+        style={({ pressed }) => [styles.giftAlertBanner, pressed && styles.seatPressed]}
+      >
+        <AvatarWithPresence name={senderName} avatarId={alert.sender.avatarId} size={34} tone="stage" />
+        <View style={styles.giftAlertCopy}>
+          <Text style={styles.giftAlertTitle} numberOfLines={2}>
+            {senderName}{' '}
+            <Text style={styles.giftAlertVerb}>
+              sent {recipientLabel} {qtyText}{alert.giftName}
+            </Text>
+          </Text>
+          <Text style={[styles.giftAlertSub, tabularNums]} numberOfLines={1}>
+            {alert.quantity > 1 ? `×${alert.quantity} · ` : ''}{alert.totalCoinCost} coins
+          </Text>
+        </View>
+        <GiftArtwork iconKey={alert.iconKey || 'gift'} tier="featured" size={34} />
+      </Pressable>
+    </Animated.View>
+  );
+});
+
 const SpeakerStageSection = React.memo(function SpeakerStageSection({
   session,
   voiceByUserId,
   pendingRequestUserIds,
   canManageRequests,
+  compactStage,
   onSelectParticipant,
   onPressEmptySeat,
 }: SpeakerStageProps) {
   const participantByUserId = useMemo(() => {
-    const m = new Map<string, SessionParticipantItem>();
-    for (const p of session.participants) {
-      m.set(p.userId, p);
-    }
-    return m;
+    const map = new Map<string, SessionParticipantItem>();
+    for (const participant of session.participants) map.set(participant.userId, participant);
+    return map;
   }, [session.participants]);
 
   const seats = useMemo(
@@ -189,24 +593,66 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
     [session.seats],
   );
 
-  const hostSeat = seats[0];
-  const guestSeats = seats.slice(1);
-  const hostOccupant = hostSeat?.occupant ? participantByUserId.get(hostSeat.occupant.id) : undefined;
-  const hostVoice = hostOccupant ? voiceByUserId.get(hostOccupant.userId) : undefined;
-  const hostSpeaking = Boolean(hostVoice?.isSpeaking && !(hostOccupant?.isMuted ?? hostVoice?.isMuted));
-  const hostMuted = hostVoice ? hostVoice.isMuted : (hostOccupant?.isMuted ?? false);
-
-  const listeners = useMemo(
-    () => session.participants.filter((p) => p.role === 'LISTENER'),
-    [session.participants],
+  // Use authoritative backend host identity (`session.hostUserId` / `session.host`) instead of
+  // assuming array index 0 is always the host seat; guarantee the single Gold Host seat stays
+  // permanently reserved, locked, and never assigned to or duplicated among non-Host seats.
+  const authoritativeHostId = session.hostUserId || session.host.id;
+  const hostOccupant = useMemo(
+    () =>
+      participantByUserId.get(authoritativeHostId) ??
+      session.participants.find((p) => p.userId === authoritativeHostId || p.role === 'HOST') ??
+      null,
+    [authoritativeHostId, participantByUserId, session.participants],
   );
 
-  const renderSeatSlot = (seat: SessionSeatItem) => {
+  const hostVoice = voiceByUserId.get(authoritativeHostId);
+  const hostMuted = hostVoice ? hostVoice.isMuted : (hostOccupant?.isMuted ?? false);
+  const hostSpeaking = Boolean(hostVoice?.isSpeaking && !hostMuted);
+  const hostDisplayName =
+    session.host.displayName || hostOccupant?.displayName || session.host.username || 'Host';
+  const hostAvatarId = session.host.avatarId ?? hostOccupant?.avatarId ?? null;
+
+  const hostSeatId = useMemo(() => {
+    const explicitHostSeat = seats.find(
+      (s) => s.occupantUserId === authoritativeHostId || s.occupant?.id === authoritativeHostId,
+    );
+    if (explicitHostSeat) return explicitHostSeat.id;
+    const firstSeat = seats[0];
+    if (firstSeat && !firstSeat.occupantUserId && !firstSeat.occupant) {
+      return firstSeat.id;
+    }
+    return null;
+  }, [authoritativeHostId, seats]);
+
+  const guestSeats = useMemo(
+    () =>
+      seats.filter(
+        (seat) =>
+          seat.id !== hostSeatId &&
+          seat.occupantUserId !== authoritativeHostId &&
+          seat.occupant?.id !== authoritativeHostId,
+      ),
+    [authoritativeHostId, hostSeatId, seats],
+  );
+
+  const listeners = useMemo(
+    () =>
+      session.participants.filter(
+        (participant) =>
+          participant.role === 'LISTENER' && participant.userId !== authoritativeHostId,
+      ),
+    [authoritativeHostId, session.participants],
+  );
+
+  const avatarSize = compactStage ? 54 : 60;
+  const hostAvatarSize = avatarSize;
+
+  const renderSeat = (seat: SessionSeatItem, displayIndex: number) => {
     const occupant = seat.occupant ? participantByUserId.get(seat.occupant.id) : undefined;
     const rtc = occupant ? voiceByUserId.get(occupant.userId) : undefined;
     const muted = rtc ? rtc.isMuted : (seat.occupant?.isMuted ?? true);
     const speaking = Boolean(rtc?.isSpeaking && !muted);
-    const seatRole = occupant?.role ?? seat.occupant?.role;
+    const role = occupant?.role ?? seat.occupant?.role;
 
     if (!seat.occupant || !occupant) {
       return (
@@ -214,13 +660,19 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
           key={seat.id}
           onPress={() => onPressEmptySeat(seat.seatNumber)}
           accessibilityRole="button"
-          accessibilityLabel={`Seat ${seat.seatNumber + 1} empty`}
+          accessibilityLabel={seat.isLocked ? `Seat ${displayIndex} locked` : `Seat ${displayIndex} available`}
           style={({ pressed }) => [styles.seatCell, pressed && styles.seatPressed]}
         >
           <View style={styles.seatNumberBadge}>
-            <Text style={[styles.seatNumberText, tabularNums]}>{seat.seatNumber + 1}</Text>
+            <Text style={[styles.seatNumberText, tabularNums]}>{displayIndex}</Text>
           </View>
-          <View style={[styles.emptySeatCircle, seat.isLocked && styles.lockedSeatCircle]}>
+          <View
+            style={[
+              styles.emptySeatCircle,
+              { width: avatarSize, height: avatarSize, borderRadius: avatarSize / 2 },
+              seat.isLocked && styles.lockedSeatCircle,
+            ]}
+          >
             {seat.isLocked ? (
               <Lock size={17} color={stageColors.textMuted} />
             ) : (
@@ -228,7 +680,7 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
             )}
           </View>
           <Text style={styles.seatEmptyLabel} numberOfLines={1}>
-            {seat.isLocked ? 'Locked' : canManageRequests ? `Seat ${seat.seatNumber + 1}` : 'Tap Mic'}
+            {seat.isLocked ? 'Locked' : canManageRequests ? `Seat ${displayIndex}` : 'Tap Mic'}
           </Text>
         </Pressable>
       );
@@ -242,32 +694,31 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
         style={({ pressed }) => [styles.seatCell, pressed && styles.seatPressed]}
       >
         <View style={styles.seatNumberBadge}>
-          <Text style={[styles.seatNumberText, tabularNums]}>{seat.seatNumber + 1}</Text>
+          <Text style={[styles.seatNumberText, tabularNums]}>{displayIndex}</Text>
         </View>
-
         <View style={styles.avatarWrap}>
           <SpeakingPulseHalo
             active={speaking}
-            size={60}
-            color={seatRole === 'CO_HOST' ? colors.status.speakingCrimson : colors.status.live}
+            size={avatarSize}
+            color={role === 'CO_HOST' ? colors.status.speakingCrimson : colors.status.live}
           />
           <AvatarWithPresence
             name={occupant.displayName}
             avatarId={occupant.avatarId}
-            size={60}
-            speaking={speaking}
+            size={avatarSize}
+            speaking={false}
             muted={muted}
             tone="stage"
             roleBadge={mapSessionRoleToRoomRole(occupant.role)}
           />
         </View>
-
         <View style={styles.seatLabelRow}>
-          {seatRole === 'CO_HOST' ? (
+          {role === 'CO_HOST' ? (
             <View style={styles.coHostChip}>
               <Text style={styles.roleTinyText}>CO</Text>
             </View>
-          ) : seatRole === 'MODERATOR' ? (
+          ) : null}
+          {role === 'MODERATOR' ? (
             <View style={styles.modChip}>
               <Text style={styles.roleTinyText}>MOD</Text>
             </View>
@@ -282,76 +733,74 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
 
   return (
     <View style={styles.stageContainer}>
-      {/* Host Stage Spotlight + 18% radial #B80D48 glow behind Host seat */}
-      <View style={styles.hostZone}>
-        <Svg
-          pointerEvents="none"
-          width={220}
-          height={150}
-          style={styles.hostRadialGlow}
-        >
-          <Defs>
-            <SvgRadialGradient id="tweoHostGlow" cx="50%" cy="46%" r="50%">
-              <Stop offset="0%" stopColor={brandColors.primary} stopOpacity="0.18" />
-              <Stop offset="55%" stopColor={brandColors.primary} stopOpacity="0.09" />
-              <Stop offset="100%" stopColor={brandColors.primary} stopOpacity="0" />
-            </SvgRadialGradient>
-          </Defs>
-          <Rect x="0" y="0" width="220" height="150" fill="url(#tweoHostGlow)" />
-        </Svg>
+      <View style={styles.stageHeadingRow}>
+        <View>
+          <Text style={styles.stageEyebrow}>LIVE VOICE ROOM</Text>
+          <Text style={styles.stageHeading}>On the stage</Text>
+        </View>
+        <View style={styles.livePill}>
+          <View style={styles.liveDot} />
+          <Text style={styles.livePillText}>LIVE</Text>
+        </View>
+      </View>
 
+      <View style={styles.speakerGrid}>
+        {/* Single permanent locked Gold Host Seat reserved exclusively for the authoritative session Host. */}
         <Pressable
-          onPress={() => hostOccupant && onSelectParticipant(hostOccupant)}
-          style={({ pressed }) => [styles.hostCardBtn, pressed && styles.seatPressed]}
+          onPress={() => {
+            if (hostOccupant) {
+              onSelectParticipant(hostOccupant);
+            }
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={`${hostDisplayName}, Host`}
+          style={({ pressed }) => [
+            styles.seatCell,
+            pressed && styles.seatPressed,
+          ]}
         >
-          <View style={styles.hostAvatarWrap}>
+          <View style={styles.avatarWrap}>
             <SpeakingPulseHalo
               active={hostSpeaking}
-              size={78}
-              color={colors.status.speakingCrimson}
+              size={avatarSize + 6}
+              color="#F5C75E"
             />
             <AvatarWithPresence
-              name={session.host.displayName}
-              avatarId={session.host.avatarId}
-              size={78}
-              speaking={hostSpeaking}
+              name={hostDisplayName}
+              avatarId={hostAvatarId}
+              size={avatarSize}
+              speaking={false}
               muted={hostMuted}
               tone="stage"
               roleBadge="host"
-              ringColor={brandColors.primary}
+              ringColor="#E6BD61"
             />
           </View>
-          <View style={styles.hostBadgeRow}>
-            <Crown size={12} color={colors.status.coins} />
-            <Text style={styles.hostBadgeText}>HOST</Text>
-            {hostMuted ? <MicOff size={11} color="#FCA5A5" /> : null}
-          </View>
-          <Text style={styles.hostDisplayName} numberOfLines={1}>
-            {session.host.displayName || session.host.username}
+
+          <Text style={styles.hostGoldName} numberOfLines={1}>
+            {hostDisplayName}
+          </Text>
+
+          <Text style={styles.hostGoldBadgeText}>
+            HOST
           </Text>
         </Pressable>
+
+        {guestSeats.map((seat, idx) => renderSeat(seat, idx + 2))}
       </View>
 
-      {/* Dynamic Numbered Speaker Seats (adapts to backend maxSpeakers 2..8) */}
-      <View style={styles.speakerGrid}>
-        {guestSeats.map(renderSeatSlot)}
-      </View>
-
-      {/* Horizontal Listeners Strip */}
       <View style={styles.audienceSection}>
         <View style={styles.audienceHeader}>
           <Headphones size={13} color={stageColors.textSecondary} />
-          <Text style={[styles.audienceHeading, tabularNums]}>
-            Audience ({listeners.length})
-          </Text>
+          <Text style={[styles.audienceHeading, tabularNums]}>Audience ({listeners.length})</Text>
         </View>
         {listeners.length === 0 ? (
-          <Text style={styles.audienceEmptyText}>Listeners who join appear here cleanly</Text>
+          <Text style={styles.audienceEmptyText}>Listeners who join appear here</Text>
         ) : (
           <FlatList
             horizontal
             data={listeners}
-            keyExtractor={(l) => l.userId}
+            keyExtractor={(item) => item.userId}
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.audienceStrip}
             renderItem={({ item }) => {
@@ -362,12 +811,7 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
                   style={({ pressed }) => [styles.listenerItem, pressed && styles.seatPressed]}
                 >
                   <View style={styles.listenerAvatarBox}>
-                    <AvatarWithPresence
-                      name={item.displayName}
-                      avatarId={item.avatarId}
-                      size={40}
-                      tone="stage"
-                    />
+                    <AvatarWithPresence name={item.displayName} avatarId={item.avatarId} size={40} tone="stage" />
                     {raised ? (
                       <View style={styles.raisedHandBadge}>
                         <Hand size={10} color="#FFFFFF" />
@@ -390,6 +834,7 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
 export default function LiveRoomScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const queryClient = useQueryClient();
   const { sessionId = '', spaceId: paramSpaceId = '' } = useLocalSearchParams<{
     sessionId: string;
@@ -412,6 +857,7 @@ export default function LiveRoomScreen() {
   } = useMessaging();
 
   const [openSheet, setOpenSheet] = useState<ActiveModalSheet>(null);
+  const [reactionTrayOpen, setReactionTrayOpen] = useState(false);
   const [exitOverlayOpen, setExitOverlayOpen] = useState(false);
   const [selectedParticipant, setSelectedParticipant] = useState<SessionParticipantItem | null>(null);
   const [chatText, setChatText] = useState('');
@@ -422,15 +868,24 @@ export default function LiveRoomScreen() {
   const [participantFilter, setParticipantFilter] = useState<'all' | 'speakers' | 'audience'>('all');
   const [participantSearch, setParticipantSearch] = useState('');
   const [isExiting, setIsExiting] = useState(false);
-  const [feedbackToast, setFeedbackToast] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  const [promotingUserId, setPromotingUserId] = useState<string | null>(null);
+  const [feedbackToast, setFeedbackToast] = useState<{ tone: 'ok' | 'error'; text: string; action?: 'open_settings' } | null>(null);
   const [followedInOverlay, setFollowedInOverlay] = useState<Set<string>>(() => new Set());
   const [olderMessages, setOlderMessages] = useState<RoomChatMessage[]>([]);
   const [olderChatCursor, setOlderChatCursor] = useState<string | null | undefined>(undefined);
   const [loadingOlderChat, setLoadingOlderChat] = useState(false);
+  const [joinQueue, setJoinQueue] = useState<SessionParticipantItem[]>([]);
+  const [floatingEntries, setFloatingEntries] = useState<FloatingChatEntry[]>([]);
+
+  const previousParticipantIdsRef = useRef<Set<string> | null>(null);
+  const seenParticipantSessionRef = useRef<string>('');
+  const seenFloatingMsgIdsRef = useRef<Set<string>>(new Set());
+  const seededFloatingSessionRef = useRef<string>('');
 
   const activeRoomRef = useRef(activeRoom);
   activeRoomRef.current = activeRoom;
   const sessionStartTimestampRef = useRef(Date.now());
+  const prevBackendMutedRef = useRef<boolean | null>(null);
 
   const sessionQuery = useQuery({
     queryKey: ['session', sessionId],
@@ -456,24 +911,33 @@ export default function LiveRoomScreen() {
   const canEndSession = permissions.has('space.session.end');
   const canModerateChat = permissions.has('session.chat.moderate');
 
+  type RoomPanel = 'chat' | 'gifts' | 'requests' | null;
+
+  const [openPanel, setOpenPanel] = useState<RoomPanel>(null);
+
   const speakerRequestsQuery = useQuery({
     queryKey: ['session', sessionId, 'speaker-requests'],
     queryFn: () => api.listSessionSpeakerRequests(sessionId),
-    enabled: Boolean(sessionId && session && canManageRequests && openSheet === 'requests'),
+    enabled: Boolean(sessionId && session && canManageRequests),
+    refetchOnWindowFocus: false,
+    staleTime: 30_000,
     refetchInterval: subscribedSessionIds.has(sessionId) ? false : 15_000,
   });
 
   const messagesQuery = useQuery({
     queryKey: ['session', sessionId, 'messages'],
     queryFn: () => api.listSessionMessages(sessionId, { limit: 40 }),
-    enabled: Boolean(sessionId && session && openSheet === 'chat'),
+    enabled: Boolean(sessionId && session),
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+    staleTime: 30_000,
     refetchInterval: subscribedSessionIds.has(sessionId) ? false : 15_000,
   });
 
   const walletQuery = useQuery({
     queryKey: ['wallet'],
     queryFn: api.getWallet,
-    enabled: openSheet === 'gifts',
+    enabled: Boolean(sessionId && openPanel === 'gifts'),
   });
 
   const giftCatQuery = useQuery({
@@ -519,10 +983,80 @@ export default function LiveRoomScreen() {
     return () => unsubscribeSpace(resolvedSpaceId);
   }, [resolvedSpaceId]);
 
+  // Reset ephemeral room queues cleanly when switching sessions
+  useEffect(() => {
+    if (seenParticipantSessionRef.current !== sessionId) {
+      seenParticipantSessionRef.current = sessionId;
+      previousParticipantIdsRef.current = null;
+      seenFloatingMsgIdsRef.current.clear();
+      seededFloatingSessionRef.current = '';
+      setJoinQueue([]);
+      setFloatingEntries([]);
+      setReactionTrayOpen(false);
+    }
+  }, [sessionId]);
+
   // Directory participant sync for LiveKit voice engine
-  const participants = Array.isArray(session?.participants)
-    ? session.participants
-    : [];
+  const participants = useMemo(
+    () => (Array.isArray(session?.participants) ? session.participants : []),
+    [session?.participants],
+  );
+
+  // Enqueue real newly joined participants (ignoring initial snapshot, self, and ordinary refreshes)
+  useEffect(() => {
+    if (!session?.id) return;
+    const activeJoiners = participants.filter((p) => p.status === 'JOINED');
+    const currentIds = new Set(activeJoiners.map((p) => p.userId));
+    const previousIds = previousParticipantIdsRef.current;
+
+    if (!previousIds) {
+      previousParticipantIdsRef.current = currentIds;
+      return;
+    }
+
+    const newlyJoined = activeJoiners.filter(
+      (participant) =>
+        !previousIds.has(participant.userId) &&
+        participant.userId !== user?.id,
+    );
+
+    if (newlyJoined.length > 0) {
+      setJoinQueue((prev) => {
+        const existingIds = new Set(prev.map((p) => p.userId));
+        const additions = newlyJoined.filter((p) => !existingIds.has(p.userId));
+        if (additions.length === 0) return prev;
+        return [...prev, ...additions].slice(-6);
+      });
+    }
+
+    previousParticipantIdsRef.current = currentIds;
+  }, [participants, session?.id, user?.id]);
+
+  // Auto-select Host / first gift recipient when Gifts sheet opens without one chosen
+  useEffect(() => {
+    if (openPanel !== 'gifts' || selectedGiftRecipientId) return;
+    const hostId = session?.hostUserId || session?.host?.id;
+    const recipients = giftRecipientsQuery.data?.recipients ?? [];
+    if (hostId && recipients.some((r) => r.userId === hostId)) {
+      setSelectedGiftRecipientId(hostId);
+      return;
+    }
+    if (recipients[0]?.userId) {
+      setSelectedGiftRecipientId(recipients[0].userId);
+    }
+  }, [giftRecipientsQuery.data?.recipients, openSheet, selectedGiftRecipientId, session?.host?.id, session?.hostUserId]);
+
+  // Keep queued join notice synced if that user's role/seat changed via backend confirmation
+  const activeJoinNotice = useMemo(() => {
+    const first = joinQueue[0];
+    if (!first) return null;
+    return participants.find((p) => p.userId === first.userId) ?? first;
+  }, [joinQueue, participants]);
+
+  const dismissJoinNotice = useCallback((uid: string) => {
+    setJoinQueue((prev) => prev.filter((item) => item.userId !== uid));
+  }, []);
+
 
   const directoryParticipants = useMemo(() => {
     return (Array.isArray(session?.participants) ? session.participants : []).map((p) => ({
@@ -577,10 +1111,13 @@ export default function LiveRoomScreen() {
 
   const voice = useVoiceRoom({
     roomId: sessionId,
+    roomTitle: session?.title || session?.spaceName,
     mode: 'session',
-    enabled: Boolean(sessionId && session && session.status !== 'CLOSED'),
+    // enabled: Boolean(sessionId && session && session.status !== 'CLOSED'),
+    enabled: false,
     initialCredentials,
     directoryParticipants,
+    autoEnableMicIfAllowed: Boolean(session?.myRole === 'HOST' && session?.myMuted === false),
     onRoomEnded: (reason) => {
       if (!isExiting) {
         navigateToEndedScreen(reason);
@@ -588,21 +1125,18 @@ export default function LiveRoomScreen() {
     },
   });
 
-  console.log('[LIVE ROOM RENDER]', {
-    sessionId: session?.id,
-    sessionStatus: session?.status,
-    myRole: session?.myRole,
-    participantCount: session?.participants?.length,
-    activeRoomId: activeRoom?.id,
-    connectionState: voice.connectionState,
-  });
+  // Enforce remote moderator mute transitions onto local hardware microphone even without SFU push
+  useEffect(() => {
+    if (!session) return;
+    const prevMuted = prevBackendMutedRef.current;
+    prevBackendMutedRef.current = session.myMuted;
+    if (prevMuted === false && session.myMuted === true && voice.isMicrophoneEnabled) {
+      void voice.setMicrophoneEnabled(false);
+    }
+  }, [session, voice.isMicrophoneEnabled, voice.setMicrophoneEnabled]);
+
   // Sync Session context MiniBar and server role transitions cleanly
   useEffect(() => {
-    console.log('[SESSION SYNC EFFECT]', {
-      sessionId: session?.id,
-      role: session?.myRole,
-      activeRoomId: activeRoomRef.current?.id,
-    });
     if (!session || session.status === 'CLOSED' || !session.myRole) {
       return;
     }
@@ -776,7 +1310,19 @@ export default function LiveRoomScreen() {
       return;
     }
     try {
+      const targetEnable = !voice.isMicrophoneEnabled;
       const nextEnabled = await voice.toggleMicrophone();
+      if (targetEnable && !nextEnabled) {
+        if (voice.micPermission === 'blocked') {
+          setFeedbackToast({
+            tone: 'error',
+            text: 'Microphone permission is blocked. Tap here to open App Settings.',
+            action: 'open_settings',
+          });
+        } else if (voice.lastError) {
+          setFeedbackToast({ tone: 'error', text: voice.lastError });
+        }
+      }
       const nextMuted = !nextEnabled;
       updateActiveRoomMute(nextMuted);
       if (nextMuted) {
@@ -789,12 +1335,16 @@ export default function LiveRoomScreen() {
     }
   };
 
-  const handleSendReaction = async (emoji: string) => {
-    const ok = await sendSessionMessageOptimistic(sessionId, emoji);
-    if (!ok) {
-      setFeedbackToast({ tone: 'error', text: 'Failed to send reaction.' });
-    }
-  };
+  const handleSendReaction = useCallback(
+    async (emoji: string) => {
+      setReactionTrayOpen(false);
+      const ok = await sendSessionMessageOptimistic(sessionId, emoji);
+      if (!ok) {
+        setFeedbackToast({ tone: 'error', text: 'Failed to send reaction.' });
+      }
+    },
+    [sendSessionMessageOptimistic, sessionId],
+  );
 
   const handleSendChat = async () => {
     const trimmed = chatText.trim();
@@ -802,6 +1352,68 @@ export default function LiveRoomScreen() {
     setChatText('');
     await sendSessionMessageOptimistic(sessionId, trimmed);
   };
+
+  // Determine whether an unlocked non-Host guest seat is genuinely available
+  const hasAvailableSpeakerSeat = useMemo(() => {
+    if (!session) return false;
+    const hostId = session.hostUserId || session.host.id;
+    const sorted = [...(session.seats ?? [])].sort((a, b) => a.seatNumber - b.seatNumber);
+    const hostSeatId =
+      sorted.find((s) => s.occupantUserId === hostId || s.occupant?.id === hostId)?.id ??
+      (sorted[0] && !sorted[0].occupantUserId && !sorted[0].occupant ? sorted[0].id : null);
+    return sorted.some(
+      (seat) =>
+        seat.id !== hostSeatId &&
+        seat.occupantUserId !== hostId &&
+        seat.occupant?.id !== hostId &&
+        !seat.occupant &&
+        !seat.occupantUserId &&
+        !seat.isLocked,
+    );
+  }, [session]);
+
+  const handlePromoteJoinedUser = useCallback(
+    async (targetParticipant?: SessionParticipantItem | null) => {
+      const target = targetParticipant ?? activeJoinNotice;
+      if (!target || !session || session.myRole !== 'HOST') return;
+      if (target.role !== 'LISTENER') {
+        setFeedbackToast({ tone: 'error', text: `${target.displayName} is already on the speaker stage.` });
+        return;
+      }
+      if (!hasAvailableSpeakerSeat) {
+        setFeedbackToast({
+          tone: 'error',
+          text: 'All speaker seats are full. Free a speaker seat before promoting.',
+        });
+        return;
+      }
+      if (promotingUserId) return;
+
+      setPromotingUserId(target.userId);
+      try {
+        await api.promoteSessionParticipant(sessionId, target.userId);
+        dismissJoinNotice(target.userId);
+        setFeedbackToast({
+          tone: 'ok',
+          text: `${target.displayName || target.username} is now on the speaker stage.`,
+        });
+        await queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
+      } catch (err) {
+        setFeedbackToast({ tone: 'error', text: getErrorMessage(err) });
+      } finally {
+        setPromotingUserId(null);
+      }
+    },
+    [
+      activeJoinNotice,
+      dismissJoinNotice,
+      hasAvailableSpeakerSeat,
+      promotingUserId,
+      queryClient,
+      session,
+      sessionId,
+    ],
+  );
 
   const handleEndSessionHost = async () => {
     setIsExiting(true);
@@ -870,38 +1482,106 @@ export default function LiveRoomScreen() {
   };
 
   const messages = useMemo(() => {
-    const seen = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenIdemKeys = new Set<string>();
     const combined: RoomChatMessage[] = [];
     for (const m of [...olderMessages, ...(messagesQuery.data?.messages ?? [])]) {
-      if (!seen.has(m.id)) {
-        seen.add(m.id);
-        combined.push(m);
-      }
+      if (seenIds.has(m.id)) continue;
+      if (m.idempotencyKey && seenIdemKeys.has(m.idempotencyKey)) continue;
+      seenIds.add(m.id);
+      if (m.idempotencyKey) seenIdemKeys.add(m.idempotencyKey);
+      combined.push(m);
     }
-    const pendingMsgs = (outbox.room[sessionId] ?? []).map<RoomChatMessage>((p) => ({
-      id: p.idempotencyKey,
-      roomId: sessionId,
-      kind: 'text',
-      sender: p.sender,
-      body: p.body,
-      createdAt: p.createdAt,
-      clientStatus: p.status,
-      localError: p.errorMessage,
-      idempotencyKey: p.idempotencyKey,
-    }));
+    const pendingMsgs = (outbox.room[sessionId] ?? [])
+      .filter((p) => !seenIds.has(p.idempotencyKey) && !seenIdemKeys.has(p.idempotencyKey))
+      .map<RoomChatMessage>((p) => ({
+        id: p.idempotencyKey,
+        roomId: sessionId,
+        kind: 'text',
+        sender: p.sender,
+        body: p.body,
+        createdAt: p.createdAt,
+        clientStatus: p.status,
+        localError: p.errorMessage,
+        idempotencyKey: p.idempotencyKey,
+      }));
     return [...combined, ...pendingMsgs];
   }, [messagesQuery.data?.messages, olderMessages, outbox.room, sessionId]);
 
-  const floatingMessages = useMemo(() => messages.slice(-4), [messages]);
+  const maxVisibleFloating = windowHeight < 700 ? 3 : MAX_FLOATING_CHAT_ITEMS;
+
+  // Deduplicate incoming chat messages by ID / idempotencyKey into animated floating items
+  useEffect(() => {
+    if (!sessionId || messages.length === 0) return;
+
+    if (seededFloatingSessionRef.current !== sessionId) {
+      seededFloatingSessionRef.current = sessionId;
+      for (const m of messages.slice(0, -2)) {
+        seenFloatingMsgIdsRef.current.add(m.id);
+        if (m.idempotencyKey) seenFloatingMsgIdsRef.current.add(m.idempotencyKey);
+      }
+      const recentSeed = messages.slice(-2);
+      const seededEntries: FloatingChatEntry[] = [];
+      for (const m of recentSeed) {
+        seenFloatingMsgIdsRef.current.add(m.id);
+        if (m.idempotencyKey) seenFloatingMsgIdsRef.current.add(m.idempotencyKey);
+        seededEntries.push({ id: m.id, message: m });
+      }
+      if (seededEntries.length > 0) {
+        setFloatingEntries(seededEntries.slice(-maxVisibleFloating));
+      }
+      return;
+    }
+
+    const fresh: FloatingChatEntry[] = [];
+    for (const m of messages) {
+      const idemMatch = m.idempotencyKey && seenFloatingMsgIdsRef.current.has(m.idempotencyKey);
+      if (seenFloatingMsgIdsRef.current.has(m.id) || idemMatch) {
+        seenFloatingMsgIdsRef.current.add(m.id);
+        if (m.idempotencyKey) seenFloatingMsgIdsRef.current.add(m.idempotencyKey);
+        continue;
+      }
+      seenFloatingMsgIdsRef.current.add(m.id);
+      if (m.idempotencyKey) seenFloatingMsgIdsRef.current.add(m.idempotencyKey);
+      fresh.push({ id: m.id, message: m });
+    }
+
+    if (seenFloatingMsgIdsRef.current.size > 400) {
+      const keep = new Set(messages.slice(-50).map((m) => m.id));
+      seenFloatingMsgIdsRef.current = keep;
+    }
+
+    if (fresh.length > 0) {
+      setFloatingEntries((prev) => [...prev, ...fresh].slice(-maxVisibleFloating));
+    }
+  }, [maxVisibleFloating, messages, sessionId]);
+
+  const handleExpireFloatingChat = useCallback((id: string) => {
+    setFloatingEntries((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const handleOpenChatSheet = useCallback(() => {
+    setReactionTrayOpen(false);
+    setOpenPanel((current) => current === 'chat' ? null : 'chat');
+  }, []);
+
+  const handleSelectEmptySeat = useCallback(() => {
+    if (!session) return;
+    if (session.myRole === 'LISTENER') {
+      raiseHandMutation.mutate();
+    } else if (canManageRequests) {
+      setOpenSheet('requests');
+    }
+  }, [canManageRequests, raiseHandMutation, session]);
+
   const activeGiftAlert: RoomGiftDeliveredEvent | undefined = (roomGiftAlerts[sessionId] ?? [])[0];
 
-  useEffect(() => {
-    if (!activeGiftAlert) return;
-    const t = setTimeout(() => {
-      dismissRoomGiftAlert(sessionId, activeGiftAlert.giftTransactionId);
-    }, 4500);
-    return () => clearTimeout(t);
-  }, [activeGiftAlert, dismissRoomGiftAlert, sessionId]);
+  const handleDismissGiftAlert = useCallback(
+    (txId: string) => {
+      dismissRoomGiftAlert(sessionId, txId);
+    },
+    [dismissRoomGiftAlert, sessionId],
+  );
 
   const filteredParticipants = useMemo(() => {
     const list = session?.participants ?? [];
@@ -935,13 +1615,8 @@ export default function LiveRoomScreen() {
 
   if (sessionQuery.isPending) {
     return (
-      <View style={{
-        flex: 1,
-        justifyContent: 'center',
-        alignItems: 'center',
-        gap: 12
-      }}
-      >
+      <View style={styles.loadingScreen}>
+        <RoomAtmosphericBackdrop />
         <StatusBar style="light" />
         <ActivityIndicator size="large" color={brandColors.primary} />
         <Text style={styles.loadingStageText}>Joining Audio Stage...</Text>
@@ -977,316 +1652,473 @@ export default function LiveRoomScreen() {
   const giftRecipients = giftRecipientsQuery.data?.recipients ?? [];
   const giftCatalog = giftCatalogQuery.data?.gifts ?? [];
   const giftFeed: RoomGiftFeedItem[] = giftFeedQuery.data?.gifts ?? [];
-  const isListener = session.myRole === 'LISTENER';
-  console.log('[LIVE ROOM UI]', {
-    hasSession: !!session,
-    hasActiveRoom: !!activeRoom,
-    status: session?.status,
-    role: session?.myRole,
-    connectionState: voice.connectionState,
-  });
+  const compactStage = windowHeight < 710;
+
   return (
-    <View
-      style={{
-        flex: 1,
-        width: '100%',
-        backgroundColor: '#FFD6DC',
-      }}
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
+      <View style={styles.roomRoot}>
+        <RoomAtmosphericBackdrop />
+        <StatusBar style="light" />
 
-      <StatusBar style="light" />
-      {/* Compact Live Room Header */}
-      <View style={[styles.headerBar, { paddingTop: Math.max(insets.top, spacing[1]) + 4 }]}>
-        <Pressable
-          onPress={handleMinimize}
-          accessibilityRole="button"
-          accessibilityLabel="Minimize voice room"
-          style={styles.headerDarkBtn}
+        {/* Compact Live Room Header */}
+        <View style={[styles.headerBar, { paddingTop: Math.max(insets.top, spacing[1]) + 4 }]}>
+          <Pressable
+            onPress={handleMinimize}
+            accessibilityRole="button"
+            accessibilityLabel="Minimize voice room"
+            style={({ pressed }) => [styles.headerDarkBtn, pressed && styles.seatPressed]}
+          >
+            <ChevronDown size={19} color={stageColors.textPrimary} />
+          </Pressable>
+
+          <AvatarWithPresence
+            name={session.spaceName}
+            avatarId={session.host?.avatarId ?? null}
+            size={36}
+            online
+            tone="stage"
+          />
+
+          <View style={styles.headerTitleCol}>
+            <Text style={styles.roomTitleText} numberOfLines={1}>
+              {session.title || session.spaceName}
+            </Text>
+            <View style={styles.roomMetaLine}>
+              <Text style={styles.roomIdTag}>ID {session.id.slice(0, 6).toUpperCase()}</Text>
+              <Text style={styles.metaDot}>·</Text>
+              <Users size={11} color={stageColors.textSecondary} />
+              <Text style={[styles.metaCountText, tabularNums]}>{session.participantCount}</Text>
+              {session.mySpaceRole === null ? (
+                <Pressable
+                  onPress={() => followSpaceMutation.mutate()}
+                  style={({ pressed }) => [styles.followSpaceChip, pressed && styles.seatPressed]}
+                >
+                  <Text style={styles.followSpaceText}>+ Follow Room</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+
+          <View style={styles.headerActions}>
+            <Pressable
+              onPress={() => void voice.cycleAudioOutput()}
+              accessibilityRole="button"
+              accessibilityLabel={`Audio output ${voice.audioOutput}`}
+              style={({ pressed }) => [styles.headerDarkBtn, pressed && styles.seatPressed]}
+            >
+              {voice.audioOutput === 'bluetooth' || voice.audioOutput === 'headset' ? (
+                <Headphones size={17} color={colors.status.live} />
+              ) : (
+                <Volume2 size={17} color={stageColors.textPrimary} />
+              )}
+            </Pressable>
+            <Pressable
+              onPress={() =>
+                void Share.share({
+                  message: `Join us live in "${session.title || session.spaceName}" on Tweo!`,
+                })
+              }
+              accessibilityRole="button"
+              accessibilityLabel="Share room"
+              style={({ pressed }) => [styles.headerDarkBtn, pressed && styles.seatPressed]}
+            >
+              <Share2 size={17} color={stageColors.textPrimary} />
+            </Pressable>
+            <Pressable
+              onPress={() => setOpenSheet('settings')}
+              accessibilityRole="button"
+              accessibilityLabel="More options"
+              style={({ pressed }) => [styles.headerDarkBtn, pressed && styles.seatPressed]}
+            >
+              <MoreHorizontal size={17} color={stageColors.textPrimary} />
+            </Pressable>
+            <Pressable
+              onPress={() => setExitOverlayOpen(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Exit room"
+              style={({ pressed }) => [styles.exitHeaderBtn, pressed && styles.seatPressed]}
+            >
+              <LogOut size={16} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Reconnection / Audio Interruption Notice Bar */}
+        {voice.connectionState === 'reconnecting' || voice.connectionState === 'failed' || voice.audioInterruptionActive ? (
+          <Pressable onPress={() => void voice.retryConnect()} style={styles.reconnectBar}>
+            <RefreshCw size={14} color="#FFFFFF" />
+            <Text style={styles.reconnectText}>
+              {voice.audioInterruptionActive
+                ? 'Audio paused during phone interruption · Will resume automatically'
+                : voice.lastError ||
+                (voice.connectionState === 'reconnecting'
+                  ? 'Reconnecting voice audio...'
+                  : 'Audio connection interrupted · Tap to reconnect')}
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {feedbackToast ? (
+          <Pressable
+            onPress={() => {
+              if (feedbackToast.action === 'open_settings') {
+                void voice.openPermissionSettings();
+              }
+              setFeedbackToast(null);
+            }}
+            style={[
+              styles.toastBar,
+              { backgroundColor: feedbackToast.tone === 'error' ? colors.status.danger : 'rgba(21, 128, 61, 0.92)' },
+            ]}
+          >
+            <Text style={styles.toastText}>{feedbackToast.text}</Text>
+          </Pressable>
+        ) : null}
+
+        {/* Right-Side Animated Gift Toast Overlay (non-blocking wrapper so touches below/left pass cleanly) */}
+        {activeGiftAlert ? (
+          <View
+            pointerEvents="box-none"
+            style={[styles.floatingGiftOverlay, { top: Math.max(insets.top, spacing[1]) + 54 }]}
+          >
+            <FloatingGiftToast
+              key={activeGiftAlert.giftTransactionId}
+              alert={activeGiftAlert}
+              currentUserId={user?.id}
+              onDismiss={handleDismissGiftAlert}
+            />
+          </View>
+        ) : null}
+
+        {/* Scrollable Stage (cleanly separated above Activity Stack & Bottom Dock) */}
+        <ScrollView
+          style={styles.stageScroll}
+          contentContainerStyle={styles.stageScrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
-          <ChevronDown size={19} color={stageColors.textPrimary} />
-        </Pressable>
+          <SpeakerStageSection
+            session={session}
+            voiceByUserId={voiceByUserId}
+            pendingRequestUserIds={pendingRequestUserIds}
+            canManageRequests={canManageRequests}
+            compactStage={compactStage}
+            onSelectParticipant={setSelectedParticipant}
+            onPressEmptySeat={handleSelectEmptySeat}
+          />
+        </ScrollView>
 
-        <AvatarWithPresence
-          name={session.spaceName}
-          avatarId={session.host?.avatarId ?? null}
-          size={36}
-          online
-          tone="stage"
-        />
+        {/* Non-Blocking Activity Stack Between Stage & Bottom Dock:
+          1. Floating Join Notification (with Host-only promotion arrow)
+          2. Animated Floating Chat Messages */}
+        {(activeJoinNotice || floatingEntries.length > 0 || reactionTrayOpen) ? (
+          <View pointerEvents="box-none" style={styles.activityStackDock}>
+            {activeJoinNotice ? (
+              <FloatingJoinNoticeCard
+                key={activeJoinNotice.userId}
+                participant={activeJoinNotice}
+                isHostViewer={session.myRole === 'HOST'}
+                hasAvailableSpeakerSeat={hasAvailableSpeakerSeat}
+                isPromoting={promotingUserId === activeJoinNotice.userId}
+                onPromote={(target) => void handlePromoteJoinedUser(target)}
+                onDismiss={dismissJoinNotice}
+              />
+            ) : null}
 
-        <View style={styles.headerTitleCol}>
-          <Text style={styles.roomTitleText} numberOfLines={1}>
-            {session.title || session.spaceName}
-          </Text>
-          <View style={styles.roomMetaLine}>
-            <Text style={styles.roomIdTag}>ID {session.id.slice(0, 6).toUpperCase()}</Text>
-            <Text style={styles.metaDot}>·</Text>
-            <Users size={11} color={stageColors.textSecondary} />
-            <Text style={[styles.metaCountText, tabularNums]}>{session.participantCount}</Text>
-            {session.mySpaceRole === null ? (
-              <Pressable
-                onPress={() => followSpaceMutation.mutate()}
-                style={styles.followSpaceChip}
-              >
-                <Text style={styles.followSpaceText}>+ Follow Room</Text>
-              </Pressable>
+            <FloatingChatFeed
+              entries={floatingEntries}
+              onExpire={handleExpireFloatingChat}
+              onOpenChat={handleOpenChatSheet}
+            />
+
+            {reactionTrayOpen ? (
+              <View style={styles.reactionTrayFloat}>
+                {QUICK_REACTIONS.map((emoji) => (
+                  <Pressable
+                    key={emoji}
+                    onPress={() => void handleSendReaction(emoji)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Send reaction ${emoji}`}
+                    style={({ pressed }) => [styles.reactionChipFloat, pressed && styles.seatPressed]}
+                  >
+                    <Text style={styles.reactionEmoji}>{emoji}</Text>
+                  </Pressable>
+                ))}
+              </View>
             ) : null}
           </View>
-        </View>
+        ) : null}
 
-        <View style={styles.headerActions}>
+        {/* Compact Bottom Controls Bar: Mic / React / Chat / Gifts / More */}
+        <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, spacing[1]) + 4 }]}>
           <Pressable
-            onPress={() =>
-              void Share.share({
-                message: `Join us live in "${session.title || session.spaceName}" on Tweo!`,
-              })
+            onPress={() => void handleToggleMic()}
+            accessibilityRole="button"
+            accessibilityLabel={
+              voice.canPublishAudio
+                ? voice.isMicrophoneEnabled
+                  ? 'Mute microphone'
+                  : 'Unmute microphone'
+                : myHandRaised
+                  ? 'Hand raised'
+                  : 'Raise hand'
             }
-            accessibilityLabel="Share room"
-            style={styles.headerDarkBtn}
+            style={({ pressed }) => [
+              styles.ctrlBtn,
+              voice.canPublishAudio
+                ? voice.isMicrophoneEnabled
+                  ? styles.ctrlMicLive
+                  : styles.ctrlDark
+                : myHandRaised
+                  ? styles.ctrlHandActive
+                  : styles.ctrlDark,
+              pressed && styles.seatPressed,
+            ]}
           >
-            <Share2 size={17} color={stageColors.textPrimary} />
-          </Pressable>
-          <Pressable
-            onPress={() => setOpenSheet('settings')}
-            accessibilityLabel="More options"
-            style={styles.headerDarkBtn}
-          >
-            <MoreHorizontal size={17} color={stageColors.textPrimary} />
-          </Pressable>
-          <Pressable
-            onPress={() => setExitOverlayOpen(true)}
-            accessibilityLabel="Exit room"
-            style={styles.exitHeaderBtn}
-          >
-            <LogOut size={16} color="#FFFFFF" />
-          </Pressable>
-        </View>
-      </View>
-
-      {/* Reconnection / Role Notice Bar */}
-      {voice.connectionState === 'reconnecting' || voice.connectionState === 'failed' ? (
-        <Pressable onPress={() => void voice.retryConnect()} style={styles.reconnectBar}>
-          <RefreshCw size={14} color="#FFFFFF" />
-          <Text style={styles.reconnectText}>
-            {voice.lastError || 'Audio reconnecting... Tap to retry LiveKit'}
-          </Text>
-        </Pressable>
-      ) : null}
-
-      {feedbackToast ? (
-        <Pressable
-          onPress={() => setFeedbackToast(null)}
-          style={[
-            styles.toastBar,
-            { backgroundColor: feedbackToast.tone === 'error' ? colors.status.danger : 'rgba(21, 128, 61, 0.92)' },
-          ]}
-        >
-          <Text style={styles.toastText}>{feedbackToast.text}</Text>
-        </Pressable>
-      ) : null}
-
-      {/* Animated Gift Delivery Toast */}
-      {activeGiftAlert ? (
-        <Pressable
-          onPress={() => dismissRoomGiftAlert(sessionId, activeGiftAlert.giftTransactionId)}
-          style={styles.giftAlertBanner}
-        >
-          <Gift size={18} color={colors.status.coins} />
-          <View style={styles.giftAlertCopy}>
-            <Text style={styles.giftAlertTitle} numberOfLines={1}>
-              {activeGiftAlert.sender.displayName} sent {activeGiftAlert.quantity}x {activeGiftAlert.giftName}
-            </Text>
-            <Text style={styles.giftAlertSub} numberOfLines={1}>
-              to {activeGiftAlert.recipient.displayName} · {activeGiftAlert.totalCoinCost} coins
-            </Text>
-          </View>
-        </Pressable>
-      ) : null}
-
-      {/* Scrollable Stage + Non-Blocking Activity Feed */}
-      <ScrollView
-        style={styles.flex}
-        contentContainerStyle={styles.stageScrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        <SpeakerStageSection
-          session={session}
-          voiceByUserId={voiceByUserId}
-          pendingRequestUserIds={pendingRequestUserIds}
-          canManageRequests={canManageRequests}
-          onSelectParticipant={setSelectedParticipant}
-          onPressEmptySeat={() => {
-            if (isListener) {
-              raiseHandMutation.mutate();
-            } else if (canManageRequests) {
-              setOpenSheet('requests');
-            }
-          }}
-        />
-
-
-        <View style={styles.floatingFeedBox}>
-          {floatingMessages.map((msg) => (
-            <Pressable
-              key={msg.id}
-              onPress={() => setOpenSheet('chat')}
-              style={[styles.floatingMsgRow, msg.kind === 'gift' && styles.floatingGiftMsg]}
-            >
-              <AvatarWithPresence name={msg.sender.displayName} avatarId={msg.sender.avatarId} size={22} tone="stage" />
-              <Text style={styles.floatingMsgText} numberOfLines={2}>
-                <Text style={styles.floatingMsgName}>{msg.sender.displayName}: </Text>
-                {msg.body}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-      </ScrollView>
-
-      {/* Compact Bottom Controls Bar: Mic / Reactions / Chat / Gifts / More */}
-      <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, spacing[1]) + 4 }]}>
-        <Pressable
-          onPress={() => void handleToggleMic()}
-          accessibilityRole="button"
-          accessibilityLabel={
-            voice.canPublishAudio
-              ? voice.isMicrophoneEnabled
-                ? 'Mute microphone'
-                : 'Unmute microphone'
-              : myHandRaised
-                ? 'Hand raised'
-                : 'Raise hand'
-          }
-          style={[
-            styles.ctrlBtn,
-            voice.canPublishAudio
-              ? voice.isMicrophoneEnabled
-                ? styles.ctrlMicLive
-                : styles.ctrlDark
-              : myHandRaised
-                ? styles.ctrlHandActive
-                : styles.ctrlDark,
-          ]}
-        >
-          {voice.canPublishAudio ? (
-            voice.isMicrophoneEnabled ? (
-              <Mic size={20} color="#FFFFFF" />
+            {voice.canPublishAudio ? (
+              voice.isMicrophoneEnabled ? (
+                <Mic size={20} color="#FFFFFF" />
+              ) : (
+                <MicOff size={20} color="#FCA5A5" />
+              )
             ) : (
-              <MicOff size={20} color="#FCA5A5" />
-            )
-          ) : (
-            <Hand size={20} color={myHandRaised ? '#FFFFFF' : stageColors.navInactive} />
-          )}
-          <Text style={styles.ctrlLabel}>
-            {voice.canPublishAudio ? (voice.isMicrophoneEnabled ? 'Mic On' : 'Muted') : myHandRaised ? 'Requested' : 'Speak'}
-          </Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => void handleSendReaction(QUICK_REACTIONS[Math.floor(Math.random() * QUICK_REACTIONS.length)] ?? '❤️')}
-          style={[styles.ctrlBtn, styles.ctrlDark]}
-        >
-          <Smile size={20} color={stageColors.navInactive} />
-          <Text style={styles.ctrlLabel}>React</Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => setOpenSheet('chat')}
-          style={[styles.ctrlBtn, styles.ctrlDark]}
-        >
-          <MessageSquare size={20} color={stageColors.navInactive} />
-          <Text style={styles.ctrlLabel}>Chat</Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => setOpenSheet('gifts')}
-          style={[styles.ctrlBtn, styles.ctrlGiftBtn]}
-        >
-          <Gift size={20} color={colors.status.coins} />
-          <Text style={[styles.ctrlLabel, { color: colors.status.coins }]}>Gifts</Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => setOpenSheet(canManageRequests ? 'management' : 'participants')}
-          style={[styles.ctrlBtn, styles.ctrlDark]}
-        >
-          <Sliders size={20} color={stageColors.navInactive} />
-          <Text style={styles.ctrlLabel}>More</Text>
-          {pendingRequests.length > 0 && canManageRequests ? (
-            <View style={styles.moreBadge}>
-              <Text style={styles.moreBadgeText}>{pendingRequests.length}</Text>
-            </View>
-          ) : null}
-        </Pressable>
-      </View>
-
-      {/* --- IN-SCREEN BOTTOM SHEETS (ZERO EXTRA ROUTES!) --- */}
-
-      {/* 1. Participants Sheet */}
-      <Modal
-        visible={openSheet === 'participants'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setOpenSheet(null)}
-      >
-        <Pressable style={styles.sheetBackdrop} onPress={() => setOpenSheet(null)}>
-          <Pressable style={styles.darkSheet} onPress={() => { }}>
-            <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>Participants ({session.participants.length})</Text>
-              <Pressable onPress={() => setOpenSheet(null)}>
-                <X size={20} color={stageColors.textSecondary} />
-              </Pressable>
-            </View>
-
-            <TextInput
-              value={participantSearch}
-              onChangeText={setParticipantSearch}
-              placeholder="Search participants..."
-              placeholderTextColor={stageColors.textMuted}
-              style={styles.darkInput}
-            />
-
-            <View style={styles.filterPillsRow}>
-              {(['all', 'speakers', 'audience'] as const).map((tab) => (
-                <Pressable
-                  key={tab}
-                  onPress={() => setParticipantFilter(tab)}
-                  style={[styles.sheetTabPill, participantFilter === tab && styles.sheetTabPillActive]}
-                >
-                  <Text style={styles.sheetTabText}>{tab.toUpperCase()}</Text>
-                </Pressable>
-              ))}
-            </View>
-
-            <FlatList
-              data={filteredParticipants}
-              keyExtractor={(item) => item.userId}
-              style={{ maxHeight: 330 }}
-              renderItem={({ item }) => (
-                <Pressable
-                  onPress={() => {
-                    setOpenSheet(null);
-                    setSelectedParticipant(item);
-                  }}
-                  style={styles.partRow}
-                >
-                  <AvatarWithPresence name={item.displayName} avatarId={item.avatarId} size={40} tone="stage" />
-                  <View style={styles.partInfo}>
-                    <Text style={styles.partName}>{item.displayName}</Text>
-                    <Text style={styles.partMeta}>
-                      @{item.username} · {item.role}
-                      {item.seatNumber !== null ? ` · Seat ${item.seatNumber + 1}` : ''}
-                    </Text>
-                  </View>
-                  {item.isMuted ? <MicOff size={15} color="#FCA5A5" /> : <Mic size={15} color={colors.status.live} />}
-                </Pressable>
-              )}
-            />
+              <Hand size={20} color={myHandRaised ? '#FFFFFF' : stageColors.navInactive} />
+            )}
+            <Text style={styles.ctrlLabel}>
+              {voice.canPublishAudio ? (voice.isMicrophoneEnabled ? 'Mic On' : 'Muted') : myHandRaised ? 'Requested' : 'Speak'}
+            </Text>
           </Pressable>
-        </Pressable>
-      </Modal>
 
-      {/* 2. Chat Sheet */}
-      <Modal
+          <Pressable
+            onPress={() => setReactionTrayOpen((prev) => !prev)}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: reactionTrayOpen }}
+            accessibilityLabel="Quick reactions"
+            style={({ pressed }) => [
+              styles.ctrlBtn,
+              reactionTrayOpen ? styles.ctrlReactActive : styles.ctrlDark,
+              pressed && styles.seatPressed,
+            ]}
+          >
+            <Smile size={20} color={reactionTrayOpen ? '#FFFFFF' : stageColors.navInactive} />
+            <Text style={[styles.ctrlLabel, reactionTrayOpen && { color: '#FFFFFF' }]}>React</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              setReactionTrayOpen(false);
+              setOpenPanel(current => current === 'chat' ? null : 'chat');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Open room chat"
+            style={({ pressed }) => [styles.ctrlBtn, styles.ctrlDark, pressed && styles.seatPressed]}
+          >
+            <MessageSquare size={20} color={stageColors.navInactive} />
+            <Text style={styles.ctrlLabel}>Chat</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              setReactionTrayOpen(false);
+              setOpenPanel(current => current === 'gifts' ? null : 'gifts');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Send gifts"
+            style={({ pressed }) => [styles.ctrlBtn, styles.ctrlGiftBtn, pressed && styles.seatPressed]}
+          >
+            <Gift size={20} color={colors.status.coins} />
+            <Text style={[styles.ctrlLabel, { color: colors.status.coins }]}>Gifts</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              setReactionTrayOpen(false);
+              setOpenSheet(canManageRequests ? 'management' : 'participants');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="More room options"
+            style={({ pressed }) => [styles.ctrlBtn, styles.ctrlDark, pressed && styles.seatPressed]}
+          >
+            <Sliders size={20} color={stageColors.navInactive} />
+            <Text style={styles.ctrlLabel}>More</Text>
+            {pendingRequests.length > 0 && canManageRequests ? (
+              <View style={styles.moreBadge}>
+                <Text style={styles.moreBadgeText}>{pendingRequests.length}</Text>
+              </View>
+            ) : null}
+          </Pressable>
+        </View>
+
+        <View style={styles.roomOverlay} pointerEvents="box-none">
+          {/* LEFT: CHAT */}
+          <View style={styles.chatPanel}>
+            {openPanel === 'chat' && (
+              <View style={styles.chatContainer}>
+                <View style={styles.chatHeader}>
+                  <Text style={styles.sheetTitle}>Live Chat</Text>
+                  <Pressable onPress={() => setOpenPanel(null)}>
+                    <X size={18} color="#FFFFFF" />
+                  </Pressable>
+                </View>
+
+                <FlatList
+                  data={messages}
+                  keyExtractor={(item) => item.id}
+                  renderItem={({ item }) => (
+                    <View style={styles.chatBubble}>
+                      <Text style={styles.chatSender}>
+                        {item.sender.displayName}
+                      </Text>
+                      <Text style={styles.chatBody}>{item.body}</Text>
+                    </View>
+                  )}
+                  style={styles.chatMessages}
+                  keyboardShouldPersistTaps="handled"
+                />
+
+                <View style={styles.composerRow}>
+                  <TextInput
+                    value={chatText}
+                    onChangeText={setChatText}
+                    placeholder="Say something..."
+                    placeholderTextColor="#A99AA2"
+                    style={styles.darkInput}
+                    returnKeyType="send"
+                    onSubmitEditing={() => void handleSendChat()}
+                  />
+
+                  <Pressable
+                    onPress={() => void handleSendChat()}
+                    style={styles.sendChatBtn}
+                  >
+                    <Send size={17} color="#FFFFFF" />
+                  </Pressable>
+                </View>
+              </View>
+            )}
+          </View>
+
+          {/* RIGHT: GIFTS AND REQUESTS */}
+          <View style={styles.rightPanel}>
+
+            {openPanel === 'gifts' && (
+              <View style={styles.giftPanel}>
+                {/* Move your existing gift recipient, category,
+            catalog, quantity and send-gift JSX here. */}
+              </View>
+            )}
+
+            {openPanel === 'requests' && (
+              <View style={styles.requestPanel}>
+                <Text style={styles.sheetTitle}>
+                  Requests ({pendingRequests.length})
+                </Text>
+
+                {pendingRequests.map((req) => (
+                  <View key={req.id} style={styles.partRow}>
+                    <AvatarWithPresence
+                      name={req.displayName}
+                      avatarId={req.avatarId}
+                      size={32}
+                      tone="stage"
+                    />
+
+                    <View style={styles.partInfo}>
+                      <Text style={styles.partName}>{req.displayName}</Text>
+                      <Text style={styles.partMeta}>Wants a mic</Text>
+                    </View>
+
+                    <Pressable
+                      onPress={() =>
+                        reviewRequestMutation.mutate({
+                          requestId: req.id,
+                          approve: true,
+                        })
+                      }
+                      style={styles.acceptPill}
+                    >
+                      <Check size={14} color="#FFFFFF" />
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+            )}
+
+          </View>
+        </View>
+
+        {/* --- IN-SCREEN BOTTOM SHEETS (ZERO EXTRA ROUTES!) --- */}
+
+        {/* 1. Participants Sheet */}
+        <Modal
+          visible={openSheet === 'participants'}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setOpenSheet(null)}
+        >
+          <View style={styles.sheetBackdrop}>
+            <Pressable style={styles.flex} onPress={() => setOpenSheet(null)} />
+            <View style={styles.darkSheet}>
+              <View style={styles.sheetHeader}>
+                <Text style={styles.sheetTitle}>Participants ({session.participants.length})</Text>
+                <Pressable onPress={() => setOpenSheet(null)}>
+                  <X size={20} color={stageColors.textSecondary} />
+                </Pressable>
+              </View>
+
+              <TextInput
+                value={participantSearch}
+                onChangeText={setParticipantSearch}
+                placeholder="Search participants..."
+                placeholderTextColor={stageColors.textMuted}
+                style={styles.darkInput}
+              />
+
+              <View style={styles.filterPillsRow}>
+                {(['all', 'speakers', 'audience'] as const).map((tab) => (
+                  <Pressable
+                    key={tab}
+                    onPress={() => setParticipantFilter(tab)}
+                    style={[styles.sheetTabPill, participantFilter === tab && styles.sheetTabPillActive]}
+                  >
+                    <Text style={styles.sheetTabText}>{tab.toUpperCase()}</Text>
+                  </Pressable>
+                ))}
+              </View>
+
+              <FlatList
+                data={filteredParticipants}
+                keyExtractor={(item) => item.userId}
+                style={{ maxHeight: 330 }}
+                renderItem={({ item }) => (
+                  <Pressable
+                    onPress={() => {
+                      setOpenSheet(null);
+                      setSelectedParticipant(item);
+                    }}
+                    style={styles.partRow}
+                  >
+                    <AvatarWithPresence name={item.displayName} avatarId={item.avatarId} size={40} tone="stage" />
+                    <View style={styles.partInfo}>
+                      <Text style={styles.partName}>{item.displayName}</Text>
+                      <Text style={styles.partMeta}>
+                        @{item.username} · {item.role}
+                        {item.seatNumber !== null ? ` · Seat ${item.seatNumber + 1}` : ''}
+                      </Text>
+                    </View>
+                    {item.isMuted ? <MicOff size={15} color="#FCA5A5" /> : <Mic size={15} color={colors.status.live} />}
+                  </Pressable>
+                )}
+              />
+            </View>
+          </View>
+        </Modal>
+
+        {/* 2. Chat Sheet */}
+        {/* <Modal
         visible={openSheet === 'chat'}
         transparent
         animationType="slide"
@@ -1391,17 +2223,18 @@ export default function LiveRoomScreen() {
             </View>
           </View>
         </KeyboardAvoidingView>
-      </Modal>
+      </Modal> */}
 
-      {/* 3. Gifts Sheet */}
-      <Modal
+        {/* 3. Gifts Sheet */}
+        {/* <Modal
         visible={openSheet === 'gifts'}
         transparent
         animationType="slide"
         onRequestClose={() => setOpenSheet(null)}
       >
-        <Pressable style={styles.sheetBackdrop} onPress={() => setOpenSheet(null)}>
-          <Pressable style={styles.darkSheet} onPress={() => { }}>
+        <View style={styles.sheetBackdrop}>
+          <Pressable style={styles.flex} onPress={() => setOpenSheet(null)} />
+          <View style={styles.darkSheet}>
             <View style={styles.sheetHeader}>
               <Text style={styles.sheetTitle}>Send Virtual Gift</Text>
               <View style={styles.walletPill}>
@@ -1488,19 +2321,20 @@ export default function LiveRoomScreen() {
                     : 'Choose Gift & Recipient'}
               </Text>
             </Pressable>
-          </Pressable>
-        </Pressable>
-      </Modal>
+          </View>
+        </View>
+      </Modal> */}
 
-      {/* 4. Speaker Requests Sheet */}
-      <Modal
+        {/* 4. Speaker Requests Sheet */}
+        {/* <Modal
         visible={openSheet === 'requests'}
         transparent
         animationType="slide"
         onRequestClose={() => setOpenSheet(null)}
       >
-        <Pressable style={styles.sheetBackdrop} onPress={() => setOpenSheet(null)}>
-          <Pressable style={styles.darkSheet} onPress={() => { }}>
+        <View style={styles.sheetBackdrop}>
+          <Pressable style={styles.flex} onPress={() => setOpenSheet(null)} />
+          <View style={styles.darkSheet}>
             <View style={styles.sheetHeader}>
               <Text style={styles.sheetTitle}>Speaker Requests ({pendingRequests.length})</Text>
               <Pressable onPress={() => setOpenSheet(null)}>
@@ -1533,450 +2367,505 @@ export default function LiveRoomScreen() {
                 </View>
               ))
             )}
-          </Pressable>
-        </Pressable>
-      </Modal>
+          </View>
+        </View>
+      </Modal> */}
 
-      {/* 5. Management Hub Sheet */}
-      <Modal
-        visible={openSheet === 'management'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setOpenSheet(null)}
-      >
-        <Pressable style={styles.sheetBackdrop} onPress={() => setOpenSheet(null)}>
-          <Pressable style={styles.darkSheet} onPress={() => { }}>
-            <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>Stage & Session Controls</Text>
-              <Pressable onPress={() => setOpenSheet(null)}>
-                <X size={20} color={stageColors.textSecondary} />
-              </Pressable>
-            </View>
+        {/* 5. Management Hub Sheet */}
+        <Modal
+          visible={openSheet === 'management'}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setOpenSheet(null)}
+        >
+          <View style={styles.sheetBackdrop}>
+            <Pressable style={styles.flex} onPress={() => setOpenSheet(null)} />
+            <View style={styles.darkSheet}>
+              <View style={styles.sheetHeader}>
+                <Text style={styles.sheetTitle}>Stage & Session Controls</Text>
+                <Pressable onPress={() => setOpenSheet(null)}>
+                  <X size={20} color={stageColors.textSecondary} />
+                </Pressable>
+              </View>
 
-            <Pressable
-              onPress={() => setOpenSheet('participants')}
-              style={styles.menuRowDark}
-            >
-              <Users size={18} color={stageColors.textPrimary} />
-              <Text style={styles.menuDarkText}>Participants & Moderation ({session.participants.length})</Text>
-            </Pressable>
-
-            {canManageRequests ? (
               <Pressable
-                onPress={() => setOpenSheet('requests')}
+                onPress={() => setOpenSheet('participants')}
                 style={styles.menuRowDark}
               >
-                <Hand size={18} color={colors.status.live} />
-                <Text style={styles.menuDarkText}>Speaker Queue ({pendingRequests.length})</Text>
+                <Users size={18} color={stageColors.textPrimary} />
+                <Text style={styles.menuDarkText}>Participants & Moderation ({session.participants.length})</Text>
               </Pressable>
-            ) : null}
 
-            <Pressable
-              onPress={() => setOpenSheet('settings')}
-              style={styles.menuRowDark}
-            >
-              <Settings size={18} color={stageColors.textPrimary} />
-              <Text style={styles.menuDarkText}>Audio Output, Minimize & Report</Text>
-            </Pressable>
-
-            {canEndSession ? (
-              <Pressable onPress={() => void handleEndSessionHost()} style={styles.endRoomBtn}>
-                <Text style={styles.endRoomBtnText}>End Voice Session (Keep Space Active)</Text>
-              </Pressable>
-            ) : null}
-          </Pressable>
-        </Pressable>
-      </Modal>
-
-      {/* 6. Settings Sheet */}
-      <Modal
-        visible={openSheet === 'settings'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setOpenSheet(null)}
-      >
-        <Pressable style={styles.sheetBackdrop} onPress={() => setOpenSheet(null)}>
-          <Pressable style={styles.darkSheet} onPress={() => { }}>
-            <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>Audio & Room Preferences</Text>
-              <Pressable onPress={() => setOpenSheet(null)}>
-                <X size={20} color={stageColors.textSecondary} />
-              </Pressable>
-            </View>
-
-            <Pressable onPress={() => void voice.cycleAudioOutput()} style={styles.menuRowDark}>
-              <Volume2 size={18} color={colors.status.live} />
-              <Text style={styles.menuDarkText}>Audio Output: {voice.audioOutput.toUpperCase()}</Text>
-            </Pressable>
-
-            <Pressable onPress={handleMinimize} style={styles.menuRowDark}>
-              <ChevronDown size={18} color={stageColors.textPrimary} />
-              <Text style={styles.menuDarkText}>Minimize Room (Keep Audio Alive)</Text>
-            </Pressable>
-
-            {resolvedSpaceId ? (
-              <Pressable
-                onPress={() => {
-                  voice.markMinimized(sessionId);
-                  setOpenSheet(null);
-                  router.push({ pathname: '/party/[spaceId]', params: { spaceId: resolvedSpaceId } });
-                }}
-                style={styles.menuRowDark}
-              >
-                <Shield size={18} color={stageColors.textPrimary} />
-                <Text style={styles.menuDarkText}>View Permanent Space Profile</Text>
-              </Pressable>
-            ) : null}
-
-            <Pressable
-              onPress={() => {
-                setOpenSheet(null);
-                router.push({ pathname: '/settings/report', params: { targetType: 'room', targetId: sessionId } });
-              }}
-              style={styles.menuRowDark}
-            >
-              <Flag size={18} color="#FCA5A5" />
-              <Text style={[styles.menuDarkText, { color: '#FCA5A5' }]}>Report Session</Text>
-            </Pressable>
-          </Pressable>
-        </Pressable>
-      </Modal>
-
-      {/* 7. Participant Action Sheet (Strictly Permission-Gated) */}
-      <Modal
-        visible={Boolean(selectedParticipant)}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setSelectedParticipant(null)}
-      >
-        <Pressable style={styles.sheetBackdrop} onPress={() => setSelectedParticipant(null)}>
-          <Pressable style={styles.darkSheet} onPress={() => { }}>
-            {selectedParticipant ? (
-              <>
-                <View style={styles.sheetHeader}>
-                  <AvatarWithPresence
-                    name={selectedParticipant.displayName}
-                    avatarId={selectedParticipant.avatarId}
-                    size={44}
-                    tone="stage"
-                  />
-                  <View style={{ flex: 1, marginLeft: 10 }}>
-                    <Text style={styles.sheetTitle}>{selectedParticipant.displayName}</Text>
-                    <Text style={styles.partMeta}>
-                      @{selectedParticipant.username} · Session {selectedParticipant.role}
-                      {selectedParticipant.spaceRole ? ` · Space ${selectedParticipant.spaceRole}` : ''}
-                    </Text>
-                  </View>
-                </View>
-
+              {canManageRequests ? (
                 <Pressable
-                  onPress={() => {
-                    const targetId = selectedParticipant.userId;
-                    setSelectedParticipant(null);
-                    router.push({ pathname: '/users/[id]', params: { id: targetId } });
-                  }}
+                  onPress={() => setOpenSheet('requests')}
                   style={styles.menuRowDark}
                 >
-                  <Users size={17} color={stageColors.textPrimary} />
-                  <Text style={styles.menuDarkText}>View Profile</Text>
+                  <Hand size={18} color={colors.status.live} />
+                  <Text style={styles.menuDarkText}>Speaker Queue ({pendingRequests.length})</Text>
                 </Pressable>
-
-                {selectedParticipant.userId !== user?.id ? (
-                  <>
-                    <Pressable
-                      onPress={() =>
-                        void openParticipantSheetAction(
-                          () => api.sendFriendRequest(selectedParticipant.userId),
-                          `Sent follow request to ${selectedParticipant.displayName}`,
-                        )
-                      }
-                      style={styles.menuRowDark}
-                    >
-                      <UserPlus size={17} color={brandColors.primary} />
-                      <Text style={styles.menuDarkText}>Follow</Text>
-                    </Pressable>
-
-                    <Pressable
-                      onPress={() => {
-                        setSelectedGiftRecipientId(selectedParticipant.userId);
-                        setSelectedParticipant(null);
-                        setOpenSheet('gifts');
-                      }}
-                      style={styles.menuRowDark}
-                    >
-                      <Gift size={17} color={colors.status.coins} />
-                      <Text style={styles.menuDarkText}>Send Virtual Gift</Text>
-                    </Pressable>
-                  </>
-                ) : null}
-
-                {canModerate && selectedParticipant.role !== 'HOST' ? (
-                  <Pressable
-                    onPress={() =>
-                      void openParticipantSheetAction(
-                        () =>
-                          selectedParticipant.isMuted
-                            ? api.unmuteSessionParticipant(sessionId, selectedParticipant.userId)
-                            : api.muteSessionParticipant(sessionId, selectedParticipant.userId),
-                        selectedParticipant.isMuted ? 'Unmuted participant' : 'Muted participant',
-                      )
-                    }
-                    style={styles.menuRowDark}
-                  >
-                    {selectedParticipant.isMuted ? (
-                      <Mic size={17} color={colors.status.live} />
-                    ) : (
-                      <MicOff size={17} color="#FCA5A5" />
-                    )}
-                    <Text style={styles.menuDarkText}>
-                      {selectedParticipant.isMuted ? 'Unmute Mic' : 'Mute Mic'}
-                    </Text>
-                  </Pressable>
-                ) : null}
-
-                {canManageRequests && selectedParticipant.role === 'LISTENER' ? (
-                  <Pressable
-                    onPress={() =>
-                      void openParticipantSheetAction(
-                        () => api.promoteSessionParticipant(sessionId, selectedParticipant.userId),
-                        'Promoted to speaker stage',
-                      )
-                    }
-                    style={styles.menuRowDark}
-                  >
-                    <Mic size={17} color={colors.status.success} />
-                    <Text style={styles.menuDarkText}>Invite to Speaker Stage</Text>
-                  </Pressable>
-                ) : null}
-
-                {canManageRequests &&
-                  (selectedParticipant.role === 'SPEAKER' || selectedParticipant.role === 'MODERATOR') &&
-                  selectedParticipant.userId !== user?.id ? (
-                  <Pressable
-                    onPress={() =>
-                      void openParticipantSheetAction(
-                        () => api.demoteSessionParticipant(sessionId, selectedParticipant.userId),
-                        'Moved back to audience',
-                      )
-                    }
-                    style={styles.menuRowDark}
-                  >
-                    <Headphones size={17} color={stageColors.textSecondary} />
-                    <Text style={styles.menuDarkText}>Move to Audience</Text>
-                  </Pressable>
-                ) : null}
-
-                {canManageCoHosts && selectedParticipant.role !== 'HOST' ? (
-                  <Pressable
-                    onPress={() =>
-                      void openParticipantSheetAction(
-                        () =>
-                          selectedParticipant.role === 'CO_HOST'
-                            ? api.removeSessionCoHost(sessionId, selectedParticipant.userId)
-                            : api.assignSessionCoHost(sessionId, selectedParticipant.userId),
-                        selectedParticipant.role === 'CO_HOST' ? 'Removed Co-Host' : 'Assigned as Co-Host',
-                      )
-                    }
-                    style={styles.menuRowDark}
-                  >
-                    <Crown size={17} color={colors.status.coins} />
-                    <Text style={styles.menuDarkText}>
-                      {selectedParticipant.role === 'CO_HOST' ? 'Remove Co-Host' : 'Assign Temporary Co-Host'}
-                    </Text>
-                  </Pressable>
-                ) : null}
-
-                {canTransferHost && selectedParticipant.userId !== user?.id ? (
-                  <Pressable
-                    onPress={() =>
-                      void openParticipantSheetAction(
-                        () => api.transferSessionHost(sessionId, selectedParticipant.userId),
-                        'Transferred Session Host',
-                      )
-                    }
-                    style={styles.menuRowDark}
-                  >
-                    <Crown size={17} color={brandColors.primary} />
-                    <Text style={styles.menuDarkText}>Transfer Session Host</Text>
-                  </Pressable>
-                ) : null}
-
-                {canModerate && selectedParticipant.userId !== user?.id && selectedParticipant.role !== 'HOST' ? (
-                  <Pressable
-                    onPress={() =>
-                      void openParticipantSheetAction(
-                        () => api.removeSessionParticipant(sessionId, selectedParticipant.userId, 'Removed by host/mod'),
-                        'Participant removed from session',
-                      )
-                    }
-                    style={[styles.menuRowDark, { backgroundColor: 'rgba(185, 28, 28, 0.2)' }]}
-                  >
-                    <UserMinus size={17} color="#FCA5A5" />
-                    <Text style={[styles.menuDarkText, { color: '#FCA5A5' }]}>Remove from Session</Text>
-                  </Pressable>
-                ) : null}
-
-                {selectedParticipant.userId !== user?.id ? (
-                  <View style={styles.dangerActionsRow}>
-                    <Pressable
-                      onPress={() => {
-                        const targetId = selectedParticipant.userId;
-                        setSelectedParticipant(null);
-                        router.push({ pathname: '/settings/report', params: { targetType: 'user', targetId } });
-                      }}
-                      style={styles.halfDangerBtn}
-                    >
-                      <Text style={styles.halfDangerText}>Report</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() =>
-                        void openParticipantSheetAction(
-                          () => api.blockUser(selectedParticipant.userId),
-                          'User blocked',
-                        )
-                      }
-                      style={styles.halfDangerBtn}
-                    >
-                      <Text style={styles.halfDangerText}>Block</Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-              </>
-            ) : null}
-          </Pressable>
-        </Pressable>
-      </Modal>
-
-      {/* 8. Full-Screen Dark Exit Overlay (Reference #2: Keep, Exit, Suggested Users, Follow All) */}
-      <Modal
-        visible={exitOverlayOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setExitOverlayOpen(false)}
-      >
-        <View style={[styles.exitOverlay, { paddingTop: Math.max(insets.top, spacing[2]) + 16, paddingBottom: Math.max(insets.bottom, spacing[2]) + 16 }]}>
-          <View style={styles.exitHeroBlock}>
-            <Text style={styles.exitTitle}>Leaving Live Room?</Text>
-            <Text style={styles.exitSub}>
-              {session.myRole === 'HOST'
-                ? session.hostLeavePolicy === 'transfer'
-                  ? 'Hosting transfers automatically if others remain, and the permanent Space stays open.'
-                  : 'This voice session closes cleanly while the permanent Space community stays open.'
-                : 'Your audio connection will close cleanly while you can revisit this Space anytime.'}
-            </Text>
-
-            <View style={styles.exitMainButtons}>
-              <Pressable
-                onPress={() => setExitOverlayOpen(false)}
-                accessibilityRole="button"
-                accessibilityLabel="Keep listening in room"
-                style={({ pressed }) => [styles.keepBtn, pressed && styles.seatPressed]}
-              >
-                <Text style={styles.keepBtnText}>Keep</Text>
-              </Pressable>
+              ) : null}
 
               <Pressable
-                disabled={isExiting}
-                onPress={() => void handleConfirmExit()}
-                accessibilityRole="button"
-                accessibilityLabel="Exit voice room"
-                style={({ pressed }) => [styles.exitConfirmOuter, pressed && styles.seatPressed]}
+                onPress={() => setOpenSheet('settings')}
+                style={styles.menuRowDark}
               >
-                <SoftGradientSurface
-                  colors={gradients.heroBerry.colors}
-                  start={gradients.heroBerry.start}
-                  end={gradients.heroBerry.end}
-                  borderRadius={radii.lg}
-                  style={styles.exitConfirmGrad}
-                >
-                  {isExiting ? (
-                    <ActivityIndicator color="#FFFFFF" />
-                  ) : (
-                    <Text style={styles.exitConfirmText}>Exit</Text>
-                  )}
-                </SoftGradientSurface>
+                <Settings size={18} color={stageColors.textPrimary} />
+                <Text style={styles.menuDarkText}>Audio Output, Minimize & Report</Text>
               </Pressable>
-            </View>
-          </View>
 
-          <View style={styles.suggestedSection}>
-            <View style={styles.suggestedHeader}>
-              <Text style={styles.suggestedHeading}>People You May Want to Follow</Text>
-              {(suggestedUsersQuery.data?.people ?? []).length > 0 ? (
-                <Pressable
-                  disabled={followAllMutation.isPending}
-                  onPress={() => followAllMutation.mutate()}
-                  style={styles.followAllBtn}
-                >
-                  <Text style={styles.followAllText}>
-                    {followAllMutation.isPending ? 'Following...' : 'Follow All'}
-                  </Text>
+              {canEndSession ? (
+                <Pressable onPress={() => void handleEndSessionHost()} style={styles.endRoomBtn}>
+                  <Text style={styles.endRoomBtnText}>End Voice Session (Keep Space Active)</Text>
                 </Pressable>
               ) : null}
             </View>
+          </View>
+        </Modal>
 
-            <ScrollView style={{ maxHeight: 280 }} contentContainerStyle={{ gap: 10 }}>
-              {suggestedUsersQuery.isPending ? (
-                <ActivityIndicator color={brandColors.primary} />
-              ) : (suggestedUsersQuery.data?.people ?? []).length === 0 ? (
-                <Text style={styles.noSuggestionsText}>
-                  No new suggested profiles right now. Explore Discover for more creators!
-                </Text>
-              ) : (
-                (suggestedUsersQuery.data?.people ?? []).map((person) => {
-                  const alreadyFollowed =
-                    followedInOverlay.has(person.id) ||
-                    person.relationship === 'friends' ||
-                    person.relationship === 'outgoing_pending';
+        {/* 6. Settings Sheet */}
+        <Modal
+          visible={openSheet === 'settings'}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setOpenSheet(null)}
+        >
+          <View style={styles.sheetBackdrop}>
+            <Pressable style={styles.flex} onPress={() => setOpenSheet(null)} />
+            <View style={styles.darkSheet}>
+              <View style={styles.sheetHeader}>
+                <Text style={styles.sheetTitle}>Audio & Room Preferences</Text>
+                <Pressable onPress={() => setOpenSheet(null)}>
+                  <X size={20} color={stageColors.textSecondary} />
+                </Pressable>
+              </View>
+
+              <View style={styles.menuRowDark}>
+                <Volume2 size={18} color={colors.status.live} />
+                <Text style={styles.menuDarkText}>Audio Output ({voice.audioOutput.toUpperCase()})</Text>
+              </View>
+              <View style={styles.audioRouteChipsRow}>
+                {voice.availableAudioOutputs.map((route) => {
+                  const selected = voice.audioOutput === route;
                   return (
-                    <View key={person.id} style={styles.suggestRow}>
-                      <AvatarWithPresence
-                        name={person.displayName}
-                        avatarId={person.avatarId}
-                        size={42}
-                        online={person.isOnline}
-                        tone="stage"
-                      />
-                      <View style={styles.partInfo}>
-                        <Text style={styles.partName} numberOfLines={1}>
-                          {person.displayName}
-                        </Text>
-                        <Text style={styles.partMeta} numberOfLines={1}>
-                          @{person.username}
-                        </Text>
-                      </View>
+                    <Pressable
+                      key={route}
+                      onPress={() => void voice.selectAudioOutput(route)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Select ${route} audio output`}
+                      style={[styles.audioRouteChip, selected && styles.audioRouteChipActive]}
+                    >
+                      <Text style={[styles.audioRouteChipText, selected && styles.audioRouteChipTextActive]}>
+                        {route.toUpperCase()}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                {Platform.OS === 'ios' ? (
+                  <Pressable
+                    onPress={() => void voice.openAudioRoutePicker()}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open iOS audio route picker"
+                    style={styles.audioRouteChip}
+                  >
+                    <Text style={styles.audioRouteChipText}>DEVICES</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+
+              <Pressable onPress={handleMinimize} style={styles.menuRowDark}>
+                <ChevronDown size={18} color={stageColors.textPrimary} />
+                <Text style={styles.menuDarkText}>Minimize Room (Keep Audio Alive)</Text>
+              </Pressable>
+
+              {resolvedSpaceId ? (
+                <Pressable
+                  onPress={() => {
+                    voice.markMinimized(sessionId);
+                    setOpenSheet(null);
+                    router.push({ pathname: '/party/[spaceId]', params: { spaceId: resolvedSpaceId } });
+                  }}
+                  style={styles.menuRowDark}
+                >
+                  <Shield size={18} color={stageColors.textPrimary} />
+                  <Text style={styles.menuDarkText}>View Permanent Space Profile</Text>
+                </Pressable>
+              ) : null}
+
+              <Pressable
+                onPress={() => {
+                  setOpenSheet(null);
+                  router.push({ pathname: '/settings/report', params: { targetType: 'room', targetId: sessionId } });
+                }}
+                style={styles.menuRowDark}
+              >
+                <Flag size={18} color="#FCA5A5" />
+                <Text style={[styles.menuDarkText, { color: '#FCA5A5' }]}>Report Session</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
+
+        {/* 7. Participant Action Sheet (Strictly Permission-Gated) */}
+        <Modal
+          visible={Boolean(selectedParticipant)}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setSelectedParticipant(null)}
+        >
+          <View style={styles.sheetBackdrop}>
+            <Pressable style={styles.flex} onPress={() => setSelectedParticipant(null)} />
+            <View style={styles.darkSheet}>
+              {selectedParticipant ? (
+                <>
+                  <View style={styles.sheetHeader}>
+                    <AvatarWithPresence
+                      name={selectedParticipant.displayName}
+                      avatarId={selectedParticipant.avatarId}
+                      size={44}
+                      tone="stage"
+                    />
+                    <View style={{ flex: 1, marginLeft: 10 }}>
+                      <Text style={styles.sheetTitle}>{selectedParticipant.displayName}</Text>
+                      <Text style={styles.partMeta}>
+                        @{selectedParticipant.username} · Session {selectedParticipant.role}
+                        {selectedParticipant.spaceRole ? ` · Space ${selectedParticipant.spaceRole}` : ''}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <Pressable
+                    onPress={() => {
+                      const targetId = selectedParticipant.userId;
+                      setSelectedParticipant(null);
+                      router.push({ pathname: '/users/[id]', params: { id: targetId } });
+                    }}
+                    style={styles.menuRowDark}
+                  >
+                    <Users size={17} color={stageColors.textPrimary} />
+                    <Text style={styles.menuDarkText}>View Profile</Text>
+                  </Pressable>
+
+                  {selectedParticipant.userId !== user?.id ? (
+                    <>
                       <Pressable
-                        disabled={alreadyFollowed}
                         onPress={() =>
-                          followSingleUserMutation.mutate({
-                            userId: person.id,
-                            requestId: person.friendRequestId,
-                            incoming: person.relationship === 'incoming_pending',
-                          })
+                          void openParticipantSheetAction(
+                            () => api.sendFriendRequest(selectedParticipant.userId),
+                            `Sent follow request to ${selectedParticipant.displayName}`,
+                          )
                         }
-                        style={[
-                          styles.suggestFollowBtn,
-                          alreadyFollowed && styles.suggestFollowedBtn,
-                        ]}
+                        style={styles.menuRowDark}
                       >
-                        <Text style={styles.suggestFollowText}>
-                          {alreadyFollowed ? 'Requested' : 'Follow'}
-                        </Text>
+                        <UserPlus size={17} color={brandColors.primary} />
+                        <Text style={styles.menuDarkText}>Follow</Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={() => {
+                          setSelectedGiftRecipientId(selectedParticipant.userId);
+                          setSelectedParticipant(null);
+                          setOpenSheet('gifts');
+                        }}
+                        style={styles.menuRowDark}
+                      >
+                        <Gift size={17} color={colors.status.coins} />
+                        <Text style={styles.menuDarkText}>Send Virtual Gift</Text>
+                      </Pressable>
+                    </>
+                  ) : null}
+
+                  {canModerate && selectedParticipant.role !== 'HOST' ? (
+                    <Pressable
+                      onPress={() =>
+                        void openParticipantSheetAction(
+                          () =>
+                            selectedParticipant.isMuted
+                              ? api.unmuteSessionParticipant(sessionId, selectedParticipant.userId)
+                              : api.muteSessionParticipant(sessionId, selectedParticipant.userId),
+                          selectedParticipant.isMuted ? 'Unmuted participant' : 'Muted participant',
+                        )
+                      }
+                      style={styles.menuRowDark}
+                    >
+                      {selectedParticipant.isMuted ? (
+                        <Mic size={17} color={colors.status.live} />
+                      ) : (
+                        <MicOff size={17} color="#FCA5A5" />
+                      )}
+                      <Text style={styles.menuDarkText}>
+                        {selectedParticipant.isMuted ? 'Unmute Mic' : 'Mute Mic'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+
+                  {session.myRole === 'HOST' &&
+                    selectedParticipant.role === 'LISTENER' &&
+                    hasAvailableSpeakerSeat ? (
+                    <Pressable
+                      disabled={Boolean(promotingUserId)}
+                      onPress={() =>
+                        void openParticipantSheetAction(
+                          () => api.promoteSessionParticipant(sessionId, selectedParticipant.userId),
+                          'Promoted to speaker stage',
+                        )
+                      }
+                      style={styles.menuRowDark}
+                    >
+                      <Mic size={17} color={colors.status.success} />
+                      <Text style={styles.menuDarkText}>Invite to Speaker Stage</Text>
+                    </Pressable>
+                  ) : null}
+
+                  {session.myRole === 'HOST' &&
+                    (selectedParticipant.role === 'SPEAKER' || selectedParticipant.role === 'MODERATOR') &&
+                    selectedParticipant.userId !== user?.id ? (
+                    <Pressable
+                      onPress={() =>
+                        void openParticipantSheetAction(
+                          () => api.demoteSessionParticipant(sessionId, selectedParticipant.userId),
+                          'Moved back to audience',
+                        )
+                      }
+                      style={styles.menuRowDark}
+                    >
+                      <Headphones size={17} color={stageColors.textSecondary} />
+                      <Text style={styles.menuDarkText}>Move to Audience</Text>
+                    </Pressable>
+                  ) : null}
+
+                  {canManageCoHosts && selectedParticipant.role !== 'HOST' ? (
+                    <Pressable
+                      onPress={() =>
+                        void openParticipantSheetAction(
+                          () =>
+                            selectedParticipant.role === 'CO_HOST'
+                              ? api.removeSessionCoHost(sessionId, selectedParticipant.userId)
+                              : api.assignSessionCoHost(sessionId, selectedParticipant.userId),
+                          selectedParticipant.role === 'CO_HOST' ? 'Removed Co-Host' : 'Assigned as Co-Host',
+                        )
+                      }
+                      style={styles.menuRowDark}
+                    >
+                      <Crown size={17} color={colors.status.coins} />
+                      <Text style={styles.menuDarkText}>
+                        {selectedParticipant.role === 'CO_HOST' ? 'Remove Co-Host' : 'Assign Temporary Co-Host'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+
+                  {canTransferHost && selectedParticipant.userId !== user?.id ? (
+                    <Pressable
+                      onPress={() =>
+                        void openParticipantSheetAction(
+                          () => api.transferSessionHost(sessionId, selectedParticipant.userId),
+                          'Transferred Session Host',
+                        )
+                      }
+                      style={styles.menuRowDark}
+                    >
+                      <Crown size={17} color={brandColors.primary} />
+                      <Text style={styles.menuDarkText}>Transfer Session Host</Text>
+                    </Pressable>
+                  ) : null}
+
+                  {canModerate && selectedParticipant.userId !== user?.id && selectedParticipant.role !== 'HOST' ? (
+                    <Pressable
+                      onPress={() =>
+                        void openParticipantSheetAction(
+                          () => api.removeSessionParticipant(sessionId, selectedParticipant.userId, 'Removed by host/mod'),
+                          'Participant removed from session',
+                        )
+                      }
+                      style={[styles.menuRowDark, { backgroundColor: 'rgba(185, 28, 28, 0.2)' }]}
+                    >
+                      <UserMinus size={17} color="#FCA5A5" />
+                      <Text style={[styles.menuDarkText, { color: '#FCA5A5' }]}>Remove from Session</Text>
+                    </Pressable>
+                  ) : null}
+
+                  {selectedParticipant.userId !== user?.id ? (
+                    <View style={styles.dangerActionsRow}>
+                      <Pressable
+                        onPress={() => {
+                          const targetId = selectedParticipant.userId;
+                          setSelectedParticipant(null);
+                          router.push({ pathname: '/settings/report', params: { targetType: 'user', targetId } });
+                        }}
+                        style={styles.halfDangerBtn}
+                      >
+                        <Text style={styles.halfDangerText}>Report</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() =>
+                          void openParticipantSheetAction(
+                            () => api.blockUser(selectedParticipant.userId),
+                            'User blocked',
+                          )
+                        }
+                        style={styles.halfDangerBtn}
+                      >
+                        <Text style={styles.halfDangerText}>Block</Text>
                       </Pressable>
                     </View>
-                  );
-                })
-              )}
-            </ScrollView>
+                  ) : null}
+                </>
+              ) : null}
+            </View>
           </View>
-        </View>
-      </Modal>
-    </View>
+        </Modal>
+
+        {/* 8. Full-Screen Dark Exit Overlay (Reference #2: Keep, Exit, Suggested Users, Follow All) */}
+        <Modal
+          visible={exitOverlayOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setExitOverlayOpen(false)}
+        >
+          <View style={[styles.exitOverlay, { paddingTop: Math.max(insets.top, spacing[2]) + 16, paddingBottom: Math.max(insets.bottom, spacing[2]) + 16 }]}>
+            <View style={styles.exitHeroBlock}>
+              <Text style={styles.exitTitle}>Leaving Live Room?</Text>
+              <Text style={styles.exitSub}>
+                {session.myRole === 'HOST'
+                  ? session.hostLeavePolicy === 'transfer'
+                    ? 'Hosting transfers automatically if others remain, and the permanent Space stays open.'
+                    : 'This voice session closes cleanly while the permanent Space community stays open.'
+                  : 'Your audio connection will close cleanly while you can revisit this Space anytime.'}
+              </Text>
+
+              <View style={styles.exitMainButtons}>
+                <Pressable
+                  onPress={() => setExitOverlayOpen(false)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Keep listening in room"
+                  style={({ pressed }) => [styles.keepBtn, pressed && styles.seatPressed]}
+                >
+                  <Text style={styles.keepBtnText}>Keep</Text>
+                </Pressable>
+
+                <Pressable
+                  disabled={isExiting}
+                  onPress={() => void handleConfirmExit()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Exit voice room"
+                  style={({ pressed }) => [styles.exitConfirmOuter, pressed && styles.seatPressed]}
+                >
+                  <SoftGradientSurface
+                    colors={gradients.heroBerry.colors}
+                    start={gradients.heroBerry.start}
+                    end={gradients.heroBerry.end}
+                    borderRadius={radii.lg}
+                    style={styles.exitConfirmGrad}
+                  >
+                    {isExiting ? (
+                      <ActivityIndicator color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.exitConfirmText}>Exit</Text>
+                    )}
+                  </SoftGradientSurface>
+                </Pressable>
+              </View>
+            </View>
+
+            <View style={styles.suggestedSection}>
+              <View style={styles.suggestedHeader}>
+                <Text style={styles.suggestedHeading}>People You May Want to Follow</Text>
+                {(suggestedUsersQuery.data?.people ?? []).length > 0 ? (
+                  <Pressable
+                    disabled={followAllMutation.isPending}
+                    onPress={() => followAllMutation.mutate()}
+                    style={styles.followAllBtn}
+                  >
+                    <Text style={styles.followAllText}>
+                      {followAllMutation.isPending ? 'Following...' : 'Follow All'}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+
+              <ScrollView style={{ maxHeight: 280 }} contentContainerStyle={{ gap: 10 }}>
+                {suggestedUsersQuery.isPending ? (
+                  <ActivityIndicator color={brandColors.primary} />
+                ) : (suggestedUsersQuery.data?.people ?? []).length === 0 ? (
+                  <Text style={styles.noSuggestionsText}>
+                    No new suggested profiles right now. Explore Discover for more creators!
+                  </Text>
+                ) : (
+                  (suggestedUsersQuery.data?.people ?? []).map((person) => {
+                    const alreadyFollowed =
+                      followedInOverlay.has(person.id) ||
+                      person.relationship === 'friends' ||
+                      person.relationship === 'outgoing_pending';
+                    return (
+                      <View key={person.id} style={styles.suggestRow}>
+                        <AvatarWithPresence
+                          name={person.displayName}
+                          avatarId={person.avatarId}
+                          size={42}
+                          online={person.isOnline}
+                          tone="stage"
+                        />
+                        <View style={styles.partInfo}>
+                          <Text style={styles.partName} numberOfLines={1}>
+                            {person.displayName}
+                          </Text>
+                          <Text style={styles.partMeta} numberOfLines={1}>
+                            @{person.username}
+                          </Text>
+                        </View>
+                        <Pressable
+                          disabled={alreadyFollowed}
+                          onPress={() =>
+                            followSingleUserMutation.mutate({
+                              userId: person.id,
+                              requestId: person.friendRequestId,
+                              incoming: person.relationship === 'incoming_pending',
+                            })
+                          }
+                          style={[
+                            styles.suggestFollowBtn,
+                            alreadyFollowed && styles.suggestFollowedBtn,
+                          ]}
+                        >
+                          <Text style={styles.suggestFollowText}>
+                            {alreadyFollowed ? 'Requested' : 'Follow'}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    );
+                  })
+                )}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      </View>
+    </KeyboardAvoidingView>
   );
 }
-
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  roomRoot: {
+    flex: 1,
+    width: '100%',
+    backgroundColor: '#140B12',
+  },
+  loadingScreen: {
+    flex: 1,
+    width: '100%',
+    backgroundColor: '#140B12',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 12,
+  },
+  backdropContainer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 0,
+  },
   stageScreen: { flex: 1 },
   fullCenter: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing[3], gap: spacing[2] },
   loadingStageText: { ...typography.h3, color: stageColors.textPrimary },
@@ -1986,12 +2875,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing[2],
     paddingBottom: spacing[1],
     gap: 8,
+    zIndex: 5,
   },
   headerDarkBtn: {
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: stageColors.chip,
+    backgroundColor: 'rgba(34, 19, 30, 0.86)',
     borderWidth: 1,
     borderColor: stageColors.border,
     alignItems: 'center',
@@ -2028,81 +2918,99 @@ const styles = StyleSheet.create({
     backgroundColor: colors.status.warning,
     paddingVertical: 6,
     paddingHorizontal: spacing[2],
+    zIndex: 10,
   },
   reconnectText: { ...typography.caption, color: '#FFFFFF', fontWeight: fontWeights.semibold },
   toastBar: {
     marginHorizontal: spacing[2],
+    marginTop: 4,
     borderRadius: radii.md,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    zIndex: 12,
   },
   toastText: { ...typography.caption, color: '#FFFFFF', fontWeight: fontWeights.semibold },
+  floatingGiftOverlay: {
+    position: 'absolute',
+    right: spacing[2],
+    left: spacing[2],
+    zIndex: 18,
+  },
   giftAlertBanner: {
-    marginHorizontal: spacing[2],
-    marginTop: 6,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: 'rgba(245, 158, 11, 0.2)',
-    borderWidth: 1,
-    borderColor: colors.status.coins,
-    borderRadius: radii.md,
-    paddingHorizontal: 12,
+    backgroundColor: 'rgba(26, 15, 10, 0.90)',
+    borderWidth: 1.25,
+    borderColor: 'rgba(245, 199, 94, 0.72)',
+    borderRadius: radii.lg,
+    paddingHorizontal: 11,
     paddingVertical: 8,
+    shadowColor: '#F59E0B',
+    shadowOpacity: 0.25,
+    shadowRadius: 10,
+    elevation: 6,
   },
-  giftAlertCopy: { flex: 1 },
-  giftAlertTitle: { ...typography.label, color: colors.status.coins },
-  giftAlertSub: { ...typography.caption, color: stageColors.textPrimary },
+  chatHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.10)',
+  },
+  giftAlertCopy: { flex: 1, minWidth: 0, gap: 1 },
+  giftAlertTitle: { ...typography.label, color: '#F5C75E' },
+  giftAlertVerb: { fontWeight: fontWeights.semibold, color: '#FFF6E0' },
+  giftAlertSub: { ...typography.micro, color: '#FDE68A' },
+  stageScroll: {
+    flex: 1,
+    zIndex: 2,
+  },
   stageScrollContent: {
     paddingHorizontal: spacing[2],
     paddingTop: spacing[1],
     paddingBottom: spacing[2],
     gap: spacing[2],
   },
+  activityStackDock: {
+    paddingHorizontal: spacing[2],
+    paddingBottom: spacing[1],
+    gap: 8,
+    zIndex: 10,
+  },
   stageContainer: { gap: spacing[2] },
-  hostZone: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 6,
-    position: 'relative',
-  },
-  hostRadialGlow: {
-    position: 'absolute',
-    top: -12,
-  },
-  hostCardBtn: { alignItems: 'center', gap: 5 },
-  hostAvatarWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
+  stageHeadingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4, marginBottom: 2 },
+  stageEyebrow: { fontSize: 9, letterSpacing: 1.5, fontWeight: fontWeights.bold, color: '#E86A8A' },
+  stageHeading: { ...typography.h3, color: '#FFF4F7', marginTop: 1 },
+  livePill: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 5, backgroundColor: 'rgba(184,13,72,0.24)', borderWidth: 1, borderColor: 'rgba(232,106,138,0.45)' },
+  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#D9385A' },
+  livePillText: { fontSize: 9, letterSpacing: 1, fontWeight: fontWeights.extrabold, color: '#FFD9E5' },
+  hostSeatCell: { borderWidth: 1.5, borderColor: '#D6A63D', borderRadius: 18, backgroundColor: 'rgba(84,52,16,0.34)', paddingHorizontal: 8, paddingTop: 12, paddingBottom: 9, minWidth: 104, shadowColor: '#F5C75E', shadowOpacity: 0.28, shadowRadius: 12, elevation: 5 },
+  hostGoldAvatarWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#E6BD61', borderRadius: 38, padding: 3, backgroundColor: 'rgba(245,199,94,0.12)' },
+  hostSeatLock: { position: 'absolute', zIndex: 5, top: 5, right: 7, width: 21, height: 21, borderRadius: 11, backgroundColor: '#8D6425', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#F5C75E' },
+  hostGoldBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, backgroundColor: '#F5C75E', marginTop: 5 },
+  hostGoldBadgeText: { fontSize: 9, letterSpacing: 0.8, fontWeight: fontWeights.extrabold, color: '#4A2C08' },
+  hostGoldName: { ...typography.caption, fontWeight: fontWeights.bold, color: '#FFE8B0', maxWidth: 100, marginTop: 4 },
   avatarWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
   speakingRing: {
     position: 'absolute',
     borderWidth: 2.5,
   },
-  hostBadgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(184, 13, 72, 0.35)',
-    borderColor: brandColors.primary,
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: radii.sm,
-  },
-  hostBadgeText: { ...typography.micro, color: '#FFFFFF' },
-  hostDisplayName: { ...typography.label, color: stageColors.textPrimary, maxWidth: 140 },
   speakerGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    justifyContent: 'center',
-    gap: spacing.compact,
+    justifyContent: 'flex-start',
+    alignItems: 'flex-start',
+    width: '100%',
   },
   seatCell: {
-    width: '28%',
-    minWidth: 92,
+    width: '20%',
     alignItems: 'center',
-    gap: 4,
-    position: 'relative',
-    paddingVertical: 4,
+    justifyContent: 'flex-start',
+    paddingVertical: 10,
+    paddingHorizontal: 2,
   },
   seatPressed: { opacity: 0.8 },
   seatNumberBadge: {
@@ -2124,12 +3032,11 @@ const styles = StyleSheet.create({
     width: 60,
     height: 60,
     borderRadius: 30,
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    borderColor: stageColors.border,
-    backgroundColor: 'rgba(46, 26, 41, 0.52)',
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: stageColors.border,
+    backgroundColor: 'rgba(255,255,255,0.06)',
   },
   lockedSeatCircle: { opacity: 0.45 },
   seatEmptyLabel: { ...typography.micro, color: stageColors.textMuted },
@@ -2169,26 +3076,92 @@ const styles = StyleSheet.create({
     borderColor: stageColors.background,
   },
   listenerName: { fontSize: 11, color: stageColors.textSecondary, maxWidth: 54 },
-  floatingFeedBox: { gap: 6, marginTop: spacing[1] },
+  joinNoticeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 9,
+    borderRadius: 16,
+    backgroundColor: 'rgba(42, 11, 27, 0.90)',
+    borderWidth: 1,
+    borderColor: 'rgba(232, 106, 138, 0.48)',
+    shadowColor: '#000000',
+    shadowOpacity: 0.24,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+  joinNoticeCopy: { flex: 1, minWidth: 0, gap: 2 },
+  joinNoticeMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  joinNoticeEyebrow: { fontSize: 8, letterSpacing: 1.1, fontWeight: fontWeights.extrabold, color: '#E86A8A' },
+  joinRoleTag: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 6,
+    backgroundColor: 'rgba(184, 13, 72, 0.28)',
+    borderWidth: 1,
+    borderColor: 'rgba(232, 106, 138, 0.35)',
+  },
+  joinRoleTagText: { fontSize: 8, fontWeight: fontWeights.bold, color: '#FFD9E5' },
+  joinNoticeText: { ...typography.caption, color: '#DFC7D2' },
+  joinNoticeName: { ...typography.label, color: '#FFFFFF' },
+  promoteJoinButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: brandColors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#E86A8A',
+  },
+  promoteJoinButtonDisabled: { opacity: 0.42, backgroundColor: stageColors.chip, borderColor: stageColors.border },
+  promoteJoinButtonBusy: { opacity: 0.72 },
+  promoteJoinButtonPressed: { opacity: 0.75, transform: [{ scale: 0.96 }] },
+  joinNoticeClose: { padding: 4 },
+  floatingChatZone: {
+    gap: 5,
+    alignItems: 'flex-start',
+    maxWidth: '78%',
+  },
   floatingMsgRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(34, 19, 30, 0.72)',
+    gap: 7,
+    backgroundColor: 'rgba(20, 11, 18, 0.78)',
     borderWidth: 1,
-    borderColor: stageColors.border,
+    borderColor: 'rgba(232, 106, 138, 0.22)',
     borderRadius: radii.md,
     paddingHorizontal: 10,
     paddingVertical: 6,
     alignSelf: 'flex-start',
-    maxWidth: '94%',
+    maxWidth: '100%',
   },
   floatingGiftMsg: {
-    borderColor: colors.status.coins,
-    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+    borderColor: 'rgba(245, 199, 94, 0.65)',
+    backgroundColor: 'rgba(34, 20, 12, 0.84)',
   },
   floatingMsgText: { ...typography.caption, color: stageColors.textPrimary, flexShrink: 1 },
-  floatingMsgName: { fontWeight: fontWeights.bold, color: stageColors.textSecondary },
+  floatingMsgName: { fontWeight: fontWeights.bold, color: '#E86A8A' },
+  reactionTrayFloat: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    backgroundColor: 'rgba(34, 19, 30, 0.94)',
+    borderWidth: 1,
+    borderColor: 'rgba(232, 106, 138, 0.36)',
+    borderRadius: radii.lg,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    gap: 6,
+  },
+  reactionChipFloat: {
+    width: 42,
+    height: 36,
+    borderRadius: radii.md,
+    backgroundColor: stageColors.chip,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   bottomBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2199,6 +3172,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: stageColors.border,
     gap: 8,
+    zIndex: 12,
   },
   ctrlBtn: {
     flex: 1,
@@ -2212,6 +3186,7 @@ const styles = StyleSheet.create({
   ctrlDark: { backgroundColor: stageColors.chip, borderWidth: 1, borderColor: stageColors.border },
   ctrlMicLive: { backgroundColor: colors.status.speakingCrimson },
   ctrlHandActive: { backgroundColor: colors.status.live },
+  ctrlReactActive: { backgroundColor: brandColors.primary },
   ctrlGiftBtn: { backgroundColor: 'rgba(245, 158, 11, 0.18)', borderWidth: 1, borderColor: 'rgba(245, 158, 11, 0.45)' },
   ctrlLabel: { fontSize: 10, fontWeight: fontWeights.semibold, color: stageColors.textSecondary },
   moreBadge: {
@@ -2333,6 +3308,54 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
   },
+  roomOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 90, // Keep room controls/navigation visible
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    zIndex: 20,
+  },
+
+  chatPanel: {
+    flex: 1,
+    maxWidth: '68%',
+    marginRight: 8,
+  },
+
+  rightPanel: {
+    width: '30%',
+    justifyContent: 'flex-end',
+    gap: 10,
+  },
+
+  chatContainer: {
+    backgroundColor: 'rgba(20, 11, 18, 0.94)',
+    borderRadius: 18,
+    padding: 10,
+    maxHeight: 300,
+  },
+
+  chatMessages: {
+    maxHeight: 210,
+  },
+
+  giftPanel: {
+    backgroundColor: 'rgba(20, 11, 18, 0.96)',
+    borderRadius: 18,
+    padding: 10,
+    maxHeight: 340,
+  },
+
+  requestPanel: {
+    backgroundColor: 'rgba(20, 11, 18, 0.96)',
+    borderRadius: 18,
+    padding: 10,
+    maxHeight: 220,
+  },
   giftCardActive: { borderColor: colors.status.coins, backgroundColor: 'rgba(245, 158, 11, 0.16)' },
   giftName: { ...typography.caption, fontWeight: fontWeights.semibold, color: stageColors.textPrimary },
   giftCost: { ...typography.micro, color: colors.status.coins },
@@ -2380,6 +3403,26 @@ const styles = StyleSheet.create({
     backgroundColor: stageColors.chip,
   },
   menuDarkText: { ...typography.label, color: stageColors.textPrimary },
+  audioRouteChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingHorizontal: 4,
+  },
+  audioRouteChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: radii.md,
+    backgroundColor: stageColors.elevated,
+    borderWidth: 1,
+    borderColor: stageColors.border,
+  },
+  audioRouteChipActive: {
+    backgroundColor: brandColors.primary,
+    borderColor: brandColors.primary,
+  },
+  audioRouteChipText: { ...typography.caption, fontWeight: fontWeights.bold, color: stageColors.textSecondary },
+  audioRouteChipTextActive: { color: '#FFFFFF' },
   endRoomBtn: {
     height: 46,
     borderRadius: radii.md,
@@ -2456,3 +3499,4 @@ const styles = StyleSheet.create({
   suggestFollowedBtn: { backgroundColor: stageColors.chip, borderWidth: 1, borderColor: stageColors.border },
   suggestFollowText: { ...typography.caption, fontWeight: fontWeights.bold, color: '#FFFFFF' },
 });
+

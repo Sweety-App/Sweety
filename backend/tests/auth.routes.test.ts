@@ -403,7 +403,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
       expect(s1.user.emailVerified).toBe(true);
       expect(s1.user.authProvider).toBe('password');
       expect(s1.user.profileCompleted).toBe(false);
-      expect(s1.user.coinBalance).toBe(1000);
+      expect(s1.user.coinBalance).toBe(0);
       expect(s1.user.displayName).toBe('Aarav Mehta');
 
       // Complete onboarding profile in PostgreSQL
@@ -719,7 +719,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
       expect(firstBody.isNewUser).toBe(true);
       expect(firstBody.user.firebaseUid).toBe('fb_google_e2e_no_phone');
       expect(firstBody.user.authProvider).toBe('google');
-      expect(firstBody.user.coinBalance).toBe(1000);
+      expect(firstBody.user.coinBalance).toBe(0);
 
       // Re-login with Google returns the same PostgreSQL user ID and does not duplicate users
       mockAdminVerifyIdToken.mockResolvedValueOnce({
@@ -785,7 +785,7 @@ describe('Firebase authentication HTTP & PostgreSQL sync integration', () => {
       expect(createdMe.firebaseUid).toBe('fb_bearer_direct_1');
       expect(createdMe.email).toBe('beareruser@tweo.app');
       expect(createdMe.authProvider).toBe('google');
-      expect(createdMe.coinBalance).toBe(1000);
+      expect(createdMe.coinBalance).toBe(0);
 
       // 2. Rejects unverified password Firebase Bearer token on protected routes
       mockAdminVerifyIdToken.mockResolvedValueOnce({

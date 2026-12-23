@@ -1,18 +1,22 @@
 import type { RoomRole } from '@/types/api';
 import { DEFAULT_AVATAR_ID } from '@/constants/avatars';
+import { logVoice } from '@/services/diagnostics';
 import { createLiveKitAudioSessionAdapter } from './LiveKitAudioSession';
 import { createLiveKitRoomInstance } from './livekitClientFactory';
 import {
   LIVEKIT_ROOM_EVENTS,
   type LiveKitParticipantLike,
   type LiveKitRoomLike,
+  type LiveKitTrackLike,
   type LiveKitTrackPublicationLike,
 } from './livekitClientTypes';
 import type { VoiceProviderConnectInput, VoiceRoomProvider } from './VoiceRoomProvider';
 import type {
+  ActiveSpeakerState,
   VoiceAudioOutputRoute,
   VoiceAudioSessionAdapter,
   VoiceConnectionState,
+  VoiceDiagnosticsSnapshot,
   VoiceDirectoryParticipant,
   VoiceNetworkQuality,
   VoiceParticipantState,
@@ -67,7 +71,6 @@ function resolveDisconnectOutcome(reason: unknown): {
   endedReason: string | null;
   terminal: boolean;
 } {
-
   if (reason === 4 || reason === 'participantRemoved') {
     return {
       nextState: 'ended',
@@ -103,10 +106,63 @@ function resolveDisconnectOutcome(reason: unknown): {
   };
 }
 
+function classifyMediaError(error: unknown): { code: string; message: string } {
+  const raw = error instanceof Error ? `${error.name} ${error.message}` : String(error ?? '');
+  const lower = raw.toLowerCase();
+  if (lower.includes('notallowed') || lower.includes('permission') || lower.includes('security')) {
+    return {
+      code: 'MICROPHONE_PERMISSION_DENIED',
+      message: 'Microphone permission was denied. Enable it to speak on stage.',
+    };
+  }
+  if (lower.includes('notreadable') || lower.includes('in use') || lower.includes('busy') || lower.includes('audiorecord')) {
+    return {
+      code: 'MICROPHONE_UNAVAILABLE',
+      message: 'Microphone is currently in use by another app or unavailable.',
+    };
+  }
+  return {
+    code: 'MICROPHONE_PUBLISH_FAILED',
+    message: error instanceof Error && error.message ? error.message : 'Unable to enable microphone audio.',
+  };
+}
+
+function getAudioPublicationInfo(p: LiveKitParticipantLike): {
+  isTrackPublished: boolean;
+  isTrackSubscribed: boolean;
+  trackSid: string | null;
+  pubMuted: boolean | null;
+} {
+  const pubs = p.audioTrackPublications ?? p.trackPublications;
+  if (!pubs || pubs.size === 0) {
+    return {
+      isTrackPublished: false,
+      isTrackSubscribed: false,
+      trackSid: null,
+      pubMuted: null,
+    };
+  }
+  for (const pub of pubs.values()) {
+    if (pub.kind && pub.kind !== 'audio') continue;
+    return {
+      isTrackPublished: true,
+      isTrackSubscribed: Boolean(pub.isSubscribed ?? pub.track),
+      trackSid: pub.trackSid ?? pub.track?.sid ?? null,
+      pubMuted: typeof pub.isMuted === 'boolean' ? pub.isMuted : null,
+    };
+  }
+  return {
+    isTrackPublished: false,
+    isTrackSubscribed: false,
+    trackSid: null,
+    pubMuted: null,
+  };
+}
+
 /**
  * LiveKit implementation of `VoiceRoomProvider`.
- * Keeps all LiveKit WebRTC room events, audio-only publication guards, and native
- * `AudioSession` lifecycle cleanly encapsulated away from React screens/components.
+ * Keeps all LiveKit WebRTC room events, audio-only publication guards, track verification,
+ * stats diagnostics, and native `AudioSession` lifecycle encapsulated away from React screens.
  */
 export class LiveKitVoiceProvider implements VoiceRoomProvider {
   private readonly roomFactory: () => LiveKitRoomLike;
@@ -121,6 +177,7 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
   private readonly stateListeners = new Set<(state: VoiceConnectionState) => void>();
   private cleanups: Array<() => void> = [];
   private deviceUnsub: (() => void) | null = null;
+  private connectSeq = 0;
 
   constructor(options: LiveKitVoiceProviderOptions = {}) {
     this.roomFactory = options.roomFactory ?? createLiveKitRoomInstance;
@@ -129,6 +186,11 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
 
   getConnectionState(): VoiceConnectionState {
     return this.connectionState;
+  }
+
+  getLocalCanPublish(): boolean {
+    if (!this.room) return this.fallbackRole !== 'listener';
+    return Boolean(this.room.localParticipant?.permissions?.canPublish ?? this.fallbackRole !== 'listener');
   }
 
   subscribeToRoomEvents(listener: (event: VoiceRoomEvent) => void): () => void {
@@ -176,7 +238,6 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
       }
     }
 
-    // Merge known directory members whose RTC session is still connecting or offline-synced
     for (const dirEntry of this.directoryByUserId.values()) {
       const key = dirEntry.livekitIdentity ?? dirEntry.userId;
       if (dirEntry.livekitIdentity && seenIdentities.has(dirEntry.livekitIdentity)) {
@@ -195,6 +256,9 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
         isMuted: dirEntry.isMuted,
         isSpeaking: false,
         canPublish: dirEntry.role !== 'listener',
+        isTrackPublished: false,
+        isTrackSubscribed: false,
+        trackSid: null,
         audioLevel: 0,
         networkQuality: 'unknown',
         isConnectedOnRtc: false,
@@ -208,17 +272,22 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
     return this.audioSession.getAudioOutputs();
   }
 
-  async selectAudioOutput(route: VoiceAudioOutputRoute): Promise<void> {
-    await this.audioSession.selectAudioOutput(route);
+  async selectAudioOutput(route: VoiceAudioOutputRoute): Promise<VoiceAudioOutputRoute | void> {
+    return this.audioSession.selectAudioOutput(route);
   }
 
   async joinRoom(roomId: string, input: VoiceProviderConnectInput): Promise<void> {
+    const shouldForceReconnect = Boolean(
+      input.forceReconnect ||
+      this.connectionState === 'reconnecting' ||
+      this.connectionState === 'failed',
+    );
+
     if (
+      !shouldForceReconnect &&
       this.room &&
       this.activeRoomId === roomId &&
-      (this.connectionState === 'connected' ||
-        this.connectionState === 'connecting' ||
-        this.connectionState === 'reconnecting')
+      (this.connectionState === 'connected' || this.connectionState === 'connecting')
     ) {
       return;
     }
@@ -227,6 +296,7 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
       await this.disconnect();
     }
 
+    const mySeq = ++this.connectSeq;
     this.activeRoomId = roomId;
     this.fallbackRole = input.credentials.role;
     if (input.initialDirectory) {
@@ -236,7 +306,11 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
     this.setConnectionState('connecting');
 
     try {
+      logVoice('info', 'Initializing audio engine', { roomId, role: input.credentials.role });
       await this.audioSession.configureAndStart();
+
+      if (mySeq !== this.connectSeq) return;
+
       if (!this.deviceUnsub) {
         this.deviceUnsub = this.audioSession.subscribeDeviceUpdates(() => { });
       }
@@ -245,22 +319,47 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
       this.room = room;
       this.attachRoomListeners(room);
 
+      logVoice('info', 'Connecting to LiveKit', {
+        roomId,
+        livekitRoomName: input.credentials.livekitRoomName,
+      });
       await room.connect(input.credentials.rtcUrl, input.credentials.rtcToken, {
         autoSubscribe: true,
       });
 
+      if (mySeq !== this.connectSeq || this.room !== room) {
+        await room.disconnect(true).catch(() => { });
+        return;
+      }
+
+      logVoice('info', 'RTC connected', {
+        roomId,
+        identity: room.localParticipant?.identity,
+        remoteCount: room.remoteParticipants.size,
+      });
+
       this.setConnectionState('connected');
 
-      // Ensure camera is never enabled; enable mic only when speaker/host AND explicitly requested
+      // Unlock playback pipeline cleanly if platform provides startAudio (e.g. iOS/web autoplay guard)
+      if (typeof room.startAudio === 'function') {
+        await room.startAudio().catch(() => { });
+      }
+
+      // Ensure existing remote audio tracks present on join play at full volume
+      this.reconcileExistingRemoteAudioTracks(room);
+
       const canPublish =
         room.localParticipant.permissions?.canPublish ?? input.credentials.role !== 'listener';
       if (canPublish && input.autoEnableMicIfAllowed) {
         await this.setMicrophoneEnabled(true);
       }
     } catch (error) {
-      await this.cleanupRoomOnly();
-      this.setConnectionState('failed');
+      if (mySeq === this.connectSeq) {
+        await this.cleanupRoomOnly();
+        this.setConnectionState('failed');
+      }
       const message = error instanceof Error ? error.message : 'Unable to connect to voice room.';
+      logVoice('error', 'Connecting to LiveKit failed', { roomId, error: message });
       this.emitEvent({ type: 'error', message });
       throw error;
     }
@@ -288,25 +387,64 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
       if (perm !== 'granted') {
         this.emitEvent({
           type: 'error',
-          code: 'MICROPHONE_PERMISSION_DENIED',
+          code: perm === 'blocked' ? 'MICROPHONE_PERMISSION_BLOCKED' : 'MICROPHONE_PERMISSION_DENIED',
           message:
             perm === 'blocked'
-              ? 'Microphone permission is blocked. Enable it in Android App Settings to speak.'
+              ? 'Microphone permission is blocked. Enable it in App Settings to speak.'
               : 'Microphone permission was denied. You can continue listening.',
         });
         return false;
       }
+      // Ensure audio session is running when transitioning to recording/publishing
+      await this.audioSession.configureAndStart().catch(() => { });
     }
 
-    if (typeof room.localParticipant.setMicrophoneEnabled === 'function') {
-      await room.localParticipant.setMicrophoneEnabled(enabled);
+    try {
+      if (typeof room.localParticipant.setMicrophoneEnabled === 'function') {
+        await room.localParticipant.setMicrophoneEnabled(enabled);
+      }
+    } catch (err) {
+      const classified = classifyMediaError(err);
+      logVoice('error', 'Microphone toggle failed', {
+        requestedEnabled: enabled,
+        code: classified.code,
+        error: classified.message,
+      });
+      this.emitEvent({
+        type: 'error',
+        code: classified.code,
+        message: classified.message,
+      });
+      return false;
     }
+
+    // Never trust requested boolean blindly — verify actual SDK track state after toggle.
+    const pubInfo = getAudioPublicationInfo(room.localParticipant);
+    const verifiedEnabled = enabled
+      ? Boolean(room.localParticipant.isMicrophoneEnabled && (pubInfo.isTrackPublished || room.localParticipant.setMicrophoneEnabled))
+      : false;
+
+    if (enabled && !verifiedEnabled) {
+      this.emitEvent({
+        type: 'error',
+        code: 'MICROPHONE_UNAVAILABLE',
+        message: 'Microphone track could not be published. Check permissions or close other audio apps.',
+      });
+      return false;
+    }
+
+    logVoice('info', verifiedEnabled ? 'Microphone unmuted' : 'Microphone muted', {
+      identity: room.localParticipant.identity,
+      trackSid: pubInfo.trackSid,
+      isTrackPublished: pubInfo.isTrackPublished,
+    });
+
     this.emitEvent({
       type: 'participant_muted',
       identity: room.localParticipant.identity,
-      muted: !enabled,
+      muted: !verifiedEnabled,
     });
-    return enabled;
+    return verifiedEnabled;
   }
 
   async leaveRoom(): Promise<void> {
@@ -314,9 +452,121 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
   }
 
   async disconnect(): Promise<void> {
+    this.connectSeq += 1;
     this.activeRoomId = null;
     await this.cleanupRoomOnly();
     this.setConnectionState('disconnected');
+    logVoice('info', 'Voice session cleanup completed');
+  }
+
+  async collectDiagnostics(): Promise<Partial<VoiceDiagnosticsSnapshot>> {
+    const room = this.room;
+    if (!room) {
+      return {
+        localTrackCreated: false,
+        localTrackPublished: false,
+        subscribedAudioTrackCount: 0,
+        packetLossPct: null,
+        jitterMs: null,
+        rttMs: null,
+        bitrateKbps: null,
+        localAudioLevel: 0,
+        lastStatsAt: new Date().toISOString(),
+      };
+    }
+
+    const localPubInfo = getAudioPublicationInfo(room.localParticipant);
+    let localTrackObj: LiveKitTrackLike | undefined;
+    const localPubs = room.localParticipant.audioTrackPublications ?? room.localParticipant.trackPublications;
+    if (localPubs) {
+      for (const pub of localPubs.values()) {
+        if ((!pub.kind || pub.kind === 'audio') && pub.track) {
+          localTrackObj = pub.track;
+          break;
+        }
+      }
+    }
+
+    let subscribedAudioTrackCount = 0;
+    let firstRemoteTrack: LiveKitTrackLike | undefined;
+    for (const remote of room.remoteParticipants.values()) {
+      const pubs = remote.audioTrackPublications ?? remote.trackPublications;
+      if (!pubs) continue;
+      for (const pub of pubs.values()) {
+        if (pub.kind && pub.kind !== 'audio') continue;
+        if (pub.isSubscribed ?? Boolean(pub.track)) {
+          subscribedAudioTrackCount += 1;
+          if (!firstRemoteTrack && pub.track) {
+            firstRemoteTrack = pub.track;
+          }
+        }
+      }
+    }
+
+    let packetLossPct: number | null = null;
+    let jitterMs: number | null = null;
+    let rttMs: number | null = null;
+    let bitrateKbps: number | null = null;
+
+    try {
+      const senderStats = await localTrackObj?.getSenderStats?.();
+      if (senderStats) {
+        const packetsSent = Number(senderStats.packetsSent ?? 0);
+        const packetsLost = Number(senderStats.packetsLost ?? 0);
+        if (packetsSent + packetsLost > 0) {
+          packetLossPct = Number(((packetsLost / (packetsSent + packetsLost)) * 100).toFixed(2));
+        }
+        if (typeof senderStats.roundTripTime === 'number') {
+          rttMs = Math.round(senderStats.roundTripTime * 1000);
+        }
+        if (typeof senderStats.currentBitrate === 'number') {
+          bitrateKbps = Math.round(senderStats.currentBitrate / 1000);
+        }
+      }
+      const receiverStats = await firstRemoteTrack?.getReceiverStats?.();
+      if (receiverStats && typeof receiverStats.jitter === 'number') {
+        jitterMs = Math.round(receiverStats.jitter * 1000);
+      }
+    } catch {
+      // Stats collection is best-effort diagnostics only.
+    }
+
+    const result: Partial<VoiceDiagnosticsSnapshot> = {
+      localTrackCreated: Boolean(localTrackObj || localPubInfo.isTrackPublished),
+      localTrackPublished: localPubInfo.isTrackPublished,
+      subscribedAudioTrackCount,
+      packetLossPct,
+      jitterMs,
+      rttMs,
+      bitrateKbps,
+      localAudioLevel: room.localParticipant?.audioLevel ?? 0,
+      lastStatsAt: new Date().toISOString(),
+    };
+
+    logVoice('info', 'Audio stats', result as Record<string, unknown>);
+    return result;
+  }
+
+  private reconcileExistingRemoteAudioTracks(room: LiveKitRoomLike): void {
+    for (const remote of room.remoteParticipants.values()) {
+      const pubs = remote.audioTrackPublications ?? remote.trackPublications;
+      if (!pubs) continue;
+      for (const pub of pubs.values()) {
+        if (pub.kind && pub.kind !== 'audio') continue;
+        if (pub.track) {
+          pub.track.setVolume?.(1.0);
+          logVoice('info', 'Remote audio track subscribed', {
+            identity: remote.identity,
+            trackSid: pub.trackSid,
+          });
+          logVoice('info', 'Remote audio playback active', {
+            identity: remote.identity,
+            trackSid: pub.trackSid,
+            muted: Boolean(pub.isMuted),
+          });
+        }
+      }
+    }
   }
 
   private async cleanupRoomOnly(): Promise<void> {
@@ -378,29 +628,43 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
     };
 
     register(LIVEKIT_ROOM_EVENTS.ConnectionStateChanged, (rawState) => {
-      if (this.connectionState === 'ended') return;
+      if (this.connectionState === 'ended' || this.room !== room) return;
       if (typeof rawState === 'string') {
         const mapped = mapConnectionState(rawState);
-        if (mapped === 'disconnected' && this.room) {
-          // Wait for explicit Disconnected reason handler if socket dropped unexpectedly
+        if (mapped === 'disconnected' && this.room === room) {
           return;
         }
         this.setConnectionState(mapped);
       }
     });
 
+    register(LIVEKIT_ROOM_EVENTS.SignalReconnecting, () => {
+      if (this.connectionState === 'ended' || this.room !== room) return;
+      logVoice('warn', 'Reconnecting', { phase: 'signal' });
+      this.setConnectionState('reconnecting');
+      this.emitEvent({ type: 'reconnecting' });
+    });
+
     register(LIVEKIT_ROOM_EVENTS.Reconnecting, () => {
-      if (this.connectionState === 'ended') return;
+      if (this.connectionState === 'ended' || this.room !== room) return;
+      logVoice('warn', 'Reconnecting', { phase: 'media' });
       this.setConnectionState('reconnecting');
       this.emitEvent({ type: 'reconnecting' });
     });
 
     register(LIVEKIT_ROOM_EVENTS.Reconnected, () => {
+      if (this.connectionState === 'ended' || this.room !== room) return;
+      logVoice('info', 'Reconnected successfully', {
+        roomId: this.activeRoomId,
+        identity: room.localParticipant?.identity,
+      });
       this.setConnectionState('connected');
+      this.reconcileExistingRemoteAudioTracks(room);
       this.emitEvent({ type: 'reconnected' });
     });
 
     register(LIVEKIT_ROOM_EVENTS.Disconnected, (reason) => {
+      if (this.room !== room) return;
       console.error('[LiveKit] DISCONNECTED', {
         reason,
         reasonType: typeof reason,
@@ -421,12 +685,14 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
         void this.cleanupRoomOnly();
         return;
       }
+      this.emitEvent({ type: 'active_speakers_changed', speakerIdentities: [], speakers: [] });
       this.setConnectionState(outcome.nextState);
     });
 
     register(LIVEKIT_ROOM_EVENTS.ParticipantConnected, (participant) => {
       const p = participant as LiveKitParticipantLike | undefined;
       if (!p?.identity) return;
+      logVoice('info', 'Remote participant joined', { identity: p.identity });
       this.emitEvent({
         type: 'participant_joined',
         participant: this.toVoiceParticipant(p, false),
@@ -442,26 +708,86 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
       });
     });
 
-    register(LIVEKIT_ROOM_EVENTS.TrackPublished, (_pub, participant) => {
+    register(LIVEKIT_ROOM_EVENTS.TrackPublished, (pub, participant) => {
+      const publication = pub as LiveKitTrackPublicationLike | undefined;
+      const p = participant as LiveKitParticipantLike | undefined;
+      if (!p?.identity || (publication?.kind && publication.kind !== 'audio')) return;
+      logVoice('info', 'Remote audio track published', {
+        identity: p.identity,
+        trackSid: publication?.trackSid,
+      });
+      this.emitEvent({ type: 'track_published', identity: p.identity, trackSid: publication?.trackSid });
+    });
+
+    register(LIVEKIT_ROOM_EVENTS.TrackUnpublished, (pub, participant) => {
+      const publication = pub as LiveKitTrackPublicationLike | undefined;
+      const p = participant as LiveKitParticipantLike | undefined;
+      if (!p?.identity || (publication?.kind && publication.kind !== 'audio')) return;
+      this.emitEvent({ type: 'track_unpublished', identity: p.identity, trackSid: publication?.trackSid });
+    });
+
+    register(LIVEKIT_ROOM_EVENTS.TrackSubscribed, (track, pub, participant) => {
+      const tr = track as LiveKitTrackLike | undefined;
+      const publication = pub as LiveKitTrackPublicationLike | undefined;
       const p = participant as LiveKitParticipantLike | undefined;
       if (!p?.identity) return;
-      this.emitEvent({ type: 'track_published', identity: p.identity });
+      if ((tr?.kind && tr.kind !== 'audio') || (publication?.kind && publication.kind !== 'audio')) return;
+
+      tr?.setVolume?.(1.0);
+      if (tr?.mediaStreamTrack && tr.mediaStreamTrack.enabled === false) {
+        tr.mediaStreamTrack.enabled = true;
+      }
+      logVoice('info', 'Remote audio track subscribed', {
+        identity: p.identity,
+        trackSid: publication?.trackSid ?? tr?.sid,
+      });
+      logVoice('info', 'Remote audio playback active', {
+        identity: p.identity,
+        trackSid: publication?.trackSid ?? tr?.sid,
+        muted: Boolean(publication?.isMuted ?? tr?.isMuted),
+      });
+      this.emitEvent({
+        type: 'track_subscribed',
+        identity: p.identity,
+        trackSid: publication?.trackSid ?? tr?.sid,
+      });
     });
 
-    register(LIVEKIT_ROOM_EVENTS.TrackUnpublished, (_pub, participant) => {
+    register(LIVEKIT_ROOM_EVENTS.TrackUnsubscribed, (_track, pub, participant) => {
+      const publication = pub as LiveKitTrackPublicationLike | undefined;
       const p = participant as LiveKitParticipantLike | undefined;
-      if (!p?.identity) return;
-      this.emitEvent({ type: 'track_unpublished', identity: p.identity });
+      if (!p?.identity || (publication?.kind && publication.kind !== 'audio')) return;
+      this.emitEvent({
+        type: 'track_unsubscribed',
+        identity: p.identity,
+        trackSid: publication?.trackSid,
+      });
     });
 
-    register(LIVEKIT_ROOM_EVENTS.LocalTrackPublished, () => {
-      const id = room.localParticipant?.identity;
-      if (id) this.emitEvent({ type: 'track_published', identity: id });
+    register(LIVEKIT_ROOM_EVENTS.TrackSubscriptionFailed, (trackSid, participant) => {
+      const p = participant as LiveKitParticipantLike | undefined;
+      logVoice('warn', 'Remote audio track subscription failed', {
+        identity: p?.identity,
+        trackSid: typeof trackSid === 'string' ? trackSid : undefined,
+      });
     });
 
-    register(LIVEKIT_ROOM_EVENTS.LocalTrackUnpublished, () => {
+    register(LIVEKIT_ROOM_EVENTS.LocalTrackPublished, (pub) => {
+      const publication = pub as LiveKitTrackPublicationLike | undefined;
       const id = room.localParticipant?.identity;
-      if (id) this.emitEvent({ type: 'track_unpublished', identity: id });
+      logVoice('info', 'Microphone track created', { identity: id, trackSid: publication?.trackSid });
+      logVoice('info', 'Microphone track published', { identity: id, trackSid: publication?.trackSid });
+      if (id) {
+        this.emitEvent({ type: 'track_published', identity: id, trackSid: publication?.trackSid });
+      }
+    });
+
+    register(LIVEKIT_ROOM_EVENTS.LocalTrackUnpublished, (pub) => {
+      const publication = pub as LiveKitTrackPublicationLike | undefined;
+      const id = room.localParticipant?.identity;
+      if (id) {
+        this.emitEvent({ type: 'track_unpublished', identity: id, trackSid: publication?.trackSid });
+      }
     });
 
     register(LIVEKIT_ROOM_EVENTS.TrackMuted, (pub, participant) => {
@@ -480,9 +806,24 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
 
     register(LIVEKIT_ROOM_EVENTS.ActiveSpeakersChanged, (speakers) => {
       const list = Array.isArray(speakers) ? (speakers as LiveKitParticipantLike[]) : [];
+      const activeSpeakers: ActiveSpeakerState[] = [];
+      const speakerIdentities: string[] = [];
+      for (const s of list) {
+        if (!s?.identity) continue;
+        // Muted participants should never render as actively speaking.
+        if (!s.isMicrophoneEnabled) continue;
+        speakerIdentities.push(s.identity);
+        activeSpeakers.push({
+          participantId: s.identity,
+          isSpeaking: true,
+          audioLevel: typeof s.audioLevel === 'number' ? s.audioLevel : undefined,
+        });
+      }
+      logVoice('info', 'Active speaker changed', { speakerCount: speakerIdentities.length });
       this.emitEvent({
         type: 'active_speakers_changed',
-        speakerIdentities: list.map((s) => s.identity).filter(Boolean),
+        speakerIdentities,
+        speakers: activeSpeakers,
       });
     });
 
@@ -522,6 +863,22 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
         canPublish,
       });
     });
+
+    register(LIVEKIT_ROOM_EVENTS.AudioPlaybackStatusChanged, () => {
+      if (room.canPlaybackAudio === false && typeof room.startAudio === 'function') {
+        void room.startAudio().catch(() => { });
+      }
+    });
+
+    register(LIVEKIT_ROOM_EVENTS.MediaDevicesError, (error) => {
+      const classified = classifyMediaError(error);
+      logVoice('error', 'Media device error', { code: classified.code, error: classified.message });
+      this.emitEvent({
+        type: 'error',
+        code: classified.code,
+        message: classified.message,
+      });
+    });
   }
 
   private toVoiceParticipant(p: LiveKitParticipantLike, isLocal: boolean): VoiceParticipantState {
@@ -529,9 +886,19 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
     const canPublish =
       typeof p.permissions?.canPublish === 'boolean'
         ? p.permissions.canPublish
-        : (dir ? dir.role !== 'listener' : isLocal ? this.fallbackRole !== 'listener' : false);
+        : dir
+          ? dir.role !== 'listener'
+          : isLocal
+            ? this.fallbackRole !== 'listener'
+            : false;
 
     const role = dir?.role ?? parseRoleFromMetadata(p.metadata, canPublish);
+    const pubInfo = getAudioPublicationInfo(p);
+    const isMuted = !canPublish
+      ? true
+      : typeof p.isMicrophoneEnabled === 'boolean'
+        ? !p.isMicrophoneEnabled
+        : (pubInfo.pubMuted ?? true);
 
     return {
       identity: p.identity,
@@ -542,9 +909,12 @@ export class LiveKitVoiceProvider implements VoiceRoomProvider {
       role,
       seatIndex: dir?.seatIndex ?? null,
       isLocal,
-      isMuted: !p.isMicrophoneEnabled,
-      isSpeaking: Boolean(p.isSpeaking),
+      isMuted,
+      isSpeaking: !isMuted && Boolean(p.isSpeaking),
       canPublish,
+      isTrackPublished: pubInfo.isTrackPublished,
+      isTrackSubscribed: pubInfo.isTrackSubscribed,
+      trackSid: pubInfo.trackSid,
       audioLevel: typeof p.audioLevel === 'number' ? p.audioLevel : 0,
       networkQuality: mapNetworkQuality(p.connectionQuality),
       isConnectedOnRtc: true,

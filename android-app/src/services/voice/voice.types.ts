@@ -14,6 +14,45 @@ export type VoiceNetworkQuality = 'excellent' | 'good' | 'poor' | 'lost' | 'unkn
 
 export type VoiceAudioOutputRoute = 'bluetooth' | 'headset' | 'speaker' | 'earpiece';
 
+export type VoiceNetworkTransport =
+  | 'wifi'
+  | 'cellular'
+  | 'ethernet'
+  | 'other'
+  | 'none'
+  | 'unknown';
+
+export interface ActiveSpeakerState {
+  participantId: string;
+  isSpeaking: boolean;
+  audioLevel?: number;
+}
+
+export interface VoiceAudioInterruptionEvent {
+  phase: 'began' | 'ended' | 'noisy';
+  reason: string;
+}
+
+export interface VoiceNetworkChangeEvent {
+  isConnected: boolean;
+  transport: VoiceNetworkTransport;
+}
+
+export interface VoiceDiagnosticsSnapshot {
+  micPermissionGranted: boolean;
+  audioSessionActive: boolean;
+  localTrackCreated: boolean;
+  localTrackPublished: boolean;
+  subscribedAudioTrackCount: number;
+  activeOutputVerified: VoiceAudioOutputRoute;
+  packetLossPct: number | null;
+  jitterMs: number | null;
+  rttMs: number | null;
+  bitrateKbps: number | null;
+  localAudioLevel: number;
+  lastStatsAt: string | null;
+}
+
 export interface VoiceConnectCredentials {
   roomId: string;
   livekitRoomName: string;
@@ -40,6 +79,9 @@ export interface VoiceParticipantState {
   isOnline?: boolean;
   isDisconnected?: boolean;
   canPublish: boolean;
+  isTrackPublished?: boolean;
+  isTrackSubscribed?: boolean;
+  trackSid?: string | null;
   audioLevel: number;
   networkQuality: VoiceNetworkQuality;
   isConnectedOnRtc: boolean;
@@ -48,12 +90,17 @@ export interface VoiceParticipantState {
 export type VoiceRoomEvent =
   | { type: 'participant_joined'; participant: VoiceParticipantState }
   | { type: 'participant_left'; identity: string }
-  | { type: 'track_published'; identity: string }
-  | { type: 'track_unpublished'; identity: string }
+  | { type: 'track_published'; identity: string; trackSid?: string }
+  | { type: 'track_unpublished'; identity: string; trackSid?: string }
+  | { type: 'track_subscribed'; identity: string; trackSid?: string }
+  | { type: 'track_unsubscribed'; identity: string; trackSid?: string }
   | { type: 'participant_muted'; identity: string; muted: boolean }
   | { type: 'role_changed'; identity: string; role: RoomRole; canPublish: boolean }
-  | { type: 'active_speakers_changed'; speakerIdentities: string[] }
+  | { type: 'active_speakers_changed'; speakerIdentities: string[]; speakers?: ActiveSpeakerState[] }
   | { type: 'connection_quality_changed'; identity: string; quality: VoiceNetworkQuality }
+  | { type: 'audio_route_changed'; route: VoiceAudioOutputRoute; availableRoutes: VoiceAudioOutputRoute[] }
+  | { type: 'interruption_started'; reason: string }
+  | { type: 'interruption_ended'; reason: string }
   | { type: 'reconnecting' }
   | { type: 'reconnected' }
   | { type: 'room_ended'; reason: string }
@@ -68,10 +115,16 @@ export interface VoiceRoomSnapshot {
   isMicrophoneEnabled: boolean;
   canPublishAudio: boolean;
   micPermission: VoicePermissionState;
+  isAudioSessionActive: boolean;
+  isLocalTrackPublished: boolean;
+  networkTransport: VoiceNetworkTransport;
+  audioInterruptionActive: boolean;
   participants: VoiceParticipantState[];
   activeSpeakerIdentities: string[];
+  activeSpeakers: ActiveSpeakerState[];
   audioOutput: VoiceAudioOutputRoute;
   availableAudioOutputs: VoiceAudioOutputRoute[];
+  diagnostics: VoiceDiagnosticsSnapshot;
   lastError: string | null;
   endedReason: string | null;
 }
@@ -93,8 +146,15 @@ export interface VoiceAudioSessionAdapter {
   configureAndStart(): Promise<VoiceAudioOutputRoute[]>;
   stop(): Promise<void>;
   getAudioOutputs(): Promise<VoiceAudioOutputRoute[]>;
-  selectAudioOutput(route: VoiceAudioOutputRoute): Promise<void>;
+  selectAudioOutput(route: VoiceAudioOutputRoute): Promise<VoiceAudioOutputRoute | void>;
+  getSelectedAudioOutput?(): Promise<VoiceAudioOutputRoute>;
+  openAudioRoutePicker?(): Promise<void>;
+  openPermissionSettings?(): Promise<void>;
   ensureMicrophonePermission(): Promise<VoicePermissionState>;
   checkMicrophonePermission(): Promise<VoicePermissionState>;
   subscribeDeviceUpdates(listener: (outputs: VoiceAudioOutputRoute[]) => void): () => void;
+  startForegroundSession?(title: string, subtitle?: string): Promise<boolean>;
+  stopForegroundSession?(): Promise<void>;
+  subscribeNetworkChanges?(listener: (event: VoiceNetworkChangeEvent) => void): () => void;
+  subscribeInterruptions?(listener: (event: VoiceAudioInterruptionEvent) => void): () => void;
 }

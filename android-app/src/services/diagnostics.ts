@@ -117,6 +117,23 @@ function appendLog(level: DiagnosticLogEntry['level'], text: string): void {
   else console.log(text);
 }
 
+export function logVoice(
+  level: DiagnosticLogEntry['level'],
+  milestone: string,
+  details?: Record<string, unknown>,
+): void {
+  const prefix = milestone.startsWith('[VOICE]') ? milestone : `[VOICE] ${milestone}`;
+  let line = prefix;
+  if (details && Object.keys(details).length > 0) {
+    try {
+      line = `${prefix} ${JSON.stringify(redactValue(details))}`;
+    } catch {
+      line = prefix;
+    }
+  }
+  appendLog(level, line);
+}
+
 export function getDiagnosticLogs(): readonly DiagnosticLogEntry[] {
   return [...logBuffer];
 }

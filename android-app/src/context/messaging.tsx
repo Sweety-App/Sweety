@@ -33,6 +33,7 @@ import type {
   RoomChatMessage,
   RoomGiftDeliveredEvent,
   RoomGiftFeedItem,
+  VoiceSessionDetail,
 } from '@/types/api';
 
 type RoomMessagesCache = {
@@ -463,9 +464,19 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
 
         if (envEvt.event === 'session.gift.delivered' && envEvt.sessionId) {
           const g = envEvt.payload.deliveryEvent as RoomGiftDeliveredEvent | undefined;
+          const giftChatMsg = envEvt.payload.chatMessage as RoomChatMessage | undefined;
+          const sessId = envEvt.sessionId;
+          if (giftChatMsg) {
+            queryClient.setQueryData<{ messages: RoomChatMessage[]; nextCursor?: string | null }>(
+              ['session', sessId, 'messages'],
+              (old) => ({
+                messages: appendUniqueRoomMessages(old?.messages ?? [], [giftChatMsg]),
+                nextCursor: old?.nextCursor ?? null,
+              }),
+            );
+          }
           if (g && !seenGiftIdsRef.current.has(g.giftTransactionId)) {
             seenGiftIdsRef.current.add(g.giftTransactionId);
-            const sessId = envEvt.sessionId;
             queryClient.setQueryData<RoomGiftFeedCache>(['session', sessId, 'gifts'], (old) => {
               const prevList = old?.gifts ?? [];
               if (prevList.some((item) => item.id === g.giftTransactionId)) return old;
@@ -515,10 +526,53 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
           }
         }
         if (envEvt.sessionId) {
+          if (
+            (envEvt.event === 'session.participant.muted' ||
+              envEvt.event === 'session.participant.unmuted') &&
+            typeof envEvt.payload.userId === 'string'
+          ) {
+            const targetUid = envEvt.payload.userId;
+            const nextMuted =
+              typeof envEvt.payload.isMuted === 'boolean'
+                ? envEvt.payload.isMuted
+                : envEvt.event === 'session.participant.muted';
+            const myUid = userRef.current?.id;
+            queryClient.setQueryData<{ session: VoiceSessionDetail }>(
+              ['session', envEvt.sessionId],
+              (old) => {
+                if (!old?.session) return old;
+                return {
+                  session: {
+                    ...old.session,
+                    ...(myUid && targetUid === myUid ? { myMuted: nextMuted } : {}),
+                    participants: old.session.participants.map((p) =>
+                      p.userId === targetUid ? { ...p, isMuted: nextMuted } : p,
+                    ),
+                    seats: old.session.seats.map((s) =>
+                      s.occupant && s.occupant.id === targetUid
+                        ? { ...s, occupant: { ...s.occupant, isMuted: nextMuted } }
+                        : s,
+                    ),
+                  },
+                };
+              },
+            );
+            return;
+          }
+
           const sessionStateChanged = [
             'session.ended',
+            'session.host.changed',
             'session.host.transferred',
+            'session.participant.joined',
+            'session.participant.left',
+            'session.participant.reconnected',
+            'session.participant.removed',
             'session.participant.role_changed',
+            'session.speaker.promoted',
+            'session.speaker.demoted',
+            'session.speaker.seat_assigned',
+            'session.speaker.seat_released',
             'session.speaker.approved',
             'session.speaker.rejected',
           ].includes(envEvt.event);

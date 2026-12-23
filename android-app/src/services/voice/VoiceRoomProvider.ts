@@ -2,6 +2,7 @@ import type {
   VoiceAudioOutputRoute,
   VoiceConnectCredentials,
   VoiceConnectionState,
+  VoiceDiagnosticsSnapshot,
   VoiceDirectoryParticipant,
   VoiceParticipantState,
   VoiceRoomEvent,
@@ -11,6 +12,7 @@ export interface VoiceProviderConnectInput {
   credentials: VoiceConnectCredentials;
   initialDirectory?: VoiceDirectoryParticipant[];
   autoEnableMicIfAllowed?: boolean;
+  forceReconnect?: boolean;
 }
 
 /**
@@ -28,5 +30,7 @@ export interface VoiceRoomProvider {
   disconnect(): Promise<void>;
   syncDirectoryParticipants?(participants: VoiceDirectoryParticipant[]): void;
   getAvailableAudioOutputs?(): Promise<VoiceAudioOutputRoute[]>;
-  selectAudioOutput?(route: VoiceAudioOutputRoute): Promise<void>;
+  selectAudioOutput?(route: VoiceAudioOutputRoute): Promise<VoiceAudioOutputRoute | void>;
+  getLocalCanPublish?(): boolean;
+  collectDiagnostics?(): Promise<Partial<VoiceDiagnosticsSnapshot>>;
 }

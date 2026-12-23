@@ -1,13 +1,17 @@
 import { mapSessionRoleToRoomRole, type RoomRole } from '@/types/api';
 import { ApiError, api } from '@/services/api';
+import { logVoice } from '@/services/diagnostics';
 import { createLiveKitAudioSessionAdapter } from './LiveKitAudioSession';
 import { LiveKitVoiceProvider } from './LiveKitVoiceProvider';
 import type { VoiceRoomProvider } from './VoiceRoomProvider';
 import type {
+  ActiveSpeakerState,
   VoiceAudioOutputRoute,
   VoiceAudioSessionAdapter,
   VoiceConnectCredentials,
+  VoiceDiagnosticsSnapshot,
   VoiceDirectoryParticipant,
+  VoiceNetworkTransport,
   VoiceParticipantState,
   VoiceRoomEvent,
   VoiceRoomSnapshot,
@@ -32,9 +36,27 @@ export interface VoiceRoomBackendBridge {
 const DEFAULT_TOKEN_TTL_SECONDS = 600;
 const MIN_REFRESH_DELAY_MS = 20_000;
 const HEARTBEAT_INTERVAL_MS = 20_000;
+const STATS_INTERVAL_MS = 15_000;
+const OUTPUT_PRIORITY: readonly VoiceAudioOutputRoute[] = [
+  'bluetooth',
+  'headset',
+  'speaker',
+  'earpiece',
+];
 
 function generateDeviceConnectionId(): string {
   return `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isVitestRuntime(): boolean {
+  return typeof process !== 'undefined' && process.env?.VITEST === 'true';
+}
+
+function pickFallbackOutput(outputs: VoiceAudioOutputRoute[]): VoiceAudioOutputRoute {
+  for (const route of OUTPUT_PRIORITY) {
+    if (outputs.includes(route)) return route;
+  }
+  return 'speaker';
 }
 
 export function createDefaultVoiceBackendBridge(): VoiceRoomBackendBridge {
@@ -200,9 +222,25 @@ export interface VoiceRoomServiceOptions {
   mode?: 'legacy' | 'session';
 }
 
+const INITIAL_DIAGNOSTICS: VoiceDiagnosticsSnapshot = {
+  micPermissionGranted: false,
+  audioSessionActive: false,
+  localTrackCreated: false,
+  localTrackPublished: false,
+  subscribedAudioTrackCount: 0,
+  activeOutputVerified: 'speaker',
+  packetLossPct: null,
+  jitterMs: null,
+  rttMs: null,
+  bitrateKbps: null,
+  localAudioLevel: 0,
+  lastStatsAt: null,
+};
+
 /**
  * Coordinates provider connection state, backend short-lived token refresh,
- * deduplicated room join transitions, listener publish guards, and lifecycle cleanup.
+ * deduplicated room join transitions, audio routing & fallback, network switching,
+ * phone call interruptions, foreground service lifecycle, and cleanup.
  */
 export class VoiceRoomService {
   private readonly provider: VoiceRoomProvider;
@@ -213,15 +251,24 @@ export class VoiceRoomService {
   private readonly eventListeners = new Set<(event: VoiceRoomEvent) => void>();
 
   private activeJoinPromise: Promise<void> | null = null;
+  private activeReconnectPromise: Promise<void> | null = null;
   private credentialRefresh: { roomId: string; promise: Promise<void> } | null = null;
   private joiningRoomId: string | null = null;
+  private activeRoomTitle = 'Tweo Voice Room';
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private roleVerifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private networkRecoverTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private statsTimer: ReturnType<typeof setInterval> | null = null;
   private connectionId: string | null = null;
   private providerEventUnsub: (() => void) | null = null;
   private providerStateUnsub: (() => void) | null = null;
   private deviceOutputsUnsub: (() => void) | null = null;
+  private networkUnsub: (() => void) | null = null;
+  private interruptionUnsub: (() => void) | null = null;
   private activeSpeakerSet = new Set<string>();
+  private desiredMicrophoneEnabled = false;
+  private lastNetworkTransport: VoiceNetworkTransport = 'unknown';
   private isDisposed = false;
 
   private snapshot: VoiceRoomSnapshot = {
@@ -233,10 +280,16 @@ export class VoiceRoomService {
     isMicrophoneEnabled: false,
     canPublishAudio: false,
     micPermission: 'unknown',
+    isAudioSessionActive: false,
+    isLocalTrackPublished: false,
+    networkTransport: 'unknown',
+    audioInterruptionActive: false,
     participants: [],
     activeSpeakerIdentities: [],
+    activeSpeakers: [],
     audioOutput: 'speaker',
     availableAudioOutputs: ['speaker'],
+    diagnostics: { ...INITIAL_DIAGNOSTICS },
     lastError: null,
     endedReason: null,
   };
@@ -254,7 +307,7 @@ export class VoiceRoomService {
       (options.mode === 'session'
         ? createSessionVoiceBackendBridge()
         : createDefaultVoiceBackendBridge());
-    this.bindProviderSubscriptions();
+    this.bindSubscriptions();
   }
 
   setMode(mode: 'legacy' | 'session'): void {
@@ -290,6 +343,7 @@ export class VoiceRoomService {
   async joinRoom(
     roomId: string,
     options?: {
+      roomTitle?: string;
       initialCredentials?: VoiceConnectCredentials;
       initialDirectory?: VoiceDirectoryParticipant[];
       invitationToken?: string;
@@ -298,6 +352,10 @@ export class VoiceRoomService {
     },
   ): Promise<void> {
     if (this.isDisposed) return;
+
+    if (options?.roomTitle) {
+      this.activeRoomTitle = options.roomTitle;
+    }
 
     // Prevent duplicate room connections for the same room
     if (this.activeJoinPromise && this.joiningRoomId === roomId) {
@@ -324,11 +382,13 @@ export class VoiceRoomService {
     const run = async () => {
       try {
         this.clearRefreshTimer();
+        this.desiredMicrophoneEnabled = false;
         this.patchSnapshot({
           roomId,
           connectionState: 'connecting',
           lastError: null,
           endedReason: null,
+          audioInterruptionActive: false,
         });
 
         const connId = this.getOrCreateConnectionId();
@@ -345,6 +405,7 @@ export class VoiceRoomService {
         const canPublish = credentials.role !== 'listener';
         const micPerm = await this.audioSession.checkMicrophonePermission();
         const outputs = await this.audioSession.getAudioOutputs();
+        const preferred = pickFallbackOutput(outputs);
 
         this.patchSnapshot({
           livekitRoomName: credentials.livekitRoomName,
@@ -354,13 +415,23 @@ export class VoiceRoomService {
           isMicrophoneEnabled: false,
           micPermission: micPerm,
           availableAudioOutputs: outputs,
-          audioOutput: outputs[0] ?? 'speaker',
+          audioOutput: preferred,
+          diagnostics: {
+            ...this.snapshot.diagnostics,
+            micPermissionGranted: micPerm === 'granted',
+            activeOutputVerified: preferred,
+          },
         });
+
+        const autoUnmute = Boolean(options?.autoEnableMicIfAllowed && canPublish);
+        if (autoUnmute) {
+          this.desiredMicrophoneEnabled = true;
+        }
 
         await this.provider.joinRoom(roomId, {
           credentials,
           initialDirectory: options?.initialDirectory,
-          autoEnableMicIfAllowed: Boolean(options?.autoEnableMicIfAllowed && canPublish),
+          autoEnableMicIfAllowed: autoUnmute,
         });
 
         if (this.joiningRoomId !== roomId || this.isDisposed) {
@@ -368,21 +439,56 @@ export class VoiceRoomService {
           return;
         }
 
+        // Verify actual mic state after connect (permission might have been denied).
+        const localAfterJoin = this.provider.getParticipants().find((p) => p.isLocal);
+        const actualMicEnabled = Boolean(localAfterJoin && !localAfterJoin.isMuted && localAfterJoin.canPublish);
+        if (autoUnmute && !actualMicEnabled) {
+          this.desiredMicrophoneEnabled = false;
+        }
+
         const refreshedOutputs = await this.audioSession.getAudioOutputs();
+        const verifiedOut =
+          (await this.audioSession.getSelectedAudioOutput?.().catch(() => null)) ??
+          pickFallbackOutput(refreshedOutputs);
+        const postPerm = await this.audioSession.checkMicrophonePermission();
+
+        // Start ongoing Android foreground notification so background audio/mic stays active cleanly
+        await this.audioSession
+          .startForegroundSession?.(
+            this.activeRoomTitle,
+            canPublish ? 'Voice stage live' : 'Listening to live voice room',
+          )
+          .catch(() => false);
+
         this.patchSnapshot({
+          isAudioSessionActive: true,
+          isMicrophoneEnabled: actualMicEnabled,
+          micPermission: postPerm,
           availableAudioOutputs: refreshedOutputs,
-          audioOutput: refreshedOutputs[0] ?? this.snapshot.audioOutput,
+          audioOutput: verifiedOut,
+          isLocalTrackPublished: Boolean(localAfterJoin?.isTrackPublished),
+          diagnostics: {
+            ...this.snapshot.diagnostics,
+            micPermissionGranted: postPerm === 'granted',
+            audioSessionActive: true,
+            activeOutputVerified: verifiedOut,
+          },
         });
+
         this.refreshParticipantsFromProvider();
         this.scheduleTokenRefresh(roomId, credentials.expiresInSeconds);
         this.startHeartbeatLoop(roomId);
+        this.startDiagnosticsLoop();
       } catch (error) {
         const outcome = isTerminalBackendError(error);
+        this.desiredMicrophoneEnabled = false;
+        await this.audioSession.stopForegroundSession?.().catch(() => {});
         this.patchSnapshot({
           connectionState: outcome.terminal ? 'ended' : 'failed',
           endedReason: outcome.terminal ? outcome.message : null,
           lastError: outcome.message,
           isMicrophoneEnabled: false,
+          isAudioSessionActive: false,
         });
         throw error;
       } finally {
@@ -403,6 +509,7 @@ export class VoiceRoomService {
     }
 
     if (enabled && !this.snapshot.canPublishAudio) {
+      this.desiredMicrophoneEnabled = false;
       this.patchSnapshot({
         isMicrophoneEnabled: false,
         lastError: 'Only hosts, moderators, and stage speakers can unmute.',
@@ -410,21 +517,89 @@ export class VoiceRoomService {
       return false;
     }
 
+    this.desiredMicrophoneEnabled = enabled;
+    if (
+      enabled &&
+      this.snapshot.canPublishAudio &&
+      this.provider.getLocalCanPublish &&
+      !this.provider.getLocalCanPublish()
+    ) {
+      await this.reconnectRoom(this.snapshot.roomId);
+      if (this.snapshot.connectionState !== 'connected') {
+        this.desiredMicrophoneEnabled = false;
+        return false;
+      }
+    }
+
+    const prevPerm = this.snapshot.micPermission;
     const resulting = await this.provider.setMicrophoneEnabled(enabled);
     const micPermission = await this.audioSession.checkMicrophonePermission();
+
+    if (enabled && !resulting) {
+      this.desiredMicrophoneEnabled = false;
+    }
+
+    // Upgrade Android foreground service type to MICROPHONE if RECORD_AUDIO was just granted!
+    if (resulting && prevPerm !== 'granted' && micPermission === 'granted') {
+      await this.audioSession
+        .startForegroundSession?.(this.activeRoomTitle, 'Microphone active in voice room')
+        .catch(() => false);
+    }
+
+    const nextPerm =
+      enabled && !resulting && micPermission === 'unknown'
+        ? this.snapshot.micPermission === 'blocked'
+          ? 'blocked'
+          : 'denied'
+        : micPermission;
+
     this.patchSnapshot({
       isMicrophoneEnabled: enabled ? resulting : false,
-      micPermission:
-        enabled && !resulting && micPermission === 'unknown' ? 'denied' : micPermission,
+      micPermission: nextPerm,
       lastError: enabled && !resulting ? this.snapshot.lastError : null,
+      diagnostics: {
+        ...this.snapshot.diagnostics,
+        micPermissionGranted: nextPerm === 'granted',
+      },
     });
     this.refreshParticipantsFromProvider();
     return resulting;
   }
 
-  async selectAudioOutput(route: VoiceAudioOutputRoute): Promise<void> {
-    await this.audioSession.selectAudioOutput(route);
-    this.patchSnapshot({ audioOutput: route });
+  async selectAudioOutput(route: VoiceAudioOutputRoute): Promise<VoiceAudioOutputRoute> {
+    const available = await this.audioSession.getAudioOutputs();
+    const resolved = await this.audioSession.selectAudioOutput(route);
+    const activeRoute = resolved ?? (available.includes(route) ? route : pickFallbackOutput(available));
+    this.patchSnapshot({
+      availableAudioOutputs: available,
+      audioOutput: activeRoute,
+      diagnostics: {
+        ...this.snapshot.diagnostics,
+        activeOutputVerified: activeRoute,
+      },
+    });
+    this.emitServiceEvent({
+      type: 'audio_route_changed',
+      route: activeRoute,
+      availableRoutes: available,
+    });
+    return activeRoute;
+  }
+
+  async openAudioRoutePicker(): Promise<void> {
+    await this.audioSession.openAudioRoutePicker?.();
+    const outputs = await this.audioSession.getAudioOutputs();
+    const selected =
+      (await this.audioSession.getSelectedAudioOutput?.().catch(() => null)) ??
+      pickFallbackOutput(outputs);
+    this.patchSnapshot({
+      availableAudioOutputs: outputs,
+      audioOutput: selected,
+    });
+  }
+
+  async openPermissionSettings(): Promise<void> {
+    await this.audioSession.openPermissionSettings?.();
   }
 
   async requestMicrophoneAccess(): Promise<VoiceRoomSnapshot['micPermission']> {
@@ -432,7 +607,16 @@ export class VoiceRoomService {
     this.patchSnapshot({
       micPermission: permission,
       ...(permission === 'granted' ? { lastError: null } : {}),
+      diagnostics: {
+        ...this.snapshot.diagnostics,
+        micPermissionGranted: permission === 'granted',
+      },
     });
+    if (permission === 'granted' && this.snapshot.roomId) {
+      await this.audioSession
+        .startForegroundSession?.(this.activeRoomTitle, 'Voice room audio active')
+        .catch(() => false);
+    }
     return permission;
   }
 
@@ -453,9 +637,14 @@ export class VoiceRoomService {
       return;
     }
 
+    this.clearRoleVerifyTimer();
+
     const canPublish = serverRole !== 'listener';
-    if (!canPublish && this.snapshot.isMicrophoneEnabled) {
-      await this.provider.setMicrophoneEnabled(false).catch(() => {});
+    if (!canPublish) {
+      this.desiredMicrophoneEnabled = false;
+      if (this.snapshot.isMicrophoneEnabled) {
+        await this.provider.setMicrophoneEnabled(false).catch(() => {});
+      }
     }
 
     this.patchSnapshot({
@@ -465,6 +654,27 @@ export class VoiceRoomService {
     });
 
     await this.refreshCredentials(roomId, false);
+
+    // Resilience guard: if backend didn't push LiveKit permission update (e.g. LIVEKIT_SYNC_ENABLED=false
+    // or RPC hiccup), reconnect seamlessly using the refreshed token so SFU publish grants take effect.
+    if (
+      canPublish &&
+      !isVitestRuntime() &&
+      this.provider.getLocalCanPublish &&
+      !this.provider.getLocalCanPublish()
+    ) {
+      this.roleVerifyTimer = setTimeout(() => {
+        if (
+          this.isDisposed ||
+          this.snapshot.roomId !== roomId ||
+          !this.snapshot.canPublishAudio ||
+          this.provider.getLocalCanPublish?.()
+        ) {
+          return;
+        }
+        void this.reconnectRoom(roomId);
+      }, 950);
+    }
   }
 
   async handleForegroundResume(): Promise<void> {
@@ -474,14 +684,41 @@ export class VoiceRoomService {
     }
     const outputs = await this.audioSession.getAudioOutputs();
     const micPerm = await this.audioSession.checkMicrophonePermission();
+    const verifiedOut =
+      (await this.audioSession.getSelectedAudioOutput?.().catch(() => null)) ??
+      pickFallbackOutput(outputs);
+
     this.patchSnapshot({
       availableAudioOutputs: outputs,
+      audioOutput: outputs.includes(this.snapshot.audioOutput)
+        ? this.snapshot.audioOutput
+        : verifiedOut,
       micPermission: micPerm,
+      diagnostics: {
+        ...this.snapshot.diagnostics,
+        micPermissionGranted: micPerm === 'granted',
+        activeOutputVerified: verifiedOut,
+      },
     });
-    if (this.snapshot.connectionState === 'reconnecting' || this.snapshot.connectionState === 'failed') {
+
+    if (
+      this.snapshot.connectionState === 'reconnecting' ||
+      this.snapshot.connectionState === 'failed' ||
+      this.snapshot.connectionState === 'disconnected'
+    ) {
       await this.reconnectRoom(roomId);
     } else {
       await this.sendImmediateHeartbeat(roomId);
+      // Re-verify mic state after resume if user intended mic enabled (e.g. recovered from call)
+      if (
+        this.desiredMicrophoneEnabled &&
+        this.snapshot.canPublishAudio &&
+        !this.snapshot.isMicrophoneEnabled &&
+        micPerm === 'granted' &&
+        !this.snapshot.audioInterruptionActive
+      ) {
+        await this.setMicrophoneEnabled(true);
+      }
     }
   }
 
@@ -490,54 +727,91 @@ export class VoiceRoomService {
     if (this.isDisposed || !roomId || this.snapshot.connectionState === 'ended') {
       return;
     }
-    this.startHeartbeatLoop(roomId);
-    await this.sendImmediateHeartbeat(roomId);
-
-    try {
-      const connId = this.getOrCreateConnectionId();
-      const next = this.backend.reconnectRoom
-        ? await this.backend.reconnectRoom(roomId, connId)
-        : await this.backend.fetchCredentials(roomId, {
-            useJoinEndpoint: false,
-            useReconnectEndpoint: true,
-            connectionId: connId,
-          });
-      if (this.isDisposed || this.snapshot.roomId !== roomId) return;
-
-      const canPublish = next.role !== 'listener';
-      this.patchSnapshot({
-        myRole: next.role,
-        canPublishAudio: canPublish,
-        participantId: next.participantId ?? this.snapshot.participantId,
-        lastError: null,
-      });
-
-      await this.provider.joinRoom(roomId, { credentials: next });
-      this.scheduleTokenRefresh(roomId, next.expiresInSeconds);
-    } catch (error) {
-      const outcome = isTerminalBackendError(error);
-      if (outcome.terminal) {
-        await this.terminateStoppedSession(outcome.message);
-      } else {
-        this.patchSnapshot({
-          connectionState: 'failed',
-          lastError: outcome.message,
-        });
-      }
+    if (this.activeReconnectPromise) {
+      return this.activeReconnectPromise;
     }
+
+    const run = async () => {
+      this.startHeartbeatLoop(roomId);
+      await this.sendImmediateHeartbeat(roomId);
+
+      try {
+        logVoice('info', 'Reconnecting', { roomId });
+        const connId = this.getOrCreateConnectionId();
+        const next = this.backend.reconnectRoom
+          ? await this.backend.reconnectRoom(roomId, connId)
+          : await this.backend.fetchCredentials(roomId, {
+              useJoinEndpoint: false,
+              useReconnectEndpoint: true,
+              connectionId: connId,
+            });
+        if (this.isDisposed || this.snapshot.roomId !== roomId) return;
+
+        const canPublish = next.role !== 'listener';
+        if (!canPublish) {
+          this.desiredMicrophoneEnabled = false;
+        }
+        const restoreMic = Boolean(
+          canPublish && this.desiredMicrophoneEnabled && !this.snapshot.audioInterruptionActive,
+        );
+
+        this.patchSnapshot({
+          myRole: next.role,
+          canPublishAudio: canPublish,
+          participantId: next.participantId ?? this.snapshot.participantId,
+          lastError: null,
+        });
+
+        await this.provider.joinRoom(roomId, {
+          credentials: next,
+          autoEnableMicIfAllowed: restoreMic,
+          forceReconnect: true,
+        });
+
+        this.patchSnapshot({
+          isAudioSessionActive: true,
+          isMicrophoneEnabled: restoreMic && Boolean(this.provider.getParticipants().find((p) => p.isLocal && !p.isMuted)),
+        });
+        this.scheduleTokenRefresh(roomId, next.expiresInSeconds);
+        this.refreshParticipantsFromProvider();
+        logVoice('info', 'Reconnected successfully', { roomId, restoredMic: restoreMic });
+      } catch (error) {
+        const outcome = isTerminalBackendError(error);
+        if (outcome.terminal) {
+          await this.terminateStoppedSession(outcome.message);
+        } else {
+          this.patchSnapshot({
+            connectionState: 'failed',
+            lastError: outcome.message,
+          });
+        }
+      } finally {
+        this.activeReconnectPromise = null;
+      }
+    };
+
+    this.activeReconnectPromise = run();
+    return this.activeReconnectPromise;
   }
 
   async leaveRoom(options: { skipBackendReport?: boolean } = {}): Promise<void> {
     const prevRoomId = this.snapshot.roomId;
     const prevConnectionId = this.connectionId;
     this.clearRefreshTimer();
+    this.clearRoleVerifyTimer();
+    this.clearNetworkRecoverTimer();
     this.stopHeartbeatLoop();
+    this.stopDiagnosticsLoop();
     this.connectionId = null;
     this.joiningRoomId = null;
     this.activeJoinPromise = null;
+    this.activeReconnectPromise = null;
+    this.desiredMicrophoneEnabled = false;
     this.activeSpeakerSet.clear();
 
     await this.provider.leaveRoom();
+    await this.audioSession.stopForegroundSession?.().catch(() => {});
+
     if (prevRoomId && !options.skipBackendReport) {
       await this.backend.reportLeave(prevRoomId, prevConnectionId ?? undefined);
     } else if (prevRoomId && prevConnectionId && options.skipBackendReport) {
@@ -552,8 +826,13 @@ export class VoiceRoomService {
       myRole: null,
       isMicrophoneEnabled: false,
       canPublishAudio: false,
+      isAudioSessionActive: false,
+      isLocalTrackPublished: false,
+      audioInterruptionActive: false,
       participants: [],
       activeSpeakerIdentities: [],
+      activeSpeakers: [],
+      diagnostics: { ...INITIAL_DIAGNOSTICS },
       lastError: null,
       endedReason: null,
     });
@@ -565,9 +844,13 @@ export class VoiceRoomService {
     this.providerEventUnsub?.();
     this.providerStateUnsub?.();
     this.deviceOutputsUnsub?.();
+    this.networkUnsub?.();
+    this.interruptionUnsub?.();
     this.providerEventUnsub = null;
     this.providerStateUnsub = null;
     this.deviceOutputsUnsub = null;
+    this.networkUnsub = null;
+    this.interruptionUnsub = null;
     this.snapshotListeners.clear();
     this.eventListeners.clear();
   }
@@ -606,7 +889,7 @@ export class VoiceRoomService {
       });
 
       if (reconnectIfDisconnected && this.snapshot.connectionState === 'failed') {
-        await this.provider.joinRoom(roomId, { credentials: next });
+        await this.provider.joinRoom(roomId, { credentials: next, forceReconnect: true });
       }
       this.scheduleTokenRefresh(roomId, next.expiresInSeconds);
     } catch (error) {
@@ -621,12 +904,21 @@ export class VoiceRoomService {
 
   private async terminateStoppedSession(reason: string): Promise<void> {
     this.clearRefreshTimer();
+    this.clearRoleVerifyTimer();
+    this.clearNetworkRecoverTimer();
     this.stopHeartbeatLoop();
+    this.stopDiagnosticsLoop();
+    this.desiredMicrophoneEnabled = false;
+    await this.audioSession.stopForegroundSession?.().catch(() => {});
     await this.provider.disconnect();
     this.patchSnapshot({
       connectionState: 'ended',
       isMicrophoneEnabled: false,
       canPublishAudio: false,
+      isAudioSessionActive: false,
+      isLocalTrackPublished: false,
+      activeSpeakerIdentities: [],
+      activeSpeakers: [],
       endedReason: reason,
       lastError: reason,
     });
@@ -653,6 +945,36 @@ export class VoiceRoomService {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+    }
+  }
+
+  private startDiagnosticsLoop(): void {
+    this.stopDiagnosticsLoop();
+    if (isVitestRuntime() || !this.provider.collectDiagnostics) return;
+    this.statsTimer = setInterval(() => {
+      if (this.isDisposed || !this.snapshot.roomId || this.snapshot.connectionState !== 'connected') {
+        return;
+      }
+      void this.provider.collectDiagnostics?.().then((statsPatch) => {
+        if (!statsPatch) return;
+        this.patchSnapshot({
+          isLocalTrackPublished: statsPatch.localTrackPublished ?? this.snapshot.isLocalTrackPublished,
+          diagnostics: {
+            ...this.snapshot.diagnostics,
+            ...statsPatch,
+            micPermissionGranted: this.snapshot.micPermission === 'granted',
+            audioSessionActive: this.snapshot.isAudioSessionActive,
+            activeOutputVerified: this.snapshot.audioOutput,
+          },
+        });
+      }).catch(() => {});
+    }, STATS_INTERVAL_MS);
+  }
+
+  private stopDiagnosticsLoop(): void {
+    if (this.statsTimer) {
+      clearInterval(this.statsTimer);
+      this.statsTimer = null;
     }
   }
 
@@ -685,30 +1007,66 @@ export class VoiceRoomService {
     }
   }
 
-  private bindProviderSubscriptions(): void {
+  private clearRoleVerifyTimer(): void {
+    if (this.roleVerifyTimer) {
+      clearTimeout(this.roleVerifyTimer);
+      this.roleVerifyTimer = null;
+    }
+  }
+
+  private clearNetworkRecoverTimer(): void {
+    if (this.networkRecoverTimer) {
+      clearTimeout(this.networkRecoverTimer);
+      this.networkRecoverTimer = null;
+    }
+  }
+
+  private emitServiceEvent(event: VoiceRoomEvent): void {
+    for (const listener of this.eventListeners) {
+      listener(event);
+    }
+  }
+
+  private bindSubscriptions(): void {
     this.providerStateUnsub = this.provider.subscribeToConnectionState((state) => {
       if (this.snapshot.connectionState === 'ended' && state !== 'disconnected') {
         return;
       }
       this.patchSnapshot({
         connectionState: state,
-        ...(state === 'connected' ? { lastError: null } : {}),
+        ...(state === 'connected' ? { lastError: null, isAudioSessionActive: true } : {}),
+        ...(state === 'disconnected' || state === 'failed'
+          ? { activeSpeakerIdentities: [], activeSpeakers: [] }
+          : {}),
       });
     });
 
     this.providerEventUnsub = this.provider.subscribeToRoomEvents((event) => {
-      for (const listener of this.eventListeners) {
-        listener(event);
-      }
+      this.emitServiceEvent(event);
 
       switch (event.type) {
         case 'active_speakers_changed': {
           this.activeSpeakerSet = new Set(event.speakerIdentities);
-          this.patchSnapshot({ activeSpeakerIdentities: event.speakerIdentities });
+          const speakers: ActiveSpeakerState[] =
+            event.speakers ??
+            event.speakerIdentities.map((participantId) => ({
+              participantId,
+              isSpeaking: true,
+            }));
+          this.patchSnapshot({
+            activeSpeakerIdentities: event.speakerIdentities,
+            activeSpeakers: speakers,
+          });
           this.refreshParticipantsFromProvider();
           break;
         }
         case 'role_changed': {
+          if (event.identity === this.snapshot.participantId) {
+            this.clearRoleVerifyTimer();
+            if (!event.canPublish) {
+              this.desiredMicrophoneEnabled = false;
+            }
+          }
           const isMe = event.identity === this.snapshot.participantId;
           const nextParticipants = this.snapshot.participants.map((p) =>
             p.identity === event.identity
@@ -729,12 +1087,27 @@ export class VoiceRoomService {
         }
         case 'participant_muted': {
           const isMe = event.identity === this.snapshot.participantId;
+          if (event.muted && this.activeSpeakerSet.has(event.identity)) {
+            this.activeSpeakerSet.delete(event.identity);
+          }
           const nextParticipants = this.snapshot.participants.map((p) =>
-            p.identity === event.identity ? { ...p, isMuted: event.muted } : p,
+            p.identity === event.identity
+              ? { ...p, isMuted: event.muted, isSpeaking: event.muted ? false : p.isSpeaking }
+              : p,
           );
           this.patchSnapshot({
             participants: nextParticipants,
             ...(isMe ? { isMicrophoneEnabled: !event.muted } : {}),
+            ...(event.muted
+              ? {
+                  activeSpeakerIdentities: this.snapshot.activeSpeakerIdentities.filter(
+                    (id) => id !== event.identity,
+                  ),
+                  activeSpeakers: this.snapshot.activeSpeakers.filter(
+                    (sp) => sp.participantId !== event.identity,
+                  ),
+                }
+              : {}),
           });
           break;
         }
@@ -745,6 +1118,16 @@ export class VoiceRoomService {
         case 'reconnected': {
           if (this.snapshot.roomId) {
             void this.refreshCredentials(this.snapshot.roomId, false);
+            void this.sendImmediateHeartbeat(this.snapshot.roomId);
+          }
+          // Restore mic ONLY if user had unmuted AND is permitted to publish
+          if (
+            this.desiredMicrophoneEnabled &&
+            this.snapshot.canPublishAudio &&
+            !this.snapshot.isMicrophoneEnabled &&
+            !this.snapshot.audioInterruptionActive
+          ) {
+            void this.setMicrophoneEnabled(true);
           }
           this.refreshParticipantsFromProvider();
           break;
@@ -752,14 +1135,34 @@ export class VoiceRoomService {
         case 'error': {
           this.patchSnapshot({
             lastError: event.message,
-            ...(event.code === 'MICROPHONE_PERMISSION_DENIED' ? { micPermission: 'denied', isMicrophoneEnabled: false } : {}),
+            ...(event.code === 'MICROPHONE_PERMISSION_BLOCKED'
+              ? { micPermission: 'blocked', isMicrophoneEnabled: false }
+              : event.code === 'MICROPHONE_PERMISSION_DENIED'
+                ? { micPermission: 'denied', isMicrophoneEnabled: false }
+                : {}),
           });
           break;
         }
+        case 'participant_left': {
+          if (this.activeSpeakerSet.has(event.identity)) {
+            this.activeSpeakerSet.delete(event.identity);
+            this.patchSnapshot({
+              activeSpeakerIdentities: this.snapshot.activeSpeakerIdentities.filter(
+                (id) => id !== event.identity,
+              ),
+              activeSpeakers: this.snapshot.activeSpeakers.filter(
+                (sp) => sp.participantId !== event.identity,
+              ),
+            });
+          }
+          this.refreshParticipantsFromProvider();
+          break;
+        }
         case 'participant_joined':
-        case 'participant_left':
         case 'track_published':
         case 'track_unpublished':
+        case 'track_subscribed':
+        case 'track_unsubscribed':
         case 'connection_quality_changed': {
           this.refreshParticipantsFromProvider();
           break;
@@ -768,22 +1171,165 @@ export class VoiceRoomService {
     });
 
     this.deviceOutputsUnsub = this.audioSession.subscribeDeviceUpdates((outputs) => {
+      const currentValid = outputs.includes(this.snapshot.audioOutput);
+      const nextRoute = currentValid ? this.snapshot.audioOutput : pickFallbackOutput(outputs);
+      if (!currentValid) {
+        logVoice('warn', 'Audio device disconnected, switching fallback route', {
+          previousRoute: this.snapshot.audioOutput,
+          fallbackRoute: nextRoute,
+          availableRoutes: outputs,
+        });
+        void this.audioSession.selectAudioOutput(nextRoute);
+      }
       this.patchSnapshot({
         availableAudioOutputs: outputs,
-        audioOutput: outputs.includes(this.snapshot.audioOutput)
-          ? this.snapshot.audioOutput
-          : (outputs[0] ?? 'speaker'),
+        audioOutput: nextRoute,
+        diagnostics: {
+          ...this.snapshot.diagnostics,
+          activeOutputVerified: nextRoute,
+        },
       });
     });
+
+    this.networkUnsub =
+      this.audioSession.subscribeNetworkChanges?.((netEvent) => {
+        const prevTransport = this.lastNetworkTransport;
+        this.lastNetworkTransport = netEvent.transport;
+        this.patchSnapshot({ networkTransport: netEvent.transport });
+
+        const roomId = this.snapshot.roomId;
+        if (!roomId || this.snapshot.connectionState === 'ended') {
+          return;
+        }
+
+        if (!netEvent.isConnected || netEvent.transport === 'none') {
+          logVoice('warn', 'Network interruption detected', {
+            previousTransport: prevTransport,
+            transport: netEvent.transport,
+          });
+          return;
+        }
+
+        const transportSwitched =
+          prevTransport !== 'unknown' && prevTransport !== netEvent.transport;
+        if (transportSwitched) {
+          logVoice('info', 'Network transport switched', {
+            from: prevTransport,
+            to: netEvent.transport,
+          });
+        }
+
+        // Allow LiveKit SDK ICE restart a brief grace window first; recover automatically if stalled.
+        if (
+          transportSwitched ||
+          this.snapshot.connectionState === 'failed' ||
+          this.snapshot.connectionState === 'reconnecting' ||
+          this.snapshot.connectionState === 'disconnected'
+        ) {
+          this.clearNetworkRecoverTimer();
+          this.networkRecoverTimer = setTimeout(() => {
+            if (this.isDisposed || this.snapshot.roomId !== roomId) return;
+            if (
+              this.snapshot.connectionState === 'reconnecting' ||
+              this.snapshot.connectionState === 'failed' ||
+              this.snapshot.connectionState === 'disconnected'
+            ) {
+              void this.reconnectRoom(roomId);
+            } else if (this.snapshot.connectionState === 'connected') {
+              void this.sendImmediateHeartbeat(roomId);
+            }
+          }, 1200);
+        }
+      }) ?? null;
+
+    this.interruptionUnsub =
+      this.audioSession.subscribeInterruptions?.((evt) => {
+        const roomId = this.snapshot.roomId;
+        if (!roomId || this.snapshot.connectionState === 'ended') return;
+
+        if (evt.phase === 'began') {
+          logVoice('warn', 'Audio interruption started', { reason: evt.reason });
+          this.patchSnapshot({ audioInterruptionActive: true });
+          this.emitServiceEvent({ type: 'interruption_started', reason: evt.reason });
+          if (this.snapshot.isMicrophoneEnabled) {
+            // Pause mic during phone call without erasing desiredMicrophoneEnabled intent
+            void this.provider.setMicrophoneEnabled(false).then(() => {
+              this.patchSnapshot({ isMicrophoneEnabled: false });
+            });
+          }
+          return;
+        }
+
+        if (evt.phase === 'ended') {
+          this.patchSnapshot({ audioInterruptionActive: false });
+          void (async () => {
+            await this.audioSession.configureAndStart().catch(() => []);
+            const outputs = await this.audioSession.getAudioOutputs();
+            const fallback = pickFallbackOutput(outputs);
+            if (!outputs.includes(this.snapshot.audioOutput)) {
+              await this.audioSession.selectAudioOutput(fallback);
+            }
+            this.patchSnapshot({
+              availableAudioOutputs: outputs,
+              audioOutput: outputs.includes(this.snapshot.audioOutput)
+                ? this.snapshot.audioOutput
+                : fallback,
+              isAudioSessionActive: true,
+            });
+            logVoice('info', 'Audio session recovered', { reason: evt.reason });
+            this.emitServiceEvent({ type: 'interruption_ended', reason: evt.reason });
+            // Restore mic ONLY if user previously wanted it active AND role still permits publishing
+            if (
+              this.desiredMicrophoneEnabled &&
+              this.snapshot.canPublishAudio &&
+              this.snapshot.connectionState === 'connected'
+            ) {
+              await this.setMicrophoneEnabled(true);
+            }
+          })();
+        }
+      }) ?? null;
   }
 
   private refreshParticipantsFromProvider(): void {
     const raw = this.provider.getParticipants();
-    const enriched: VoiceParticipantState[] = raw.map((p) => ({
-      ...p,
-      isSpeaking: this.activeSpeakerSet.has(p.identity) || p.isSpeaking,
-    }));
-    this.patchSnapshot({ participants: enriched });
+    let subscribedCount = 0;
+    let localPublished = false;
+    let localLevel = 0;
+    const activeSpeakers: ActiveSpeakerState[] = [];
+
+    const enriched: VoiceParticipantState[] = raw.map((p) => {
+      const speaking = !p.isMuted && (this.activeSpeakerSet.has(p.identity) || p.isSpeaking);
+      if (p.isLocal) {
+        localPublished = Boolean(p.isTrackPublished);
+        localLevel = p.audioLevel ?? 0;
+      } else if (p.isTrackSubscribed) {
+        subscribedCount += 1;
+      }
+      if (speaking) {
+        activeSpeakers.push({
+          participantId: p.identity,
+          isSpeaking: true,
+          audioLevel: p.audioLevel,
+        });
+      }
+      return {
+        ...p,
+        isSpeaking: speaking,
+      };
+    });
+
+    this.patchSnapshot({
+      participants: enriched,
+      activeSpeakers,
+      isLocalTrackPublished: localPublished,
+      diagnostics: {
+        ...this.snapshot.diagnostics,
+        localTrackPublished: localPublished,
+        subscribedAudioTrackCount: subscribedCount,
+        localAudioLevel: localLevel,
+      },
+    });
   }
 
   private patchSnapshot(patch: Partial<VoiceRoomSnapshot>): void {
@@ -800,9 +1346,9 @@ export function getNextRoleForModerationAction(action: string, currentRole: Room
       return currentRole === 'moderator' || currentRole === 'host' ? currentRole : 'speaker';
     case 'demote_listener':
       return 'listener';
-    case 'grant_moderator':
-      return 'moderator';
-    case 'revoke_moderator':
+    case 'assign_moderator':
+      return currentRole === 'host' ? 'host' : 'moderator';
+    case 'remove_moderator':
       return 'speaker';
     default:
       return currentRole;

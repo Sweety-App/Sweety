@@ -471,11 +471,19 @@ export class SessionsService {
   }) {
     const res = await setSessionParticipantMute(this.deps.pool, input);
     if (this.deps.livekitAdapter.enabled) {
-      await this.deps.livekitAdapter.muteParticipantAudio?.({
-        livekitRoomName: res.livekitRoomName,
-        identity: res.targetIdentity,
-        muted: res.isMuted,
-      });
+      const isSelfSync = input.actorUserId === input.targetUserId;
+      try {
+        await this.deps.livekitAdapter.muteParticipantAudio?.({
+          livekitRoomName: res.livekitRoomName,
+          identity: res.targetIdentity,
+          muted: res.isMuted,
+        });
+      } catch (error) {
+        // Self mic toggle already executed locally in LiveKit SDK; do not block WebSocket mute state broadcast.
+        if (!isSelfSync) {
+          throw error;
+        }
+      }
     }
     await this.deps.redisLayer.sessionStateCache.invalidate(input.sessionId);
     await this.flushOutbox();

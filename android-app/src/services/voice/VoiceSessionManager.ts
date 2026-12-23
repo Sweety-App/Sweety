@@ -16,6 +16,10 @@ export function acquireSharedVoiceService(mode: 'legacy' | 'session' = 'legacy')
   return sharedVoiceService;
 }
 
+export function getActiveSharedVoiceService(): VoiceRoomService | null {
+  return sharedVoiceService;
+}
+
 export function setMinimizedVoiceRoom(roomId: string | null): void {
   minimizedRoomId = roomId;
 }
