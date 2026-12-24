@@ -63,9 +63,14 @@ import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface
 import { AvatarWithPresence, GiftArtwork, StateView } from '@/components/tweo';
 import { useMessaging } from '@/context/messaging';
 import { useSession } from '@/context/session';
-import { useVoiceRoom } from '@/hooks/useVoiceRoom';
+import {
+  normalizeVoiceRole,
+  useVoiceRoomV2,
+  type VoiceCredentials,
+  type VoiceDirectoryEntry,
+  type VoiceParticipant,
+} from '@/voice';
 import { api, getErrorMessage } from '@/services/api';
-import type { VoiceParticipantState } from '@/services/voice/voice.types';
 import {
   brandColors,
   colors,
@@ -115,7 +120,7 @@ interface FloatingChatEntry {
 
 interface SpeakerStageProps {
   session: VoiceSessionDetail;
-  voiceByUserId: Map<string, VoiceParticipantState>;
+  voiceByUserId: Map<string, VoiceParticipant>;
   pendingRequestUserIds: Set<string>;
   canManageRequests: boolean;
   compactStage: boolean;
@@ -887,11 +892,14 @@ export default function LiveRoomScreen() {
   const sessionStartTimestampRef = useRef(Date.now());
   const prevBackendMutedRef = useRef<boolean | null>(null);
 
+  const lastSyncedVoiceRoleRef = useRef<string | null>(null);
+
   const sessionQuery = useQuery({
     queryKey: ['session', sessionId],
     queryFn: () => api.getSession(sessionId),
     initialData: () => queryClient.getQueryData<{ session: VoiceSessionDetail }>(['session', sessionId]),
     enabled: Boolean(sessionId),
+    // enabled: false,
     refetchOnMount: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -937,7 +945,7 @@ export default function LiveRoomScreen() {
   const walletQuery = useQuery({
     queryKey: ['wallet'],
     queryFn: api.getWallet,
-    enabled: Boolean(sessionId && openPanel === 'gifts'),
+    enabled: Boolean(sessionId && openSheet === 'gifts'),
   });
 
   const giftCatQuery = useQuery({
@@ -1034,7 +1042,7 @@ export default function LiveRoomScreen() {
 
   // Auto-select Host / first gift recipient when Gifts sheet opens without one chosen
   useEffect(() => {
-    if (openPanel !== 'gifts' || selectedGiftRecipientId) return;
+    if (openSheet !== 'gifts' || selectedGiftRecipientId) return;
     const hostId = session?.hostUserId || session?.host?.id;
     const recipients = giftRecipientsQuery.data?.recipients ?? [];
     if (hostId && recipients.some((r) => r.userId === hostId)) {
@@ -1058,14 +1066,14 @@ export default function LiveRoomScreen() {
   }, []);
 
 
-  const directoryParticipants = useMemo(() => {
-    return (Array.isArray(session?.participants) ? session.participants : []).map((p) => ({
+  const directoryParticipants = useMemo<VoiceDirectoryEntry[]>(() => {
+    return participants.map((p) => ({
       userId: p.userId,
       livekitIdentity: p.livekitIdentity,
       username: p.username ?? '',
       displayName: p.displayName ?? 'User',
       avatarId: p.avatarId ?? null,
-      role: mapSessionRoleToRoomRole(p.role),
+      role: normalizeVoiceRole(p.role) ?? 'LISTENER',
       seatIndex: p.seatNumber ?? null,
       isMuted: Boolean(p.isMuted),
       isOnline: Boolean(p.isOnline),
@@ -1073,20 +1081,31 @@ export default function LiveRoomScreen() {
     }));
   }, [participants]);
 
-  const initialCredentials = useMemo(() => {
+  const initialCredentials = useMemo<VoiceCredentials | null>(() => {
     if (!activeRoom || activeRoom.id !== sessionId || !activeRoom.rtcToken || !activeRoom.rtcUrl) {
       return null;
     }
     return {
-      roomId: activeRoom.id,
+      sessionId: activeRoom.id,
       livekitRoomName: activeRoom.livekitRoomName ?? session?.livekitRoomName ?? sessionId,
       rtcToken: activeRoom.rtcToken,
       rtcUrl: activeRoom.rtcUrl,
-      participantId: activeRoom.participantId,
-      role: activeRoom.role,
+      participantIdentity: activeRoom.participantId,
+      role: normalizeVoiceRole(session?.myRole ?? activeRoom.role) ?? 'LISTENER',
       expiresAt: activeRoom.tokenExpiresAt,
     };
-  }, [activeRoom, session?.livekitRoomName, sessionId]);
+  }, [
+    activeRoom?.id,
+    activeRoom?.rtcToken,
+    activeRoom?.rtcUrl,
+    activeRoom?.livekitRoomName,
+    activeRoom?.participantId,
+    activeRoom?.role,
+    activeRoom?.tokenExpiresAt,
+    session?.livekitRoomName,
+    session?.myRole,
+    sessionId,
+  ]);
 
   const navigateToEndedScreen = useCallback(
     (reason?: string) => {
@@ -1109,15 +1128,23 @@ export default function LiveRoomScreen() {
     [resolvedSpaceId, router, session?.participantCount, session?.spaceName, session?.startedAt, session?.title, sessionId, setActiveRoom],
   );
 
-  const voice = useVoiceRoom({
-    roomId: sessionId,
+
+  const voiceEnabled = Boolean(
+    sessionId && session && session.status !== 'CLOSED'
+  );
+
+  const voice = useVoiceRoomV2({
+    sessionId,
     roomTitle: session?.title || session?.spaceName,
     mode: 'session',
-    // enabled: Boolean(sessionId && session && session.status !== 'CLOSED'),
-    enabled: false,
+    enabled: voiceEnabled,
+    // enabled: false,
     initialCredentials,
     directoryParticipants,
-    autoEnableMicIfAllowed: Boolean(session?.myRole === 'HOST' && session?.myMuted === false),
+    autoEnableMicIfAllowed: Boolean(
+      session?.myRole === 'HOST' && session?.myMuted === false
+    ),
+    isBackendMuted: Boolean(session?.myMuted),
     onRoomEnded: (reason) => {
       if (!isExiting) {
         navigateToEndedScreen(reason);
@@ -1125,15 +1152,100 @@ export default function LiveRoomScreen() {
     },
   });
 
+  const prevVoiceConnectionStateRef = useRef(voice.connectionState);
+  const voiceConnRef = useRef(voice.connectionState);
+  voiceConnRef.current = voice.connectionState;
+  const renderCountRef = useRef(0);
+  renderCountRef.current += 1;
+  const rootLayoutSizeRef = useRef('');
+
+  const logButtonStage = useCallback(
+    (
+      button: string,
+      stage: 'touch_start' | 'press_in' | 'press' | 'handler_enter' | 'handler_complete',
+      extra?: Record<string, unknown>,
+    ) => {
+      console.log('[LIVEROOM DIAG] btn', {
+        button,
+        stage,
+        connectionState: voiceConnRef.current,
+        sessionId,
+        ...(extra ?? {}),
+      });
+    },
+    [sessionId],
+  );
+
+  useEffect(() => {
+    const previousState = prevVoiceConnectionStateRef.current;
+    if (previousState !== voice.connectionState) {
+      prevVoiceConnectionStateRef.current = voice.connectionState;
+      console.log('[LIVEROOM DIAG] voice_connection_state_changed', {
+        previousState,
+        nextState: voice.connectionState,
+        sessionId,
+        audioOutput: voice.audioOutput,
+        canPublishAudio: voice.canPublishAudio,
+      });
+    }
+    if (voice.connectionState !== 'connected') {
+      return;
+    }
+    const connectRenderBaseline = renderCountRef.current;
+    console.log('[LIVEROOM DIAG] post_connect_effect_commit', {
+      connectionState: voice.connectionState,
+      renderCount: connectRenderBaseline,
+      sessionId,
+    });
+    const probeTimer = setTimeout(() => {
+      console.log('[LIVEROOM DIAG] js_thread_probe_post_connect', {
+        connectionState: voiceConnRef.current,
+        rendersSinceConnected: renderCountRef.current - connectRenderBaseline,
+        sessionId,
+      });
+    }, 1200);
+    return () => {
+      clearTimeout(probeTimer);
+    };
+  }, [sessionId, voice.audioOutput, voice.canPublishAudio, voice.connectionState]);
+
   // Enforce remote moderator mute transitions onto local hardware microphone even without SFU push
   useEffect(() => {
     if (!session) return;
     const prevMuted = prevBackendMutedRef.current;
     prevBackendMutedRef.current = session.myMuted;
     if (prevMuted === false && session.myMuted === true && voice.isMicrophoneEnabled) {
-      void voice.setMicrophoneEnabled(false);
+      void voice.disableMicrophone();
     }
-  }, [session, voice.isMicrophoneEnabled, voice.setMicrophoneEnabled]);
+  }, [session, voice.disableMicrophone, voice.isMicrophoneEnabled]);
+
+  useEffect(() => {
+    if (!voiceEnabled || !session || session.status === 'CLOSED' || !session.myRole) {
+      if (!voiceEnabled) {
+        lastSyncedVoiceRoleRef.current = null;
+      }
+      return;
+    }
+
+    const syncKey = `${session.id}:${session.myRole}`;
+
+    if (lastSyncedVoiceRoleRef.current === syncKey) {
+      return;
+    }
+
+    lastSyncedVoiceRoleRef.current = syncKey;
+
+    void voice.syncBackendRole(session.myRole).catch((error) => {
+      console.error('[VOICE V2 ROLE SYNC ERROR]', error);
+      lastSyncedVoiceRoleRef.current = null;
+    });
+  }, [
+    voiceEnabled,
+    session?.id,
+    session?.status,
+    session?.myRole,
+    voice.syncBackendRole,
+  ]);
 
   // Sync Session context MiniBar and server role transitions cleanly
   useEffect(() => {
@@ -1141,27 +1253,21 @@ export default function LiveRoomScreen() {
       return;
     }
 
-    const nextVoiceRole = mapSessionRoleToRoomRole(session.myRole);
-
-    // Synchronize the server role with the voice connection.
-    void voice.syncServerRole(session.myRole);
-
-    // Update the active room only when its values actually change.
-    const prev = activeRoomRef.current;
-
     const nextActiveRoom = {
-      ...(prev?.id === session.id ? prev : {}),
+      ...(activeRoomRef.current?.id === session.id ? activeRoomRef.current : {}),
       id: session.id,
       spaceId: session.spaceId,
       apiMode: 'session' as const,
       title: session.title || session.spaceName,
-      role: nextVoiceRole,
+      role: mapSessionRoleToRoomRole(session.myRole),
       isMuted:
         voice.connectionState === 'connected'
           ? !voice.isMicrophoneEnabled
           : session.myMuted,
       livekitRoomName: session.livekitRoomName,
     };
+
+    const prev = activeRoomRef.current;
 
     if (
       prev?.id === nextActiveRoom.id &&
@@ -1186,7 +1292,6 @@ export default function LiveRoomScreen() {
     session?.livekitRoomName,
     voice.connectionState,
     voice.isMicrophoneEnabled,
-    voice.syncServerRole,
     setActiveRoom,
   ]);
 
@@ -1197,7 +1302,7 @@ export default function LiveRoomScreen() {
   }, [isExiting, navigateToEndedScreen, session?.status]);
 
   const voiceByUserId = useMemo(() => {
-    const map = new Map<string, VoiceParticipantState>();
+    const map = new Map<string, VoiceParticipant>();
     for (const vp of voice.participants) {
       if (vp.userId) map.set(vp.userId, vp);
     }
@@ -1304,34 +1409,81 @@ export default function LiveRoomScreen() {
   });
 
   const handleToggleMic = async () => {
-    if (!session || !user) return;
-    if (!voice.canPublishAudio) {
-      raiseHandMutation.mutate();
-      return;
-    }
+    logButtonStage('mic', 'handler_enter', {
+      canControlMic,
+      canPublishAudio: voice.canPublishAudio,
+      isMicrophoneEnabled: voice.isMicrophoneEnabled,
+    });
+    let outcome = 'ignored';
     try {
+      if (!session || !user) {
+        outcome = 'no_session_or_user';
+        return;
+      }
+
+      // A listener without publishing permission must request the speaker role.
+      if (!canControlMic || !voice.canPublishAudio) {
+        if (!myHandRaised) {
+          raiseHandMutation.mutate();
+          outcome = 'raise_hand_requested';
+        } else {
+          outcome = 'hand_already_raised';
+        }
+        return;
+      }
+
+      if (voice.connectionState === 'connecting' || voice.connectionState === 'reconnecting') {
+        setFeedbackToast({
+          tone: 'ok',
+          text: 'Connecting voice audio, please wait...',
+        });
+        outcome = 'connecting_guard';
+        return;
+      }
+
       const targetEnable = !voice.isMicrophoneEnabled;
       const nextEnabled = await voice.toggleMicrophone();
+
       if (targetEnable && !nextEnabled) {
         if (voice.micPermission === 'blocked') {
           setFeedbackToast({
             tone: 'error',
-            text: 'Microphone permission is blocked. Tap here to open App Settings.',
+            text: 'Microphone permission is blocked. Open App Settings.',
             action: 'open_settings',
           });
+          outcome = 'mic_permission_blocked';
         } else if (voice.lastError) {
-          setFeedbackToast({ tone: 'error', text: voice.lastError });
+          setFeedbackToast({
+            tone: 'error',
+            text: voice.lastError,
+          });
+          outcome = 'mic_error_toast';
+        } else {
+          outcome = 'mic_enable_failed';
         }
+        return;
       }
-      const nextMuted = !nextEnabled;
-      updateActiveRoomMute(nextMuted);
-      if (nextMuted) {
-        await api.muteSessionParticipant(sessionId, user.id).catch(() => { });
+
+      updateActiveRoomMute(!nextEnabled);
+
+      if (nextEnabled) {
+        await api.unmuteSessionParticipant(sessionId, user.id).catch((error) => {
+          console.error('[SESSION UNMUTE ERROR]', error);
+        });
       } else {
-        await api.unmuteSessionParticipant(sessionId, user.id).catch(() => { });
+        await api.muteSessionParticipant(sessionId, user.id).catch((error) => {
+          console.error('[SESSION MUTE ERROR]', error);
+        });
       }
+      outcome = nextEnabled ? 'mic_enabled' : 'mic_muted';
     } catch (err) {
-      setFeedbackToast({ tone: 'error', text: getErrorMessage(err) });
+      outcome = 'error';
+      setFeedbackToast({
+        tone: 'error',
+        text: getErrorMessage(err),
+      });
+    } finally {
+      logButtonStage('mic', 'handler_complete', { outcome });
     }
   };
 
@@ -1452,9 +1604,11 @@ export default function LiveRoomScreen() {
   };
 
   const handleMinimize = () => {
+    logButtonStage('minimize', 'handler_enter');
     voice.markMinimized(sessionId);
     setOpenSheet(null);
     router.replace('/(tabs)');
+    logButtonStage('minimize', 'handler_complete');
   };
 
   const pendingRequests = speakerRequestsQuery.data?.requests ?? [];
@@ -1463,6 +1617,14 @@ export default function LiveRoomScreen() {
     [pendingRequests],
   );
   const myHandRaised = Boolean(user?.id && pendingRequestUserIds.has(user.id));
+
+  const hasStagePermission =
+    ['HOST', 'MODERATOR', 'SPEAKER', 'CO_HOST'].includes(
+      session?.myRole ?? '',
+    );
+
+  const canControlMic =
+    voice.canPublishAudio || hasStagePermission;
 
   const effectiveChatCursor =
     olderChatCursor !== undefined ? olderChatCursor : (messagesQuery.data?.nextCursor ?? null);
@@ -1659,14 +1821,42 @@ export default function LiveRoomScreen() {
       style={{ flex: 1 }}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <View style={styles.roomRoot}>
+      <View
+        style={styles.roomRoot}
+        onLayout={(event) => {
+          const { width, height, x, y } = event.nativeEvent.layout;
+          const sizeKey = `${Math.round(width)}x${Math.round(height)}@${Math.round(x)},${Math.round(y)}`;
+          if (rootLayoutSizeRef.current !== sizeKey) {
+            rootLayoutSizeRef.current = sizeKey;
+            console.log('[LIVEROOM DIAG] root_layout_change', {
+              sizeKey,
+              connectionState: voice.connectionState,
+              sessionId,
+            });
+          }
+        }}
+        onTouchStart={(event) => {
+          console.log('[LIVEROOM DIAG] root_touch_start', {
+            sessionId,
+            connectionState: voice.connectionState,
+            audioOutput: voice.audioOutput,
+            pageX: Math.round(event.nativeEvent.pageX),
+            pageY: Math.round(event.nativeEvent.pageY),
+          });
+        }}
+      >
         <RoomAtmosphericBackdrop />
         <StatusBar style="light" />
 
         {/* Compact Live Room Header */}
         <View style={[styles.headerBar, { paddingTop: Math.max(insets.top, spacing[1]) + 4 }]}>
           <Pressable
-            onPress={handleMinimize}
+            onTouchStart={() => logButtonStage('minimize', 'touch_start')}
+            onPressIn={() => logButtonStage('minimize', 'press_in')}
+            onPress={() => {
+              logButtonStage('minimize', 'press');
+              handleMinimize();
+            }}
             accessibilityRole="button"
             accessibilityLabel="Minimize voice room"
             style={({ pressed }) => [styles.headerDarkBtn, pressed && styles.seatPressed]}
@@ -1704,7 +1894,20 @@ export default function LiveRoomScreen() {
 
           <View style={styles.headerActions}>
             <Pressable
-              onPress={() => void voice.cycleAudioOutput()}
+              onTouchStart={() => logButtonStage('audio_output', 'touch_start')}
+              onPressIn={() => logButtonStage('audio_output', 'press_in')}
+              onPress={() => {
+                logButtonStage('audio_output', 'press');
+                void (async () => {
+                  logButtonStage('audio_output', 'handler_enter');
+                  try {
+                    const nextRoute = await voice.cycleAudioOutput();
+                    logButtonStage('audio_output', 'handler_complete', { nextRoute });
+                  } catch (err) {
+                    logButtonStage('audio_output', 'handler_complete', { error: getErrorMessage(err) });
+                  }
+                })();
+              }}
               accessibilityRole="button"
               accessibilityLabel={`Audio output ${voice.audioOutput}`}
               style={({ pressed }) => [styles.headerDarkBtn, pressed && styles.seatPressed]}
@@ -1716,11 +1919,22 @@ export default function LiveRoomScreen() {
               )}
             </Pressable>
             <Pressable
-              onPress={() =>
-                void Share.share({
-                  message: `Join us live in "${session.title || session.spaceName}" on Tweo!`,
-                })
-              }
+              onTouchStart={() => logButtonStage('share', 'touch_start')}
+              onPressIn={() => logButtonStage('share', 'press_in')}
+              onPress={() => {
+                logButtonStage('share', 'press');
+                void (async () => {
+                  logButtonStage('share', 'handler_enter');
+                  try {
+                    await Share.share({
+                      message: `Join us live in "${session.title || session.spaceName}" on Tweo!`,
+                    });
+                    logButtonStage('share', 'handler_complete', { shared: true });
+                  } catch (err) {
+                    logButtonStage('share', 'handler_complete', { error: getErrorMessage(err) });
+                  }
+                })();
+              }}
               accessibilityRole="button"
               accessibilityLabel="Share room"
               style={({ pressed }) => [styles.headerDarkBtn, pressed && styles.seatPressed]}
@@ -1728,7 +1942,14 @@ export default function LiveRoomScreen() {
               <Share2 size={17} color={stageColors.textPrimary} />
             </Pressable>
             <Pressable
-              onPress={() => setOpenSheet('settings')}
+              onTouchStart={() => logButtonStage('settings', 'touch_start')}
+              onPressIn={() => logButtonStage('settings', 'press_in')}
+              onPress={() => {
+                logButtonStage('settings', 'press');
+                logButtonStage('settings', 'handler_enter');
+                setOpenSheet('settings');
+                logButtonStage('settings', 'handler_complete', { nextSheet: 'settings' });
+              }}
               accessibilityRole="button"
               accessibilityLabel="More options"
               style={({ pressed }) => [styles.headerDarkBtn, pressed && styles.seatPressed]}
@@ -1736,7 +1957,14 @@ export default function LiveRoomScreen() {
               <MoreHorizontal size={17} color={stageColors.textPrimary} />
             </Pressable>
             <Pressable
-              onPress={() => setExitOverlayOpen(true)}
+              onTouchStart={() => logButtonStage('exit', 'touch_start')}
+              onPressIn={() => logButtonStage('exit', 'press_in')}
+              onPress={() => {
+                logButtonStage('exit', 'press');
+                logButtonStage('exit', 'handler_enter');
+                setExitOverlayOpen(true);
+                logButtonStage('exit', 'handler_complete', { exitOverlayOpen: true });
+              }}
               accessibilityRole="button"
               accessibilityLabel="Exit room"
               style={({ pressed }) => [styles.exitHeaderBtn, pressed && styles.seatPressed]}
@@ -1814,7 +2042,7 @@ export default function LiveRoomScreen() {
         {/* Non-Blocking Activity Stack Between Stage & Bottom Dock:
           1. Floating Join Notification (with Host-only promotion arrow)
           2. Animated Floating Chat Messages */}
-        {(activeJoinNotice || floatingEntries.length > 0 || reactionTrayOpen) ? (
+        {(activeJoinNotice || floatingEntries.length > 0 || reactionTrayOpen || openPanel === 'chat') ? (
           <View pointerEvents="box-none" style={styles.activityStackDock}>
             {activeJoinNotice ? (
               <FloatingJoinNoticeCard
@@ -1833,6 +2061,36 @@ export default function LiveRoomScreen() {
               onExpire={handleExpireFloatingChat}
               onOpenChat={handleOpenChatSheet}
             />
+
+            {openPanel === 'chat' ? (
+              <View style={styles.floatingComposer}>
+                <TextInput
+                  value={chatText}
+                  onChangeText={setChatText}
+                  placeholder="Say something live..."
+                  placeholderTextColor="rgba(255,255,255,0.62)"
+                  style={styles.floatingComposerInput}
+                  returnKeyType="send"
+                  onSubmitEditing={() => void handleSendChat()}
+                />
+                <Pressable
+                  onPress={() => void handleSendChat()}
+                  accessibilityRole="button"
+                  accessibilityLabel="Send chat message"
+                  style={styles.floatingSendButton}
+                >
+                  <Send size={17} color="#FFFFFF" />
+                </Pressable>
+                <Pressable
+                  onPress={() => setOpenPanel(null)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close chat composer"
+                  style={styles.floatingCloseButton}
+                >
+                  <X size={16} color="#FFFFFF" />
+                </Pressable>
+              </View>
+            ) : null}
 
             {reactionTrayOpen ? (
               <View style={styles.reactionTrayFloat}>
@@ -1855,7 +2113,12 @@ export default function LiveRoomScreen() {
         {/* Compact Bottom Controls Bar: Mic / React / Chat / Gifts / More */}
         <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, spacing[1]) + 4 }]}>
           <Pressable
-            onPress={() => void handleToggleMic()}
+            onTouchStart={() => logButtonStage('mic', 'touch_start')}
+            onPressIn={() => logButtonStage('mic', 'press_in')}
+            onPress={() => {
+              logButtonStage('mic', 'press');
+              void handleToggleMic();
+            }}
             accessibilityRole="button"
             accessibilityLabel={
               voice.canPublishAudio
@@ -1893,7 +2156,14 @@ export default function LiveRoomScreen() {
           </Pressable>
 
           <Pressable
-            onPress={() => setReactionTrayOpen((prev) => !prev)}
+            onTouchStart={() => logButtonStage('react', 'touch_start')}
+            onPressIn={() => logButtonStage('react', 'press_in')}
+            onPress={() => {
+              logButtonStage('react', 'press');
+              logButtonStage('react', 'handler_enter');
+              setReactionTrayOpen((prev) => !prev);
+              logButtonStage('react', 'handler_complete');
+            }}
             accessibilityRole="button"
             accessibilityState={{ expanded: reactionTrayOpen }}
             accessibilityLabel="Quick reactions"
@@ -1908,9 +2178,14 @@ export default function LiveRoomScreen() {
           </Pressable>
 
           <Pressable
+            onTouchStart={() => logButtonStage('chat', 'touch_start')}
+            onPressIn={() => logButtonStage('chat', 'press_in')}
             onPress={() => {
+              logButtonStage('chat', 'press');
+              logButtonStage('chat', 'handler_enter');
               setReactionTrayOpen(false);
-              setOpenPanel(current => current === 'chat' ? null : 'chat');
+              setOpenPanel((current) => (current === 'chat' ? null : 'chat'));
+              logButtonStage('chat', 'handler_complete');
             }}
             accessibilityRole="button"
             accessibilityLabel="Open room chat"
@@ -1921,9 +2196,14 @@ export default function LiveRoomScreen() {
           </Pressable>
 
           <Pressable
+            onTouchStart={() => logButtonStage('gifts', 'touch_start')}
+            onPressIn={() => logButtonStage('gifts', 'press_in')}
             onPress={() => {
+              logButtonStage('gifts', 'press');
+              logButtonStage('gifts', 'handler_enter');
               setReactionTrayOpen(false);
-              setOpenPanel(current => current === 'gifts' ? null : 'gifts');
+              setOpenSheet('gifts');
+              logButtonStage('gifts', 'handler_complete', { nextSheet: 'gifts' });
             }}
             accessibilityRole="button"
             accessibilityLabel="Send gifts"
@@ -1934,9 +2214,15 @@ export default function LiveRoomScreen() {
           </Pressable>
 
           <Pressable
+            onTouchStart={() => logButtonStage('more', 'touch_start')}
+            onPressIn={() => logButtonStage('more', 'press_in')}
             onPress={() => {
+              logButtonStage('more', 'press');
+              logButtonStage('more', 'handler_enter');
+              const targetSheet = canManageRequests ? 'management' : 'participants';
               setReactionTrayOpen(false);
-              setOpenSheet(canManageRequests ? 'management' : 'participants');
+              setOpenSheet(targetSheet);
+              logButtonStage('more', 'handler_complete', { nextSheet: targetSheet });
             }}
             accessibilityRole="button"
             accessibilityLabel="More room options"
@@ -1952,108 +2238,10 @@ export default function LiveRoomScreen() {
           </Pressable>
         </View>
 
-        <View style={styles.roomOverlay} pointerEvents="box-none">
-          {/* LEFT: CHAT */}
-          <View style={styles.chatPanel}>
-            {openPanel === 'chat' && (
-              <View style={styles.chatContainer}>
-                <View style={styles.chatHeader}>
-                  <Text style={styles.sheetTitle}>Live Chat</Text>
-                  <Pressable onPress={() => setOpenPanel(null)}>
-                    <X size={18} color="#FFFFFF" />
-                  </Pressable>
-                </View>
-
-                <FlatList
-                  data={messages}
-                  keyExtractor={(item) => item.id}
-                  renderItem={({ item }) => (
-                    <View style={styles.chatBubble}>
-                      <Text style={styles.chatSender}>
-                        {item.sender.displayName}
-                      </Text>
-                      <Text style={styles.chatBody}>{item.body}</Text>
-                    </View>
-                  )}
-                  style={styles.chatMessages}
-                  keyboardShouldPersistTaps="handled"
-                />
-
-                <View style={styles.composerRow}>
-                  <TextInput
-                    value={chatText}
-                    onChangeText={setChatText}
-                    placeholder="Say something..."
-                    placeholderTextColor="#A99AA2"
-                    style={styles.darkInput}
-                    returnKeyType="send"
-                    onSubmitEditing={() => void handleSendChat()}
-                  />
-
-                  <Pressable
-                    onPress={() => void handleSendChat()}
-                    style={styles.sendChatBtn}
-                  >
-                    <Send size={17} color="#FFFFFF" />
-                  </Pressable>
-                </View>
-              </View>
-            )}
-          </View>
-
-          {/* RIGHT: GIFTS AND REQUESTS */}
-          <View style={styles.rightPanel}>
-
-            {openPanel === 'gifts' && (
-              <View style={styles.giftPanel}>
-                {/* Move your existing gift recipient, category,
-            catalog, quantity and send-gift JSX here. */}
-              </View>
-            )}
-
-            {openPanel === 'requests' && (
-              <View style={styles.requestPanel}>
-                <Text style={styles.sheetTitle}>
-                  Requests ({pendingRequests.length})
-                </Text>
-
-                {pendingRequests.map((req) => (
-                  <View key={req.id} style={styles.partRow}>
-                    <AvatarWithPresence
-                      name={req.displayName}
-                      avatarId={req.avatarId}
-                      size={32}
-                      tone="stage"
-                    />
-
-                    <View style={styles.partInfo}>
-                      <Text style={styles.partName}>{req.displayName}</Text>
-                      <Text style={styles.partMeta}>Wants a mic</Text>
-                    </View>
-
-                    <Pressable
-                      onPress={() =>
-                        reviewRequestMutation.mutate({
-                          requestId: req.id,
-                          approve: true,
-                        })
-                      }
-                      style={styles.acceptPill}
-                    >
-                      <Check size={14} color="#FFFFFF" />
-                    </Pressable>
-                  </View>
-                ))}
-              </View>
-            )}
-
-          </View>
-        </View>
-
         {/* --- IN-SCREEN BOTTOM SHEETS (ZERO EXTRA ROUTES!) --- */}
 
         {/* 1. Participants Sheet */}
-        <Modal
+        {/* <Modal
           visible={openSheet === 'participants'}
           transparent
           animationType="slide"
@@ -2115,7 +2303,7 @@ export default function LiveRoomScreen() {
               />
             </View>
           </View>
-        </Modal>
+        </Modal> */}
 
         {/* 2. Chat Sheet */}
         {/* <Modal
@@ -2227,103 +2415,103 @@ export default function LiveRoomScreen() {
 
         {/* 3. Gifts Sheet */}
         {/* <Modal
-        visible={openSheet === 'gifts'}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setOpenSheet(null)}
-      >
-        <View style={styles.sheetBackdrop}>
-          <Pressable style={styles.flex} onPress={() => setOpenSheet(null)} />
-          <View style={styles.darkSheet}>
-            <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>Send Virtual Gift</Text>
-              <View style={styles.walletPill}>
-                <Coins size={14} color={colors.status.coins} />
-                <Text style={[styles.walletBalanceText, tabularNums]}>{walletBalance}</Text>
+          visible={openSheet === 'gifts'}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setOpenSheet(null)}
+        >
+          <View style={styles.sheetBackdrop}>
+            <Pressable style={styles.flex} onPress={() => setOpenSheet(null)} />
+            <View style={styles.darkSheet}>
+              <View style={styles.sheetHeader}>
+                <Text style={styles.sheetTitle}>Send Virtual Gift</Text>
+                <View style={styles.walletPill}>
+                  <Coins size={14} color={colors.status.coins} />
+                  <Text style={[styles.walletBalanceText, tabularNums]}>{walletBalance}</Text>
+                </View>
               </View>
-            </View>
 
-            <Text style={styles.subLabel}>RECIPIENT</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              {giftRecipients.map((r) => {
-                const chosen = selectedGiftRecipientId === r.userId;
-                return (
+              <Text style={styles.subLabel}>RECIPIENT</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                {giftRecipients.map((r) => {
+                  const chosen = selectedGiftRecipientId === r.userId;
+                  return (
+                    <Pressable
+                      key={r.userId}
+                      onPress={() => setSelectedGiftRecipientId(r.userId)}
+                      style={[styles.recipientChip, chosen && styles.recipientChipActive]}
+                    >
+                      <AvatarWithPresence name={r.displayName} avatarId={r.avatarId} size={24} tone="stage" />
+                      <Text style={styles.recipientChipText}>{r.displayName}</Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginTop: 6 }}>
+                {(giftCatQuery.data?.categories.map((c) => c.category) ?? GIFT_CATEGORIES).map((cat) => (
                   <Pressable
-                    key={r.userId}
-                    onPress={() => setSelectedGiftRecipientId(r.userId)}
-                    style={[styles.recipientChip, chosen && styles.recipientChipActive]}
+                    key={cat}
+                    onPress={() => setSelectedGiftCategory(cat)}
+                    style={[styles.sheetTabPill, selectedGiftCategory === cat && styles.sheetTabPillActive]}
                   >
-                    <AvatarWithPresence name={r.displayName} avatarId={r.avatarId} size={24} tone="stage" />
-                    <Text style={styles.recipientChipText}>{r.displayName}</Text>
+                    <Text style={styles.sheetTabText}>{cat}</Text>
                   </Pressable>
-                );
-              })}
-            </ScrollView>
+                ))}
+              </ScrollView>
 
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, marginTop: 6 }}>
-              {(giftCatQuery.data?.categories.map((c) => c.category) ?? GIFT_CATEGORIES).map((cat) => (
-                <Pressable
-                  key={cat}
-                  onPress={() => setSelectedGiftCategory(cat)}
-                  style={[styles.sheetTabPill, selectedGiftCategory === cat && styles.sheetTabPillActive]}
-                >
-                  <Text style={styles.sheetTabText}>{cat}</Text>
-                </Pressable>
-              ))}
-            </ScrollView>
+              <ScrollView style={{ maxHeight: 190 }} contentContainerStyle={styles.giftsGrid}>
+                {giftCatalog.map((g) => {
+                  const chosen = selectedGift?.id === g.id;
+                  return (
+                    <Pressable
+                      key={g.id}
+                      onPress={() => setSelectedGift(g)}
+                      style={[styles.giftCard, chosen && styles.giftCardActive]}
+                    >
+                      <Gift size={22} color={colors.status.coins} />
+                      <Text style={styles.giftName} numberOfLines={1}>{g.name}</Text>
+                      <Text style={[styles.giftCost, tabularNums]}>{g.coinCost} coins</Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
 
-            <ScrollView style={{ maxHeight: 190 }} contentContainerStyle={styles.giftsGrid}>
-              {giftCatalog.map((g) => {
-                const chosen = selectedGift?.id === g.id;
-                return (
+              <View style={styles.qtyRow}>
+                <Text style={styles.subLabel}>QTY:</Text>
+                {GIFT_QUANTITIES.map((q) => (
                   <Pressable
-                    key={g.id}
-                    onPress={() => setSelectedGift(g)}
-                    style={[styles.giftCard, chosen && styles.giftCardActive]}
+                    key={q}
+                    onPress={() => setSelectedGiftQty(q)}
+                    style={[styles.qtyChip, selectedGiftQty === q && styles.qtyChipActive]}
                   >
-                    <Gift size={22} color={colors.status.coins} />
-                    <Text style={styles.giftName} numberOfLines={1}>{g.name}</Text>
-                    <Text style={[styles.giftCost, tabularNums]}>{g.coinCost} coins</Text>
+                    <Text style={styles.qtyText}>x{q}</Text>
                   </Pressable>
-                );
-              })}
-            </ScrollView>
+                ))}
+                {giftFeed.length > 0 ? (
+                  <Text style={styles.recentFeedMini}>Recent: {giftFeed[0]!.giftName}</Text>
+                ) : null}
+              </View>
 
-            <View style={styles.qtyRow}>
-              <Text style={styles.subLabel}>QTY:</Text>
-              {GIFT_QUANTITIES.map((q) => (
-                <Pressable
-                  key={q}
-                  onPress={() => setSelectedGiftQty(q)}
-                  style={[styles.qtyChip, selectedGiftQty === q && styles.qtyChipActive]}
-                >
-                  <Text style={styles.qtyText}>x{q}</Text>
-                </Pressable>
-              ))}
-              {giftFeed.length > 0 ? (
-                <Text style={styles.recentFeedMini}>Recent: {giftFeed[0]!.giftName}</Text>
-              ) : null}
+              <Pressable
+                disabled={!selectedGift || !selectedGiftRecipientId || sendGiftMutation.isPending}
+                onPress={() => sendGiftMutation.mutate()}
+                style={[
+                  styles.sendGiftBtn,
+                  (!selectedGift || !selectedGiftRecipientId) && { opacity: 0.45 },
+                ]}
+              >
+                <Text style={styles.sendGiftBtnText}>
+                  {sendGiftMutation.isPending
+                    ? 'Sending Gift...'
+                    : selectedGift
+                      ? `Send ${selectedGiftQty}x ${selectedGift.name} (${selectedGift.coinCost * selectedGiftQty} coins)`
+                      : 'Choose Gift & Recipient'}
+                </Text>
+              </Pressable>
             </View>
-
-            <Pressable
-              disabled={!selectedGift || !selectedGiftRecipientId || sendGiftMutation.isPending}
-              onPress={() => sendGiftMutation.mutate()}
-              style={[
-                styles.sendGiftBtn,
-                (!selectedGift || !selectedGiftRecipientId) && { opacity: 0.45 },
-              ]}
-            >
-              <Text style={styles.sendGiftBtnText}>
-                {sendGiftMutation.isPending
-                  ? 'Sending Gift...'
-                  : selectedGift
-                    ? `Send ${selectedGiftQty}x ${selectedGift.name} (${selectedGift.coinCost * selectedGiftQty} coins)`
-                    : 'Choose Gift & Recipient'}
-              </Text>
-            </Pressable>
           </View>
-        </View>
-      </Modal> */}
+        </Modal> */}
 
         {/* 4. Speaker Requests Sheet */}
         {/* <Modal
@@ -2372,7 +2560,7 @@ export default function LiveRoomScreen() {
       </Modal> */}
 
         {/* 5. Management Hub Sheet */}
-        <Modal
+        {/* <Modal
           visible={openSheet === 'management'}
           transparent
           animationType="slide"
@@ -2421,10 +2609,10 @@ export default function LiveRoomScreen() {
               ) : null}
             </View>
           </View>
-        </Modal>
+        </Modal> */}
 
         {/* 6. Settings Sheet */}
-        <Modal
+        {/* <Modal
           visible={openSheet === 'settings'}
           transparent
           animationType="slide"
@@ -2504,10 +2692,10 @@ export default function LiveRoomScreen() {
               </Pressable>
             </View>
           </View>
-        </Modal>
+        </Modal> */}
 
         {/* 7. Participant Action Sheet (Strictly Permission-Gated) */}
-        <Modal
+        {/* <Modal
           visible={Boolean(selectedParticipant)}
           transparent
           animationType="slide"
@@ -2713,10 +2901,10 @@ export default function LiveRoomScreen() {
               ) : null}
             </View>
           </View>
-        </Modal>
+        </Modal> */}
 
         {/* 8. Full-Screen Dark Exit Overlay (Reference #2: Keep, Exit, Suggested Users, Follow All) */}
-        <Modal
+        {/* <Modal
           visible={exitOverlayOpen}
           transparent
           animationType="fade"
@@ -2745,7 +2933,9 @@ export default function LiveRoomScreen() {
 
                 <Pressable
                   disabled={isExiting}
-                  onPress={() => void handleConfirmExit()}
+                  onPress={() => {
+                    void handleConfirmExit();
+                  }}
                   accessibilityRole="button"
                   accessibilityLabel="Exit voice room"
                   style={({ pressed }) => [styles.exitConfirmOuter, pressed && styles.seatPressed]}
@@ -2838,11 +3028,13 @@ export default function LiveRoomScreen() {
               </ScrollView>
             </View>
           </View>
-        </Modal>
+        </Modal> */}
       </View>
     </KeyboardAvoidingView>
   );
 }
+
+
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   roomRoot: {
@@ -2979,6 +3171,42 @@ const styles = StyleSheet.create({
     paddingBottom: spacing[1],
     gap: 8,
     zIndex: 10,
+  },
+  floatingComposer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    padding: 6,
+    borderRadius: 24,
+    backgroundColor: 'rgba(20, 11, 18, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+    maxWidth: '92%',
+    alignSelf: 'flex-start',
+  },
+  floatingComposerInput: {
+    flex: 1,
+    minWidth: 0,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    color: '#FFFFFF',
+    fontSize: 13,
+  },
+  floatingSendButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: brandColors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  floatingCloseButton: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   stageContainer: { gap: spacing[2] },
   stageHeadingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4, marginBottom: 2 },
@@ -3307,54 +3535,6 @@ const styles = StyleSheet.create({
     padding: 10,
     alignItems: 'center',
     gap: 4,
-  },
-  roomOverlay: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 90, // Keep room controls/navigation visible
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    zIndex: 20,
-  },
-
-  chatPanel: {
-    flex: 1,
-    maxWidth: '68%',
-    marginRight: 8,
-  },
-
-  rightPanel: {
-    width: '30%',
-    justifyContent: 'flex-end',
-    gap: 10,
-  },
-
-  chatContainer: {
-    backgroundColor: 'rgba(20, 11, 18, 0.94)',
-    borderRadius: 18,
-    padding: 10,
-    maxHeight: 300,
-  },
-
-  chatMessages: {
-    maxHeight: 210,
-  },
-
-  giftPanel: {
-    backgroundColor: 'rgba(20, 11, 18, 0.96)',
-    borderRadius: 18,
-    padding: 10,
-    maxHeight: 340,
-  },
-
-  requestPanel: {
-    backgroundColor: 'rgba(20, 11, 18, 0.96)',
-    borderRadius: 18,
-    padding: 10,
-    maxHeight: 220,
   },
   giftCardActive: { borderColor: colors.status.coins, backgroundColor: 'rgba(245, 158, 11, 0.16)' },
   giftName: { ...typography.caption, fontWeight: fontWeights.semibold, color: stageColors.textPrimary },

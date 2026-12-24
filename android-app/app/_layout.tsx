@@ -9,7 +9,7 @@ import { colors } from '@/constants/theme';
 import { MessagingProvider } from '@/context/messaging';
 import { SessionProvider } from '@/context/session';
 import { logAppStartup } from '@/services/diagnostics';
-import { ensureLiveKitGlobals } from '@/services/voice/livekitGlobals';
+import { ensureLiveKitGlobals } from '@/voice';
 
 ensureLiveKitGlobals();
 void SplashScreen.preventAutoHideAsync();

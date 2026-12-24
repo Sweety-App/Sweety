@@ -18,9 +18,9 @@ import { VinylMiniBar } from '@/screens/tabs-shell/VinylMiniBar';
 import { useSession } from '@/context/session';
 import { ApiError, api, getErrorMessage } from '@/services/api';
 import {
-  leaveSharedVoiceSession,
+  leaveActiveVoiceSession,
   toggleMinimizedVoiceMicrophone,
-} from '@/services/voice/VoiceSessionManager';
+} from '@/voice';
 import {
   brandColors,
   colors,
@@ -147,7 +147,7 @@ export default function TabsLayout() {
     setMiniBusy(true);
     setMiniError(null);
     try {
-      await leaveSharedVoiceSession({ skipBackendReport: true });
+      await leaveActiveVoiceSession({ skipBackendReport: true });
       try {
         if (isSessionMode) {
           await api.leaveSession(roomId);

@@ -33,7 +33,7 @@ import {
   subscribeFirebaseAuthState,
   subscribeFirebaseIdToken,
 } from '@/services/firebaseAuth';
-import { leaveSharedVoiceSession } from '@/services/voice/VoiceSessionManager';
+import { leaveActiveVoiceSession } from '@/voice';
 
 const STORAGE_KEYS = {
   accessToken: 'tweo_access_token',
@@ -139,7 +139,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setActiveRoom(null);
     setPendingAccountLink(null);
     await Promise.all([
-      leaveSharedVoiceSession({ skipBackendReport: true }).catch(() => { }),
+      leaveActiveVoiceSession({ skipBackendReport: true }).catch(() => { }),
       signOutFirebase().catch(() => { }),
     ]);
     await Promise.all([
