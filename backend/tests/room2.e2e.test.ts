@@ -11,6 +11,7 @@ import { buildApp } from '../src/app.js';
 import { parseEnv } from '../src/config/env.js';
 import { runMigrations } from '../src/database/connection/migrator.js';
 import { checkDbHealth } from '../src/database/connection/pool.js';
+import { creditVerifiedPlayPurchase } from '../src/database/queries/diamond-wallet.queries.js';
 import {
   finalizeSessionGraceExpired,
   sweepEmptyVoiceSessions,
@@ -1491,20 +1492,19 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       const host = await createCompletedUser(app, 'r2_disc_host', 'r2_disc_host', 'Disc Host');
       const fan = await createCompletedUser(app, 'r2_disc_fan', 'r2_disc_fan', 'Disc Fan');
 
-      // Ensure wallets exist with known balance
-      const topupFan = await app.inject({
-        method: 'POST',
-        url: '/api/v1/wallet/demo-topup',
-        headers: { authorization: `Bearer ${fan.accessToken}` },
+      // Credit fan diamond wallet via verified purchase helper (since legacy /wallet/demo-topup was removed)
+      await creditVerifiedPlayPurchase(pool, {
+        userId: fan.userId,
+        productId: 'tweo_diamonds_550',
+        purchaseToken: `play_token_r2_disc_fan_${crypto.randomUUID()}`,
       });
-      expect([200, 201]).toContain(topupFan.statusCode);
       const walletBefore = await app.inject({
         method: 'GET',
         url: '/api/v1/wallet',
         headers: { authorization: `Bearer ${fan.accessToken}` },
       });
       expect(walletBefore.statusCode).toBe(200);
-      const startBalance = (walletBefore.json() as { coinBalance: number }).coinBalance;
+      const startBalance = (walletBefore.json() as { availableDiamonds: number }).availableDiamonds;
 
       // Host creates public Space & live voice session
       const createSp = await app.inject({
