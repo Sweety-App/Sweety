@@ -112,6 +112,10 @@ export const passwordSchema = z
 export const firebaseAuthSchema = z.object({
   idToken: z.string().trim().min(20, 'Firebase ID token is required.'),
   deviceLabel: z.string().trim().max(80).optional(),
+  deviceId: z.string().trim().min(2).max(128).optional(),
+  deviceName: z.string().trim().min(1).max(80).optional(),
+  platform: z.enum(['android', 'ios', 'web', 'unknown']).optional(),
+  installId: z.string().trim().min(2).max(128).optional(),
 });
 
 export const usernameSchema = z

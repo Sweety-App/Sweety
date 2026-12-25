@@ -438,6 +438,44 @@ function getValidatedBaseUrlForRequest(method: string, path: string): string {
   return validation.normalizedUrl;
 }
 
+async function postRefreshRequest(
+  baseUrl: string,
+  refreshToken: string,
+  deviceInfo?: Pick<AuthDeviceMetadataPayload, 'deviceId' | 'deviceName' | 'platform'> | null,
+) {
+  const extendedPayload = {
+    refreshToken,
+    ...(deviceInfo?.deviceId ? { deviceId: deviceInfo.deviceId } : {}),
+    ...(deviceInfo?.deviceName ? { deviceName: deviceInfo.deviceName } : {}),
+    ...(deviceInfo?.platform ? { platform: deviceInfo.platform } : {}),
+  };
+  const hasExtendedFields =
+    Boolean(deviceInfo?.deviceId || deviceInfo?.deviceName || deviceInfo?.platform);
+
+  const res = await performInstrumentedFetch({
+    method: 'POST',
+    url: `${baseUrl}/api/v1/auth/refresh`,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(extendedPayload),
+    hasAuthToken: false,
+    timeoutMs: DEFAULT_TIMEOUT_MS,
+  });
+
+  // Legacy backend deployments reject unrecognized device fields on .strict() schemas.
+  if (res.status === 400 && hasExtendedFields) {
+    return performInstrumentedFetch({
+      method: 'POST',
+      url: `${baseUrl}/api/v1/auth/refresh`,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+      hasAuthToken: false,
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+    });
+  }
+
+  return res;
+}
+
 async function refreshAccessTokenDetailed(): Promise<RefreshAttemptResult> {
   if (refreshPromise) return refreshPromise;
 
@@ -472,19 +510,7 @@ async function refreshAccessTokenDetailed(): Promise<RefreshAttemptResult> {
     try {
       const baseUrl = getValidatedBaseUrlForRequest('POST', '/api/v1/auth/refresh');
       const deviceInfo = tokenBridge.getDeviceInfo?.() ?? null;
-      const res = await performInstrumentedFetch({
-        method: 'POST',
-        url: `${baseUrl}/api/v1/auth/refresh`,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          refreshToken,
-          ...(deviceInfo?.deviceId ? { deviceId: deviceInfo.deviceId } : {}),
-          ...(deviceInfo?.deviceName ? { deviceName: deviceInfo.deviceName } : {}),
-          ...(deviceInfo?.platform ? { platform: deviceInfo.platform } : {}),
-        }),
-        hasAuthToken: false,
-        timeoutMs: DEFAULT_TIMEOUT_MS,
-      });
+      const res = await postRefreshRequest(baseUrl, refreshToken, deviceInfo);
 
       if (!res.ok) {
         const err = buildErrorFromResponse(res.status, res.headers, res.rawText);
@@ -784,41 +810,110 @@ export interface AuthDeviceMetadataPayload {
   installId?: string;
 }
 
+function hasExtendedAuthDeviceFields(deviceInfo?: AuthDeviceMetadataPayload): boolean {
+  return Boolean(
+    deviceInfo &&
+      (deviceInfo.deviceId !== undefined ||
+        deviceInfo.deviceName !== undefined ||
+        deviceInfo.platform !== undefined ||
+        deviceInfo.installId !== undefined),
+  );
+}
+
+async function sendFirebaseSessionExchange(
+  path: '/api/v1/auth/session' | '/api/v1/auth/firebase',
+  idToken: string,
+  deviceInfo?: AuthDeviceMetadataPayload,
+): Promise<AuthTokens> {
+  const sendToPath = (targetPath: string, body: AuthDeviceMetadataPayload) =>
+    apiRequest<AuthTokens>(targetPath, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}` },
+      body,
+      auth: false,
+    });
+
+  const legacyBody: AuthDeviceMetadataPayload = deviceInfo?.deviceLabel
+    ? { deviceLabel: deviceInfo.deviceLabel }
+    : {};
+
+  let activePath: '/api/v1/auth/session' | '/api/v1/auth/firebase' = path;
+  let activeBody: AuthDeviceMetadataPayload = deviceInfo ?? {};
+
+  while (true) {
+    try {
+      return await sendToPath(activePath, activeBody);
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+
+      // Fall back to /api/v1/auth/firebase when backend deployment lacks /api/v1/auth/session.
+      if (error.status === 404 && activePath === '/api/v1/auth/session') {
+        activePath = '/api/v1/auth/firebase';
+        continue;
+      }
+
+      // Strip extended device metadata if an older .strict() schema rejects extra keys.
+      if (
+        error.status === 400 &&
+        error.code === 'VALIDATION_ERROR' &&
+        hasExtendedAuthDeviceFields(activeBody)
+      ) {
+        activeBody = legacyBody;
+        continue;
+      }
+
+      throw error;
+    }
+  }
+}
+
 export const api = {
   // Authentication (Firebase ID token exchanged for Tweo 15m JWT + opaque rotating refresh session)
   createFirebaseSession: (idToken: string, deviceInfo?: AuthDeviceMetadataPayload) =>
-    apiRequest<AuthTokens>('/api/v1/auth/session', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${idToken}` },
-      body: deviceInfo ?? {},
-      auth: false,
-    }),
+    sendFirebaseSessionExchange('/api/v1/auth/session', idToken, deviceInfo),
 
-  verifyFirebaseToken: (idToken: string, deviceInfo?: string | AuthDeviceMetadataPayload) =>
-    apiRequest<AuthTokens>('/api/v1/auth/firebase', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${idToken}` },
-      body:
-        typeof deviceInfo === 'string'
-          ? { deviceLabel: deviceInfo }
-          : (deviceInfo ?? {}),
-      auth: false,
-    }),
+  verifyFirebaseToken: (idToken: string, deviceInfo?: string | AuthDeviceMetadataPayload) => {
+    const normalizedInfo =
+      typeof deviceInfo === 'string' ? { deviceLabel: deviceInfo } : deviceInfo;
+    return sendFirebaseSessionExchange('/api/v1/auth/firebase', idToken, normalizedInfo);
+  },
 
-  refreshSession: (
+  refreshSession: async (
     refreshToken: string,
     deviceInfo?: Pick<AuthDeviceMetadataPayload, 'deviceId' | 'deviceName' | 'platform'>,
-  ) =>
-    apiRequest<{
-      accessToken: string;
-      refreshToken: string;
-      expiresInSeconds?: number;
-      sessionId?: string;
-    }>('/api/v1/auth/refresh', {
-      method: 'POST',
-      body: { refreshToken, ...(deviceInfo ?? {}) },
-      auth: false,
-    }),
+  ) => {
+    try {
+      return await apiRequest<{
+        accessToken: string;
+        refreshToken: string;
+        expiresInSeconds?: number;
+        sessionId?: string;
+      }>('/api/v1/auth/refresh', {
+        method: 'POST',
+        body: { refreshToken, ...(deviceInfo ?? {}) },
+        auth: false,
+      });
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.status === 400 &&
+        error.code === 'VALIDATION_ERROR' &&
+        hasExtendedAuthDeviceFields(deviceInfo)
+      ) {
+        return apiRequest<{
+          accessToken: string;
+          refreshToken: string;
+          expiresInSeconds?: number;
+          sessionId?: string;
+        }>('/api/v1/auth/refresh', {
+          method: 'POST',
+          body: { refreshToken },
+          auth: false,
+        });
+      }
+      throw error;
+    }
+  },
 
   logout: (refreshToken: string | null) =>
     apiRequest<void>('/api/v1/auth/logout', {
@@ -826,11 +921,22 @@ export const api = {
       body: refreshToken ? { refreshToken } : {},
     }),
 
-  logoutAll: () =>
-    apiRequest<{ revokedCount: number }>('/api/v1/auth/logout-all', {
-      method: 'POST',
-      body: {},
-    }),
+  logoutAll: async () => {
+    try {
+      return await apiRequest<{ revokedCount: number }>('/api/v1/auth/logout-all', {
+        method: 'POST',
+        body: {},
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        return apiRequest<{ revokedCount: number }>('/api/v1/auth/sessions/revoke-all', {
+          method: 'POST',
+          body: {},
+        });
+      }
+      throw error;
+    }
+  },
 
   listAuthSessions: () => apiRequest<{ sessions: AuthSessionItem[] }>('/api/v1/auth/sessions'),
 
