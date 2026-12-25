@@ -49,11 +49,13 @@ export async function runMigrations(
 
     for (const filename of migrationFiles) {
       const sql = await fs.readFile(path.join(migrationsDir, filename), 'utf8');
+      const normalizedSql = sql.replace(/\r\n/g, '\n');
       const checksum = crypto.createHash('sha256').update(sql).digest('hex');
+      const lfChecksum = crypto.createHash('sha256').update(normalizedSql).digest('hex');
 
       const previousChecksum = appliedMap.get(filename);
       if (previousChecksum !== undefined) {
-        if (previousChecksum !== checksum) {
+        if (previousChecksum !== checksum && previousChecksum !== lfChecksum) {
           throw new Error(
             `Migration checksum mismatch for ${filename}. Never modify an already-applied migration.`,
           );

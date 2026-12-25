@@ -194,6 +194,11 @@ export type WsServerEvent =
     message: RoomChatMessage | DmMessage;
   }
   | {
+    type: 'session.revoked';
+    reason: string;
+    sessionId?: string;
+  }
+  | {
     type: 'error';
     code: string;
     message: string;
@@ -250,6 +255,7 @@ export interface MessagingRealtimeHub {
     | 'user_blocked';
     requestId?: string;
   }) => void;
+  disconnectUserSockets: (userId: string, reason: string, sessionIds?: string[]) => void;
   getConnectedClientCount: () => number;
 }
 
@@ -919,15 +925,13 @@ export function createMessagingRealtimeHub(deps: {
 
         void (async () => {
           try {
-            if (!redis) {
-              throw new Error('Redis provider is not configured for WebSocket authentication.');
-            }
             const claims = await authenticateBearerToken(
               pool,
               env,
               redis,
               token,
               verifyFirebaseToken,
+              pathname,
             );
             if (closed || socket.destroyed) return;
             wss.handleUpgrade(request, socket, head, (ws) => {
@@ -938,6 +942,10 @@ export function createMessagingRealtimeHub(deps: {
               });
             });
           } catch (error) {
+            if (error instanceof AppError && error.statusCode === 503) {
+              rejectUpgrade(socket, 503, 'Service Unavailable');
+              return;
+            }
             if (error instanceof AppError && error.statusCode === 403) {
               rejectUpgrade(socket, 403, 'Forbidden');
               return;
@@ -1175,6 +1183,26 @@ export function createMessagingRealtimeHub(deps: {
       };
       deliver(input.userId, input.peerUserId);
       deliver(input.peerUserId, input.userId);
+    },
+
+    disconnectUserSockets(userId, reason, sessionIds) {
+      const sockets = connectionsByUser.get(userId);
+      if (!sockets) return;
+      const filterSet = sessionIds && sessionIds.length > 0 ? new Set(sessionIds) : null;
+      for (const conn of [...sockets]) {
+        if (filterSet && !filterSet.has(conn.sessionId)) continue;
+        cleanupConnection(conn);
+        sendJson(conn.ws, {
+          type: 'session.revoked',
+          reason,
+          sessionId: conn.sessionId,
+        });
+        try {
+          conn.ws.close(4001, reason);
+        } catch {
+          conn.ws.terminate();
+        }
+      }
     },
 
     getConnectedClientCount() {

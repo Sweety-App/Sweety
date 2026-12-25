@@ -88,6 +88,8 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0017_room_10_seats_and_speaker_invitations.sql',
       '0018_diamond_wallet_rewards_and_purchases.sql',
       '0019_social_platform_transformation.sql',
+      '0020_hybrid_auth_and_device_sessions.sql',
+      '0021_auth_session_event_types.sql',
     ]);
     expect(firstRun.alreadyApplied).toEqual([]);
 
@@ -113,6 +115,8 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0017_room_10_seats_and_speaker_invitations.sql',
       '0018_diamond_wallet_rewards_and_purchases.sql',
       '0019_social_platform_transformation.sql',
+      '0020_hybrid_auth_and_device_sessions.sql',
+      '0021_auth_session_event_types.sql',
     ]);
 
     const tablesRes = await testPool.query<{ table_name: string }>(
@@ -129,6 +133,8 @@ describe('PostgreSQL migrations and schema integrity', () => {
         'users',
         'user_profiles',
         'auth_sessions',
+        'auth_refresh_tokens',
+        'auth_session_events',
         'device_push_tokens',
         'admin_users',
         'admin_permissions',
@@ -743,6 +749,71 @@ describe('PostgreSQL migrations and schema integrity', () => {
         space_id: migratedSpaceId,
         session_id: migratedSessionId,
       });
+
+      // Seed a legacy auth_sessions row at 0017 schema before 0018 -> 0020 run (mirrors production state)
+      await fs.copyFile(
+        path.join(realMigrationsDir, '0017_room_10_seats_and_speaker_invitations.sql'),
+        path.join(upgradeDir, '0017_room_10_seats_and_speaker_invitations.sql'),
+      );
+      await runMigrations(upgradePool, upgradeDir);
+
+      const legacySessionRes = await upgradePool.query<{ id: string }>(
+        `INSERT INTO auth_sessions (user_id, refresh_token_hash, device_label, expires_at)
+         VALUES ($1, 'legacy_sha256_hash_for_upgrade_test_0017', 'Pixel 7 Legacy', now() + INTERVAL '20 days')
+         RETURNING id`,
+        [u1],
+      );
+      const legacySessionId = legacySessionRes.rows[0]!.id;
+
+      for (const file of [
+        '0018_diamond_wallet_rewards_and_purchases.sql',
+        '0019_social_platform_transformation.sql',
+        '0020_hybrid_auth_and_device_sessions.sql',
+        '0021_auth_session_event_types.sql',
+      ]) {
+        await fs.copyFile(path.join(realMigrationsDir, file), path.join(upgradeDir, file));
+      }
+      const hybridUpgradeRun = await runMigrations(upgradePool, upgradeDir);
+      expect(hybridUpgradeRun.applied).toEqual([
+        '0018_diamond_wallet_rewards_and_purchases.sql',
+        '0019_social_platform_transformation.sql',
+        '0020_hybrid_auth_and_device_sessions.sql',
+        '0021_auth_session_event_types.sql',
+      ]);
+
+      const upgradedSessionRes = await upgradePool.query<{
+        id: string;
+        revoked_at: Date | null;
+        device_id: string;
+        token_family_id: string;
+        platform: string;
+      }>(
+        `SELECT id, revoked_at, device_id, token_family_id, platform
+         FROM auth_sessions WHERE id = $1`,
+        [legacySessionId],
+      );
+      expect(upgradedSessionRes.rows[0]).toMatchObject({
+        id: legacySessionId,
+        revoked_at: null,
+        platform: 'unknown',
+      });
+      expect(upgradedSessionRes.rows[0]!.device_id).toBeTruthy();
+      expect(upgradedSessionRes.rows[0]!.token_family_id).toBeTruthy();
+
+      const backfilledRefreshRes = await upgradePool.query<{ token_hash: string; revoked_at: Date | null }>(
+        `SELECT token_hash, revoked_at FROM auth_refresh_tokens WHERE session_id = $1`,
+        [legacySessionId],
+      );
+      expect(backfilledRefreshRes.rows).toHaveLength(1);
+      expect(backfilledRefreshRes.rows[0]).toMatchObject({
+        token_hash: 'legacy_sha256_hash_for_upgrade_test_0017',
+        revoked_at: null,
+      });
+
+      const userFollowsReg = await upgradePool.query<{ tbl: string | null }>(
+        `SELECT to_regclass('public.user_follows')::text AS tbl`,
+      );
+      expect(userFollowsReg.rows[0]?.tbl).toBe('user_follows');
     } finally {
       await upgradePool.end();
       await adminPool.query(`DROP DATABASE IF EXISTS ${upgradeDbName}`).catch(() => { });

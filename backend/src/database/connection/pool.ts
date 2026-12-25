@@ -66,7 +66,7 @@ export function createDbPool(env: AppEnv): Pool {
     connectionString: env.DATABASE_URL,
     max: env.NODE_ENV === 'production' ? 20 : 10,
     idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 5_000,
+    connectionTimeoutMillis: env.NODE_ENV === 'test' ? 5_000 : 15_000,
     statement_timeout: 15_000,
     query_timeout: 15_000,
   });

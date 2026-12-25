@@ -5,7 +5,11 @@ import { patchProfileSchema, privacySettingsSchema } from '../../types/contracts
 import type { AppEnv } from '../../config/env.js';
 import { AppError } from '../../utils/errors.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
-import { type FirebaseTokenVerifier, deleteUserAccount } from '../auth/auth.model.js';
+import {
+  type FirebaseTokenVerifier,
+  deleteUserAccount,
+  revokeAccessSessionsInRedis,
+} from '../auth/auth.model.js';
 import {
   getPrivacySettings,
   getPublicUserProfile,
@@ -24,10 +28,11 @@ export interface UserRoutesDeps {
   env: AppEnv;
   redis: RedisProvider;
   verifyFirebaseToken?: FirebaseTokenVerifier;
+  onSessionsRevoked?: (userId: string, sessionIds: string[], reason: string) => void;
 }
 
 export function registerUserRoutes(app: FastifyInstance, deps: UserRoutesDeps): void {
-  const { pool, env } = deps;
+  const { pool, env, onSessionsRevoked } = deps;
   const requireUserAuth = createRequireUserAuth(pool, env, deps.redis, deps.verifyFirebaseToken);
 
   app.get('/api/v1/users/me', { preHandler: requireUserAuth }, async (request) => {
@@ -44,7 +49,12 @@ export function registerUserRoutes(app: FastifyInstance, deps: UserRoutesDeps): 
   });
 
   app.delete('/api/v1/users/me', { preHandler: requireUserAuth }, async (request, reply) => {
-    await deleteUserAccount(pool, request.authUser!.userId);
+    const userId = request.authUser!.userId;
+    const revokedSessionIds = await deleteUserAccount(pool, userId);
+    await revokeAccessSessionsInRedis(deps.redis, env, revokedSessionIds);
+    if (revokedSessionIds.length > 0) {
+      onSessionsRevoked?.(userId, revokedSessionIds, 'account_deleted');
+    }
     return reply.code(204).send();
   });
 

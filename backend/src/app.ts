@@ -450,12 +450,18 @@ export function buildApp({
         env,
         redis: resolvedRedis,
         verifyFirebaseToken,
+        onSessionsRevoked: (userId, sessionIds, reason) => {
+          realtimeHub?.disconnectUserSockets(userId, reason, sessionIds);
+        },
       });
       registerUserRoutes(app, {
         pool,
         env,
         redis: resolvedRedis,
         verifyFirebaseToken,
+        onSessionsRevoked: (userId, sessionIds, reason) => {
+          realtimeHub?.disconnectUserSockets(userId, reason, sessionIds);
+        },
       });
       registerRoomRoutes(app, {
         pool,
@@ -510,6 +516,8 @@ export function buildApp({
       registerAdminEconomyRoutes(app, { pool, env });
       registerAdminRoutes(app, {
         pool,
+        env,
+        redis: resolvedRedis,
         livekitAdapter: resolvedLiveKitAdapter,
         realtimeHub,
         roomEventBus,

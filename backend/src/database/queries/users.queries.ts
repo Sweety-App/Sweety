@@ -69,6 +69,54 @@ export function toUserMeDto(row: UserMeRow): UserMe {
   };
 }
 
+export async function getAuthUserCore(db: SqlExecutor, userId: string): Promise<UserMe | null> {
+  const res = await query<UserMeRow>(
+    db,
+    `SELECT
+       u.id,
+       u.firebase_uid,
+       u.email,
+       u.email_verified,
+       u.auth_provider,
+       u.last_login_at,
+       u.username,
+       u.role,
+       u.status,
+       u.profile_completed,
+       u.created_at,
+       up.display_name,
+       up.bio,
+       up.avatar_id,
+       up.profile_photo_url,
+       wa.coin_balance
+     FROM users u
+     JOIN user_profiles up ON up.user_id = u.id
+     JOIN wallet_accounts wa ON wa.user_id = u.id
+     WHERE u.id = $1`,
+    [userId],
+  );
+  const row = res.rows[0];
+  return row ? toUserMeDto(row) : null;
+}
+
+export async function getUserFollowCounts(
+  db: SqlExecutor,
+  userId: string,
+): Promise<{ followersCount: number; followingCount: number }> {
+  const res = await query<{ followers_count: number; following_count: number }>(
+    db,
+    `SELECT
+       (SELECT COUNT(*)::INT FROM user_follows WHERE followed_user_id = $1) AS followers_count,
+       (SELECT COUNT(*)::INT FROM user_follows WHERE follower_user_id = $1) AS following_count`,
+    [userId],
+  );
+  const row = res.rows[0];
+  return {
+    followersCount: row?.followers_count ?? 0,
+    followingCount: row?.following_count ?? 0,
+  };
+}
+
 export async function getUserMe(db: SqlExecutor, userId: string): Promise<UserMe | null> {
   const res = await query<UserMeRow>(
     db,

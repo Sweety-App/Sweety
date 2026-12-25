@@ -19,7 +19,10 @@ import {
   resolveAdminReport,
   updateAdminPlatformSettings,
 } from '../../database/queries/admin.queries.js';
+import type { AppEnv } from '../../config/env.js';
 import type { LiveKitAdapter } from '../../providers/livekit.provider.js';
+import type { RedisProvider } from '../../providers/redis.provider.js';
+import { revokeAccessSessionsInRedis } from '../auth/auth.model.js';
 import {
   type AdminSessionUser,
   PLATFORM_ROLES,
@@ -102,6 +105,8 @@ const adminReasonBodySchema = z
 
 export interface AdminRoutesDeps {
   pool: Pool;
+  env?: AppEnv;
+  redis?: RedisProvider;
   livekitAdapter?: LiveKitAdapter;
   realtimeHub?: MessagingRealtimeHub;
   roomEventBus?: RoomEventBus;
@@ -109,8 +114,20 @@ export interface AdminRoutesDeps {
 }
 
 export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps): void {
-  const { pool, livekitAdapter, realtimeHub, roomEventBus, roomPresence } = deps;
+  const { pool, env, redis, livekitAdapter, realtimeHub, roomEventBus, roomPresence } = deps;
   const requireAdminPermission = createRequireAdminPermission(pool);
+
+  async function propagateUserRestrictionRevocation(targetUserId: string): Promise<void> {
+    const res = await pool.query<{ id: string }>(
+      `SELECT id FROM auth_sessions WHERE user_id = $1 AND revoked_at >= now() - INTERVAL '2 minutes'`,
+      [targetUserId],
+    );
+    const revokedIds = res.rows.map((r) => r.id);
+    if (revokedIds.length > 0 && env) {
+      await revokeAccessSessionsInRedis(redis, env, revokedIds);
+    }
+    realtimeHub?.disconnectUserSockets(targetUserId, 'account_restricted');
+  }
 
   app.post('/api/v1/admin/auth/change-password', async (request, reply) => {
     const token = extractAdminSessionToken(request);
@@ -178,6 +195,9 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         status: body.status,
         reason: body.reason,
       });
+      if (body.status !== 'active') {
+        await propagateUserRestrictionRevocation(userId);
+      }
       return reply.code(204).send();
     },
   );
@@ -311,6 +331,16 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         resolutionNote: body.resolutionNote,
         linkedAction: body.linkedAction,
       });
+      if (body.linkedAction === 'suspend_user' || body.linkedAction === 'ban_user') {
+        const repRes = await pool.query<{ target_user_id: string | null }>(
+          `SELECT target_user_id FROM reports WHERE id = $1`,
+          [reportId],
+        );
+        const targetUid = repRes.rows[0]?.target_user_id;
+        if (targetUid) {
+          await propagateUserRestrictionRevocation(targetUid);
+        }
+      }
       return reply.code(204).send();
     },
   );

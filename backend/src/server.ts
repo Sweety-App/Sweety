@@ -19,6 +19,41 @@ async function main(): Promise<void> {
     checkReadiness: () => checkDbHealth(pool),
   });
 
+  if (env.NODE_ENV !== 'test') {
+    void pool
+      .query<{
+        has_user_follows: boolean;
+        has_auth_sessions: boolean;
+        has_auth_refresh_tokens: boolean;
+        has_auth_session_events: boolean;
+      }>(
+        `SELECT
+           to_regclass('public.user_follows') IS NOT NULL AS has_user_follows,
+           to_regclass('public.auth_sessions') IS NOT NULL AS has_auth_sessions,
+           to_regclass('public.auth_refresh_tokens') IS NOT NULL AS has_auth_refresh_tokens,
+           to_regclass('public.auth_session_events') IS NOT NULL AS has_auth_session_events`,
+      )
+      .then((res) => {
+        const row = res.rows[0];
+        if (
+          row &&
+          (!row.has_user_follows ||
+            !row.has_auth_sessions ||
+            !row.has_auth_refresh_tokens ||
+            !row.has_auth_session_events)
+        ) {
+          app.log.error(
+            {
+              module: 'database_schema',
+              ...row,
+            },
+            'Database schema is behind pending migrations. Run "npm run db:migrate:prod" to apply pending SQL migrations safely.',
+          );
+        }
+      })
+      .catch(() => { });
+  }
+
   if (!env.REDIS_URL && env.NODE_ENV !== 'test') {
     app.log.warn(
       { module: 'room_management', redisConfigured: false },

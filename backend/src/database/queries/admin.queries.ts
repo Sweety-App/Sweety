@@ -637,7 +637,15 @@ export async function adminUpdateUserStatus(
 
     if (input.status !== 'active') {
       await client.query(
-        `UPDATE auth_sessions SET revoked_at = now()
+        `UPDATE auth_sessions
+         SET revoked_at = now(),
+             revoke_reason = 'admin_action'
+         WHERE user_id = $1 AND revoked_at IS NULL`,
+        [input.targetUserId],
+      );
+      await client.query(
+        `UPDATE auth_refresh_tokens
+         SET revoked_at = COALESCE(revoked_at, now())
          WHERE user_id = $1 AND revoked_at IS NULL`,
         [input.targetUserId],
       );
@@ -1215,7 +1223,16 @@ export async function resolveAdminReport(
         nextStatus,
       ]);
       await client.query(
-        `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
+        `UPDATE auth_sessions
+         SET revoked_at = now(),
+             revoke_reason = 'admin_action'
+         WHERE user_id = $1 AND revoked_at IS NULL`,
+        [report.target_user_id],
+      );
+      await client.query(
+        `UPDATE auth_refresh_tokens
+         SET revoked_at = COALESCE(revoked_at, now())
+         WHERE user_id = $1 AND revoked_at IS NULL`,
         [report.target_user_id],
       );
       const affectedRooms = await client.query<{ room_id: string }>(

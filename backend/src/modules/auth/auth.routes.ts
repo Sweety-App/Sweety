@@ -10,9 +10,11 @@ import { generateRefreshToken, signAccessToken } from '../../utils/tokens.js';
 import {
   type FirebaseTokenVerifier,
   firebaseAuthSchema,
+  isUuid,
   listActiveSessions,
   logoutSchema,
   refreshSessionSchema,
+  revokeAccessSessionsInRedis,
   revokeAllUserSessions,
   revokeRefreshSession,
   revokeSessionById,
@@ -28,65 +30,18 @@ export interface AuthRoutesDeps {
   env: AppEnv;
   redis: RedisProvider;
   verifyFirebaseToken?: FirebaseTokenVerifier;
+  onSessionsRevoked?: (userId: string, sessionIds: string[], reason: string) => void;
 }
 
 const sessionIdParamSchema = z.object({
   sessionId: z.string().uuid('Invalid session ID.'),
 });
 
-/**
- * Access tokens are valid for 15 minutes.
- *
- * Redis revocation entries only need to live until the corresponding
- * access tokens expire.
- */
-const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
-
-function getSessionRevocationKey(
-  redis: RedisProvider,
-  sessionId: string,
-): string {
-  const prefix = redis.keyPrefix.replace(/:+$/, '');
-
-  return `${prefix}:auth:revoked-session:${sessionId}`;
-}
-
-/**
- * Redis is required for immediate access-token revocation.
- * Fail closed if Redis is unavailable.
- */
-async function revokeAccessSession(
-  redis: RedisProvider,
-  sessionId: string,
-): Promise<void> {
-  if (!redis.enabled || !redis.isReady()) {
-    throw new AppError(
-      503,
-      'AUTH_REVOCATION_UNAVAILABLE',
-      'Authentication service is temporarily unavailable.',
-    );
-  }
-
-  try {
-    await redis.setEx(
-      getSessionRevocationKey(redis, sessionId),
-      '1',
-      ACCESS_TOKEN_TTL_SECONDS,
-    );
-  } catch {
-    throw new AppError(
-      503,
-      'AUTH_REVOCATION_UNAVAILABLE',
-      'Unable to revoke the active access session.',
-    );
-  }
-}
-
 export function registerAuthRoutes(
   app: FastifyInstance,
   deps: AuthRoutesDeps,
 ): void {
-  const { pool, env, redis } = deps;
+  const { pool, env, redis, onSessionsRevoked } = deps;
 
   const requireUserAuth = createRequireUserAuth(
     pool,
@@ -117,90 +72,119 @@ export function registerAuthRoutes(
   });
 
   /**
-   * Initial authentication.
+   * Initial authentication (`POST /api/v1/auth/firebase` & `POST /api/v1/auth/session`).
    *
    * Firebase verifies the user's identity.
-   * PostgreSQL creates the refresh-token session.
-   * The backend issues its own access JWT.
+   * PostgreSQL creates or replaces the per-device session + refresh token family.
+   * The backend issues its own 15-minute access JWT + opaque rotating refresh token.
    */
+  const handleFirebaseSessionCreate = async (request: {
+    body?: unknown;
+    headers: { authorization?: string };
+    log: { info: (obj: Record<string, unknown>, msg: string) => void };
+  }) => {
+    const body = firebaseAuthRequestSchema.parse(
+      request.body ?? {},
+    );
+
+    const authHeader = request.headers.authorization;
+
+    const bearerMatch =
+      typeof authHeader === 'string'
+        ? authHeader.trim().match(/^Bearer\s+(.+)$/i)
+        : null;
+
+    const resolvedIdToken =
+      body.idToken ?? bearerMatch?.[1]?.trim() ?? '';
+
+    request.log.info(
+      {
+        tokenSource: body.idToken
+          ? 'request-body'
+          : bearerMatch
+            ? 'authorization-header'
+            : 'missing',
+        tokenLength: resolvedIdToken.length,
+        hasDeviceId: Boolean(body.deviceId),
+        platform: body.platform ?? 'unknown',
+      },
+      'Firebase authentication token received',
+    );
+
+    if (resolvedIdToken.length < 20) {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        'Valid Firebase ID token is required.',
+        {
+          idToken: 'Valid Firebase ID token is required.',
+        },
+      );
+    }
+
+    const identity = await verifier(resolvedIdToken);
+
+    const refreshToken = generateRefreshToken();
+
+    const sessionResult = await syncFirebaseUserAndCreateSession(
+      pool,
+      {
+        identity,
+        refreshToken,
+        sessionExpiresAt: refreshExpiresAt(),
+        deviceLabel: body.deviceLabel,
+        deviceId: body.deviceId,
+        deviceName: body.deviceName,
+        platform: body.platform,
+        installId: body.installId,
+      },
+    );
+
+    if (sessionResult.replacedSessionIds.length > 0) {
+      await revokeAccessSessionsInRedis(redis, env, sessionResult.replacedSessionIds);
+      onSessionsRevoked?.(
+        sessionResult.user.id,
+        sessionResult.replacedSessionIds,
+        'device_replaced',
+      );
+    }
+
+    const accessToken = await signAccessToken(
+      {
+        userId: sessionResult.user.id,
+        sessionId: sessionResult.sessionId,
+      },
+      env,
+    );
+
+    return {
+      accessToken,
+      refreshToken,
+      expiresInSeconds: env.JWT_ACCESS_TTL_SECONDS,
+      sessionId: sessionResult.sessionId,
+      isNewUser: sessionResult.isNewUser,
+      user: sessionResult.user,
+    };
+  };
+
   app.post(
     '/api/v1/auth/firebase',
     { config: authRateLimit },
-    async (request) => {
-      const body = firebaseAuthRequestSchema.parse(
-        request.body ?? {},
-      );
+    handleFirebaseSessionCreate,
+  );
 
-      const authHeader = request.headers.authorization;
-
-      const bearerMatch =
-        typeof authHeader === 'string'
-          ? authHeader.trim().match(/^Bearer\s+(.+)$/i)
-          : null;
-
-      const resolvedIdToken =
-        body.idToken ?? bearerMatch?.[1]?.trim() ?? '';
-
-      request.log.info(
-        {
-          tokenSource: body.idToken
-            ? 'request-body'
-            : bearerMatch
-              ? 'authorization-header'
-              : 'missing',
-          tokenLength: resolvedIdToken.length,
-        },
-        'Firebase authentication token received',
-      );
-
-      if (resolvedIdToken.length < 20) {
-        throw new AppError(
-          400,
-          'VALIDATION_ERROR',
-          'Valid Firebase ID token is required.',
-          {
-            idToken: 'Valid Firebase ID token is required.',
-          },
-        );
-      }
-
-      const identity = await verifier(resolvedIdToken);
-
-      const refreshToken = generateRefreshToken();
-
-      const sessionResult = await syncFirebaseUserAndCreateSession(
-        pool,
-        {
-          identity,
-          refreshToken,
-          sessionExpiresAt: refreshExpiresAt(),
-          deviceLabel: body.deviceLabel,
-        },
-      );
-
-      const accessToken = await signAccessToken(
-        {
-          userId: sessionResult.user.id,
-          sessionId: sessionResult.sessionId,
-        },
-        env,
-      );
-
-      return {
-        accessToken,
-        refreshToken,
-        isNewUser: sessionResult.isNewUser,
-        user: sessionResult.user,
-      };
-    },
+  app.post(
+    '/api/v1/auth/session',
+    { config: authRateLimit },
+    handleFirebaseSessionCreate,
   );
 
   /**
    * Refresh authentication.
    *
-   * The refresh token is rotated in PostgreSQL.
+   * The refresh token is rotated in PostgreSQL in-place on the stable device session.
    * The old refresh token becomes invalid.
-   * A new access JWT and refresh token are returned.
+   * Replay revokes ONLY the compromised token family / device session, preserving other devices.
    */
   app.post(
     '/api/v1/auth/refresh',
@@ -210,11 +194,29 @@ export function registerAuthRoutes(
 
       const nextRefreshToken = generateRefreshToken();
 
-      const rotated = await rotateRefreshSession(pool, {
-        currentRefreshToken: body.refreshToken,
-        nextRefreshToken,
-        nextExpiresAt: refreshExpiresAt(),
-      });
+      let rotated: { userId: string; sessionId: string; role: 'user' | 'moderator' | 'admin' };
+      try {
+        rotated = await rotateRefreshSession(pool, {
+          currentRefreshToken: body.refreshToken,
+          nextRefreshToken,
+          nextExpiresAt: refreshExpiresAt(),
+          deviceName: body.deviceName,
+          platform: body.platform,
+        });
+      } catch (error) {
+        const err = error as AppError & { revokedSessionId?: string; userId?: string };
+        if (err.revokedSessionId) {
+          await revokeAccessSessionsInRedis(redis, env, [err.revokedSessionId]).catch(() => { });
+          if (err.userId) {
+            onSessionsRevoked?.(
+              err.userId,
+              [err.revokedSessionId],
+              err.code === 'SESSION_EXPIRED' ? 'expired' : 'token_reuse',
+            );
+          }
+        }
+        throw error;
+      }
 
       const accessToken = await signAccessToken(
         {
@@ -227,17 +229,14 @@ export function registerAuthRoutes(
       return {
         accessToken,
         refreshToken: nextRefreshToken,
+        expiresInSeconds: env.JWT_ACCESS_TTL_SECONDS,
+        sessionId: rotated.sessionId,
       };
     },
   );
 
   /**
-   * Logout.
-   *
-   * 1. Revoke refresh token in PostgreSQL.
-   * 2. Validate the current access JWT.
-   * 3. Revoke its session in PostgreSQL.
-   * 4. Add the session revocation key to Redis.
+   * Logout current device session.
    */
   app.post(
     '/api/v1/auth/logout',
@@ -245,7 +244,11 @@ export function registerAuthRoutes(
       const body = logoutSchema.parse(request.body ?? {});
 
       if (body.refreshToken) {
-        await revokeRefreshSession(pool, body.refreshToken);
+        const revoked = await revokeRefreshSession(pool, body.refreshToken);
+        if (revoked) {
+          await revokeAccessSessionsInRedis(redis, env, [revoked.sessionId]);
+          onSessionsRevoked?.(revoked.userId, [revoked.sessionId], 'logout');
+        }
       }
 
       const authHeader = request.headers.authorization;
@@ -259,24 +262,23 @@ export function registerAuthRoutes(
 
           const auth = request.authUser;
 
-          if (auth) {
+          if (auth && isUuid(auth.sessionId)) {
             await revokeSessionById(
               pool,
               auth.userId,
               auth.sessionId,
+              'logout',
             );
 
-            await revokeAccessSession(
+            await revokeAccessSessionsInRedis(
               redis,
-              auth.sessionId,
+              env,
+              [auth.sessionId],
+              { failOnUnavailable: true },
             );
+            onSessionsRevoked?.(auth.userId, [auth.sessionId], 'logout');
           }
         } catch (error) {
-          // An expired or invalid access token should not prevent
-          // logout when the refresh token has already been revoked.
-          //
-          // Do not swallow Redis failures after a valid session
-          // has been authenticated.
           if (
             error instanceof AppError &&
             error.code === 'AUTH_REVOCATION_UNAVAILABLE'
@@ -295,7 +297,7 @@ export function registerAuthRoutes(
   );
 
   /**
-   * List active sessions for the authenticated user.
+   * List active device sessions for the authenticated user.
    */
   app.get(
     '/api/v1/auth/sessions',
@@ -315,9 +317,6 @@ export function registerAuthRoutes(
 
   /**
    * Revoke a specific device/session.
-   *
-   * PostgreSQL revokes its refresh token.
-   * Redis immediately blocks access JWTs belonging to that session.
    */
   app.delete(
     '/api/v1/auth/sessions/:sessionId',
@@ -333,6 +332,7 @@ export function registerAuthRoutes(
         pool,
         auth.userId,
         sessionId,
+        'device_revoked',
       );
 
       if (!revoked) {
@@ -343,44 +343,52 @@ export function registerAuthRoutes(
         );
       }
 
-      await revokeAccessSession(redis, sessionId);
+      await revokeAccessSessionsInRedis(
+        redis,
+        env,
+        [sessionId],
+        { failOnUnavailable: true },
+      );
+      onSessionsRevoked?.(auth.userId, [sessionId], 'device_revoked');
 
       return reply.code(204).send();
     },
   );
 
   /**
-   * Revoke all sessions for the authenticated user.
-   *
-   * We first retrieve active session IDs so Redis can revoke
-   * every corresponding access-token session.
+   * Revoke all sessions for the authenticated user (`POST /api/v1/auth/sessions/revoke-all` & `POST /api/v1/auth/logout-all`).
    */
+  const handleRevokeAll = async (request: { authUser?: { userId: string } }) => {
+    const auth = request.authUser!;
+
+    const { revokedCount, revokedSessionIds } = await revokeAllUserSessions(
+      pool,
+      auth.userId,
+    );
+
+    await revokeAccessSessionsInRedis(
+      redis,
+      env,
+      revokedSessionIds,
+      { failOnUnavailable: true },
+    );
+
+    if (revokedSessionIds.length > 0) {
+      onSessionsRevoked?.(auth.userId, revokedSessionIds, 'logout_all');
+    }
+
+    return { revokedCount };
+  };
+
   app.post(
     '/api/v1/auth/sessions/revoke-all',
     { preHandler: requireUserAuth },
-    async (request) => {
-      const auth = request.authUser!;
+    handleRevokeAll,
+  );
 
-      const activeSessions = await listActiveSessions(
-        pool,
-        auth.userId,
-        auth.sessionId,
-      );
-
-      const revokedCount = await revokeAllUserSessions(
-        pool,
-        auth.userId,
-      );
-
-      if (activeSessions.length > 0) {
-        await Promise.all(
-          activeSessions.map((session) =>
-            revokeAccessSession(redis, session.id),
-          ),
-        );
-      }
-
-      return { revokedCount };
-    },
+  app.post(
+    '/api/v1/auth/logout-all',
+    { preHandler: requireUserAuth },
+    handleRevokeAll,
   );
 }

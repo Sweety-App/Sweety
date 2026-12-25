@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
 import { type App, cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import type { Pool, PoolClient } from 'pg';
+import { DatabaseError, type Pool, type PoolClient } from 'pg';
 import { z } from 'zod';
 import type { AppEnv } from '../../config/env.js';
 import { type SqlExecutor, query, withTransaction } from '../../database/connection/pool.js';
-import { getUserMe } from '../../database/queries/users.queries.js';
+import { getAuthUserCore, getUserFollowCounts } from '../../database/queries/users.queries.js';
+import type { RedisProvider } from '../../providers/redis.provider.js';
 import type { UserMe } from '../../types/contracts.js';
 import { AppError, mapPgError } from '../../utils/errors.js';
 
@@ -16,6 +17,15 @@ export type AuthProvider = (typeof AUTH_PROVIDERS)[number];
 
 export const DB_AUTH_PROVIDERS = ['password', 'google', 'facebook', 'legacy_phone'] as const;
 export type DbAuthProvider = (typeof DB_AUTH_PROVIDERS)[number];
+
+export const DEVICE_PLATFORMS = ['android', 'ios', 'web', 'unknown'] as const;
+export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number];
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isUuid(value: string): boolean {
+  return UUID_REGEX.test(value);
+}
 
 export const emailSchema = z
   .string()
@@ -28,26 +38,39 @@ export const firebaseAuthSchema = z
   .object({
     idToken: z.string().trim().min(20, 'Valid Firebase ID token is required.'),
     deviceLabel: z.string().trim().max(80).optional(),
+    deviceId: z.string().trim().min(2).max(128).optional(),
+    deviceName: z.string().trim().min(1).max(80).optional(),
+    platform: z.enum(DEVICE_PLATFORMS).optional(),
+    installId: z.string().trim().min(2).max(128).optional(),
   })
   .strict();
 
 export const refreshSessionSchema = z
   .object({
     refreshToken: z.string().min(16, 'Refresh token is required.'),
+    deviceId: z.string().trim().min(2).max(128).optional(),
+    deviceName: z.string().trim().min(1).max(80).optional(),
+    platform: z.enum(DEVICE_PLATFORMS).optional(),
   })
   .strict();
 
 export const logoutSchema = z
   .object({
     refreshToken: z.string().min(16).optional(),
+    deviceId: z.string().trim().min(2).max(128).optional(),
   })
   .strict();
 
 export interface AuthSessionItem {
   id: string;
+  deviceId: string;
+  deviceName: string | null;
   deviceLabel: string | null;
+  platform: DevicePlatform;
   createdAt: string;
   lastUsedAt: string | null;
+  lastActivityAt: string;
+  lastRotatedAt: string | null;
   expiresAt: string;
   isCurrent: boolean;
 }
@@ -55,6 +78,8 @@ export interface AuthSessionItem {
 export interface AuthTokens {
   accessToken: string;
   refreshToken: string;
+  expiresInSeconds?: number;
+  sessionId?: string;
   isNewUser: boolean;
   user: UserMe;
 }
@@ -397,10 +422,36 @@ async function syncOrCreateFirebaseUserInTx(
     );
   }
 
-  const user = await getUserMe(client, userId);
-  if (!user) {
+  const coreUser = await getAuthUserCore(client, userId);
+  if (!coreUser) {
     throw new AppError(500, 'USER_LOAD_FAILED', 'Unable to load synchronized user account.');
   }
+
+  let followersCount = 0;
+  let followingCount = 0;
+  await client.query('SAVEPOINT sp_follow_counts');
+  try {
+    const counts = await getUserFollowCounts(client, userId);
+    followersCount = counts.followersCount;
+    followingCount = counts.followingCount;
+    await client.query('RELEASE SAVEPOINT sp_follow_counts');
+  } catch (err) {
+    await client.query('ROLLBACK TO SAVEPOINT sp_follow_counts').catch(() => { });
+    if (err instanceof DatabaseError && err.code === '42P01') {
+      console.error('[AUTH_SYNC_WARN] Optional table user_follows missing in schema; returning core user:', {
+        userId,
+        pgCode: err.code,
+      });
+    } else {
+      throw err;
+    }
+  }
+
+  const user: UserMe = {
+    ...coreUser,
+    followersCount,
+    followingCount,
+  };
 
   return { isNewUser, user };
 }
@@ -438,24 +489,103 @@ export async function syncFirebaseUserAndCreateSession(
     refreshToken: string;
     sessionExpiresAt: Date;
     deviceLabel?: string;
+    deviceId?: string;
+    deviceName?: string;
+    platform?: DevicePlatform;
+    installId?: string;
   },
-): Promise<{ isNewUser: boolean; user: UserMe; sessionId: string }> {
+): Promise<{ isNewUser: boolean; user: UserMe; sessionId: string; replacedSessionIds: string[] }> {
   try {
     return await withTransaction(pool, async (client: PoolClient) => {
       const { isNewUser, user } = await syncOrCreateFirebaseUserInTx(client, input.identity);
+      const explicitDeviceId = input.deviceId?.trim();
+      const resolvedDeviceId = explicitDeviceId || `dev-${crypto.randomUUID()}`;
+      const resolvedDeviceName = input.deviceName?.trim() || input.deviceLabel?.trim() || null;
+      const resolvedPlatform: DevicePlatform = input.platform ?? 'unknown';
+      const tokenFamilyId = crypto.randomUUID();
+      const tokenHash = sha256Hex(input.refreshToken);
+
+      const replacedSessionIds: string[] = [];
+      if (explicitDeviceId) {
+        const replacedRes = await client.query<{ id: string }>(
+          `UPDATE auth_sessions
+           SET revoked_at = now(),
+               revoke_reason = 'device_replaced'
+           WHERE user_id = $1
+             AND device_id = $2
+             AND revoked_at IS NULL
+           RETURNING id`,
+          [user.id, resolvedDeviceId],
+        );
+        for (const r of replacedRes.rows) {
+          replacedSessionIds.push(r.id);
+        }
+        if (replacedSessionIds.length > 0) {
+          await client.query(
+            `UPDATE auth_refresh_tokens
+             SET revoked_at = now()
+             WHERE session_id = ANY($1::UUID[]) AND revoked_at IS NULL`,
+            [replacedSessionIds],
+          );
+        }
+      }
+
       const sessionRes = await client.query<{ id: string }>(
-        `INSERT INTO auth_sessions (user_id, refresh_token_hash, device_label, expires_at)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO auth_sessions (
+           user_id,
+           refresh_token_hash,
+           device_label,
+           device_id,
+           device_name,
+           platform,
+           install_id,
+           token_family_id,
+           last_activity_at,
+           last_used_at,
+           expires_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now(), $9)
          RETURNING id`,
         [
           user.id,
-          sha256Hex(input.refreshToken),
-          input.deviceLabel ?? null,
+          tokenHash,
+          resolvedDeviceName,
+          resolvedDeviceId,
+          resolvedDeviceName,
+          resolvedPlatform,
+          input.installId ?? null,
+          tokenFamilyId,
           input.sessionExpiresAt,
         ],
       );
+      const sessionId = sessionRes.rows[0]!.id;
 
-      return { isNewUser, user, sessionId: sessionRes.rows[0]!.id };
+      await client.query(
+        `INSERT INTO auth_refresh_tokens (
+           session_id, user_id, token_family_id, token_hash, expires_at
+         )
+         VALUES ($1, $2, $3, $4, $5)`,
+        [sessionId, user.id, tokenFamilyId, tokenHash, input.sessionExpiresAt],
+      );
+
+      await client.query(
+        `INSERT INTO auth_session_events (
+           session_id, user_id, event_type, device_id, platform, metadata
+         )
+         VALUES ($1, $2, 'session_created', $3, $4, $5::jsonb)`,
+        [
+          sessionId,
+          user.id,
+          resolvedDeviceId,
+          resolvedPlatform,
+          JSON.stringify({
+            provider: input.identity.provider,
+            replacedCount: replacedSessionIds.length,
+          }),
+        ],
+      );
+
+      return { isNewUser, user, sessionId, replacedSessionIds };
     });
   } catch (error) {
     mapPgError(error, {
@@ -472,8 +602,8 @@ export async function syncFirebaseUserAndCreateSession(
 /**
  * Deactivates and scrubs PII from a deleted account while retaining wallet ledger integrity.
  */
-export async function deleteUserAccount(pool: Pool, userId: string): Promise<void> {
-  await withTransaction(pool, async (client) => {
+export async function deleteUserAccount(pool: Pool, userId: string): Promise<string[]> {
+  return withTransaction(pool, async (client) => {
     const existingRes = await client.query<{ id: string }>(
       `SELECT id FROM users WHERE id = $1 FOR UPDATE`,
       [userId],
@@ -482,10 +612,28 @@ export async function deleteUserAccount(pool: Pool, userId: string): Promise<voi
       throw new AppError(404, 'USER_NOT_FOUND', 'User account not found.');
     }
 
-    await client.query(
-      `UPDATE auth_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
+    const revokedRes = await client.query<{ id: string }>(
+      `UPDATE auth_sessions
+       SET revoked_at = now(),
+           revoke_reason = 'account_deleted'
+       WHERE user_id = $1 AND revoked_at IS NULL
+       RETURNING id`,
       [userId],
     );
+    const revokedSessionIds = revokedRes.rows.map((r) => r.id);
+    if (revokedSessionIds.length > 0) {
+      await client.query(
+        `UPDATE auth_refresh_tokens
+         SET revoked_at = COALESCE(revoked_at, now())
+         WHERE user_id = $1 AND revoked_at IS NULL`,
+        [userId],
+      );
+      await client.query(
+        `INSERT INTO auth_session_events (user_id, event_type, metadata)
+         VALUES ($1, 'account_deleted', $2::jsonb)`,
+        [userId, JSON.stringify({ revokedCount: revokedSessionIds.length })],
+      );
+    }
     await client.query(
       `UPDATE device_push_tokens SET is_active = FALSE, updated_at = now() WHERE user_id = $1`,
       [userId],
@@ -553,22 +701,86 @@ export async function deleteUserAccount(pool: Pool, userId: string): Promise<voi
        WHERE id = $1`,
       [userId],
     );
+    return revokedSessionIds;
   });
+}
+
+export function getSessionRevocationKey(redis: RedisProvider, sessionId: string): string {
+  const prefix = redis.keyPrefix.replace(/:+$/, '');
+  return `${prefix}:auth:revoked-session:${sessionId}`;
+}
+
+export function getSessionActiveCacheKey(redis: RedisProvider, sessionId: string): string {
+  const prefix = redis.keyPrefix.replace(/:+$/, '');
+  return `${prefix}:auth:session-active:${sessionId}`;
+}
+
+export function getSessionActivityTouchKey(redis: RedisProvider, sessionId: string): string {
+  const prefix = redis.keyPrefix.replace(/:+$/, '');
+  return `${prefix}:auth:act-touch:${sessionId}`;
+}
+
+/**
+ * Propagates revocation for one or more session IDs into Redis using the active access-token TTL.
+ */
+export async function revokeAccessSessionsInRedis(
+  redis: RedisProvider | undefined,
+  env: AppEnv,
+  sessionIds: string[],
+  options: { failOnUnavailable?: boolean } = {},
+): Promise<void> {
+  const validIds = [...new Set(sessionIds.filter((s) => Boolean(s && isUuid(s))))];
+  if (validIds.length === 0) return;
+
+  if (!redis || !redis.enabled || !redis.isReady()) {
+    if (options.failOnUnavailable && env.REDIS_REQUIRED) {
+      throw new AppError(
+        503,
+        'AUTH_REVOCATION_UNAVAILABLE',
+        'Authentication service is temporarily unavailable.',
+      );
+    }
+    return;
+  }
+
+  const ttlSeconds = Math.max(60, env.JWT_ACCESS_TTL_SECONDS);
+  try {
+    await Promise.all(
+      validIds.map(async (sessionId) => {
+        await redis.setEx(getSessionRevocationKey(redis, sessionId), '1', ttlSeconds);
+        await redis.del(getSessionActiveCacheKey(redis, sessionId)).catch(() => { });
+      }),
+    );
+  } catch {
+    if (options.failOnUnavailable) {
+      throw new AppError(
+        503,
+        'AUTH_REVOCATION_UNAVAILABLE',
+        'Unable to revoke the active access session.',
+      );
+    }
+  }
 }
 
 export async function validateActiveAccessSession(
   db: SqlExecutor,
   userId: string,
   sessionId: string,
-): Promise<{ role: 'user' | 'moderator' | 'admin' }> {
+  inactivityDays = 30,
+): Promise<{ role: 'user' | 'moderator' | 'admin'; expiresAtMs: number }> {
+  if (!isUuid(userId) || !isUuid(sessionId)) {
+    throw new AppError(401, 'INVALID_TOKEN', 'Invalid session identifier.');
+  }
+
   const res = await query<{
     status: 'active' | 'suspended' | 'banned';
     role: 'user' | 'moderator' | 'admin';
     revoked_at: Date | null;
     expires_at: Date;
+    last_activity_at: Date;
   }>(
     db,
-    `SELECT u.status, u.role, s.revoked_at, s.expires_at
+    `SELECT u.status, u.role, s.revoked_at, s.expires_at, s.last_activity_at
      FROM auth_sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.id = $1 AND s.user_id = $2`,
@@ -579,13 +791,51 @@ export async function validateActiveAccessSession(
   if (!row || row.revoked_at !== null) {
     throw new AppError(401, 'SESSION_REVOKED', 'Session is no longer active.');
   }
-  if (row.expires_at.getTime() < Date.now()) {
-    throw new AppError(401, 'SESSION_EXPIRED', 'Session has expired.');
+  const now = Date.now();
+  const slidingCutoffMs = row.last_activity_at.getTime() + inactivityDays * 86_400_000;
+  if (row.expires_at.getTime() < now || slidingCutoffMs < now) {
+    throw new AppError(401, 'SESSION_EXPIRED', 'Session has expired due to inactivity.');
   }
   if (row.status !== 'active') {
     throw new AppError(403, 'ACCOUNT_RESTRICTED', 'Your account has been suspended.');
   }
-  return { role: row.role ?? 'user' };
+  return {
+    role: row.role ?? 'user',
+    expiresAtMs: Math.min(row.expires_at.getTime(), slidingCutoffMs),
+  };
+}
+
+/**
+ * Throttled sliding 30-day activity update. Updates PostgreSQL at most once every 5 minutes
+ * per device session to avoid per-request DB write amplification.
+ */
+export async function touchSessionActivityThrottled(
+  pool: Pool,
+  redis: RedisProvider | undefined,
+  input: { userId: string; sessionId: string; refreshTtlDays: number },
+): Promise<void> {
+  if (!isUuid(input.userId) || !isUuid(input.sessionId)) return;
+
+  if (redis && redis.enabled && redis.isReady()) {
+    const touchKey = getSessionActivityTouchKey(redis, input.sessionId);
+    const recent = await redis.get(touchKey).catch(() => null);
+    if (recent !== null) return;
+    await redis.setEx(touchKey, '1', 300).catch(() => { });
+  }
+
+  await query(
+    pool,
+    `UPDATE auth_sessions
+     SET last_activity_at = now(),
+         last_used_at = now(),
+         expires_at = GREATEST(expires_at, now() + ($3::INTEGER * INTERVAL '1 day'))
+     WHERE id = $1
+       AND user_id = $2
+       AND revoked_at IS NULL
+       AND expires_at > now()
+       AND last_activity_at < now() - INTERVAL '5 minutes'`,
+    [input.sessionId, input.userId, input.refreshTtlDays],
+  ).catch(() => { });
 }
 
 export async function rotateRefreshSession(
@@ -594,115 +844,353 @@ export async function rotateRefreshSession(
     currentRefreshToken: string;
     nextRefreshToken: string;
     nextExpiresAt: Date;
+    deviceName?: string;
+    platform?: DevicePlatform;
   },
-): Promise<{ userId: string; sessionId: string }> {
+): Promise<{
+  userId: string;
+  sessionId: string;
+  role: 'user' | 'moderator' | 'admin';
+}> {
+  const tokenHash = sha256Hex(input.currentRefreshToken);
+  const nextTokenHash = sha256Hex(input.nextRefreshToken);
+
   const outcome = await withTransaction<
-    { ok: true; value: { userId: string; sessionId: string } } | { ok: false; error: AppError }
+    | {
+      ok: true;
+      value: { userId: string; sessionId: string; role: 'user' | 'moderator' | 'admin' };
+    }
+    | { ok: false; error: AppError; revokedSessionId?: string; userId?: string }
   >(pool, async (client) => {
-    const tokenHash = sha256Hex(input.currentRefreshToken);
-    const sessionRes = await client.query<{
-      id: string;
+    const tokenRes = await client.query<{
+      token_id: string;
+      session_id: string;
       user_id: string;
-      expires_at: Date;
-      revoked_at: Date | null;
-      status: 'active' | 'suspended' | 'banned';
+      token_family_id: string;
+      rotated_at: Date | null;
+      token_revoked_at: Date | null;
+      session_revoked_at: Date | null;
+      session_expires_at: Date;
+      session_current_hash: string;
+      device_id: string;
+      platform: DevicePlatform;
+      user_status: 'active' | 'suspended' | 'banned';
+      user_role: 'user' | 'moderator' | 'admin';
     }>(
-      `SELECT s.id, s.user_id, s.expires_at, s.revoked_at, u.status
-       FROM auth_sessions s
+      `SELECT
+         rt.id AS token_id,
+         s.id AS session_id,
+         s.user_id,
+         s.token_family_id,
+         rt.rotated_at,
+         rt.revoked_at AS token_revoked_at,
+         s.revoked_at AS session_revoked_at,
+         s.expires_at AS session_expires_at,
+         s.refresh_token_hash AS session_current_hash,
+         s.device_id,
+         s.platform,
+         u.status AS user_status,
+         u.role AS user_role
+       FROM auth_refresh_tokens rt
+       JOIN auth_sessions s ON s.id = rt.session_id
        JOIN users u ON u.id = s.user_id
-       WHERE s.refresh_token_hash = $1
-       FOR UPDATE`,
+       WHERE rt.token_hash = $1
+       FOR UPDATE OF s, rt`,
       [tokenHash],
     );
 
-    const session = sessionRes.rows[0];
-    if (!session) {
+    let row = tokenRes.rows[0];
+
+    // Fallback lookup against auth_sessions for any pre-0020 row without token row
+    if (!row) {
+      const legacyRes = await client.query<{
+        session_id: string;
+        user_id: string;
+        token_family_id: string;
+        session_revoked_at: Date | null;
+        session_expires_at: Date;
+        session_current_hash: string;
+        device_id: string;
+        platform: DevicePlatform;
+        user_status: 'active' | 'suspended' | 'banned';
+        user_role: 'user' | 'moderator' | 'admin';
+      }>(
+        `SELECT
+           s.id AS session_id,
+           s.user_id,
+           s.token_family_id,
+           s.revoked_at AS session_revoked_at,
+           s.expires_at AS session_expires_at,
+           s.refresh_token_hash AS session_current_hash,
+           s.device_id,
+           s.platform,
+           u.status AS user_status,
+           u.role AS user_role
+         FROM auth_sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.refresh_token_hash = $1
+         FOR UPDATE OF s`,
+        [tokenHash],
+      );
+      if (legacyRes.rows[0]) {
+        const l = legacyRes.rows[0];
+        const backfilled = await client.query<{ id: string }>(
+          `INSERT INTO auth_refresh_tokens (session_id, user_id, token_family_id, token_hash, expires_at)
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING id`,
+          [l.session_id, l.user_id, l.token_family_id, tokenHash, l.session_expires_at],
+        );
+        row = {
+          ...l,
+          token_id: backfilled.rows[0]!.id,
+          rotated_at: null,
+          token_revoked_at: l.session_revoked_at,
+        };
+      }
+    }
+
+    if (!row) {
       return { ok: false, error: new AppError(401, 'INVALID_SESSION', 'Session is invalid.') };
     }
 
-    if (session.revoked_at !== null) {
+    // Reuse / Replay Detection: revoke ONLY this compromised device session & token family (never other devices!)
+    const isReused =
+      row.rotated_at !== null ||
+      row.token_revoked_at !== null ||
+      row.session_revoked_at !== null ||
+      row.session_current_hash !== tokenHash;
+
+    if (isReused) {
       await client.query(
-        `UPDATE auth_sessions SET revoked_at = now()
-         WHERE user_id = $1 AND revoked_at IS NULL`,
-        [session.user_id],
+        `UPDATE auth_sessions
+         SET revoked_at = COALESCE(revoked_at, now()),
+             revoke_reason = COALESCE(revoke_reason, 'token_reuse')
+         WHERE (id = $1 OR token_family_id = $2)
+           AND revoked_at IS NULL`,
+        [row.session_id, row.token_family_id],
+      );
+      await client.query(
+        `UPDATE auth_refresh_tokens
+         SET revoked_at = COALESCE(revoked_at, now())
+         WHERE token_family_id = $1 AND revoked_at IS NULL`,
+        [row.token_family_id],
+      );
+      await client.query(
+        `INSERT INTO auth_session_events (session_id, user_id, event_type, device_id, platform, metadata)
+         VALUES ($1, $2, 'token_reuse_detected', $3, $4, $5::jsonb)`,
+        [
+          row.session_id,
+          row.user_id,
+          row.device_id,
+          row.platform,
+          JSON.stringify({ tokenFamilyId: row.token_family_id }),
+        ],
       );
       return {
         ok: false,
+        revokedSessionId: row.session_id,
+        userId: row.user_id,
         error: new AppError(401, 'SESSION_REVOKED', 'Session has been revoked.'),
       };
     }
 
-    if (session.expires_at.getTime() < Date.now()) {
+    if (row.session_expires_at.getTime() < Date.now()) {
+      await client.query(
+        `UPDATE auth_sessions
+         SET revoked_at = now(), revoke_reason = 'expired'
+         WHERE id = $1 AND revoked_at IS NULL`,
+        [row.session_id],
+      );
+      await client.query(
+        `UPDATE auth_refresh_tokens SET revoked_at = now()
+         WHERE session_id = $1 AND revoked_at IS NULL`,
+        [row.session_id],
+      );
       return {
         ok: false,
+        revokedSessionId: row.session_id,
+        userId: row.user_id,
         error: new AppError(401, 'SESSION_EXPIRED', 'Session expired. Sign in again.'),
       };
     }
 
-    if (session.status !== 'active') {
+    if (row.user_status !== 'active') {
       return {
         ok: false,
         error: new AppError(403, 'ACCOUNT_RESTRICTED', 'Your account has been suspended.'),
       };
     }
 
+    // Rotate refresh token atomically IN-PLACE on the device session row
+    const nextTokenRes = await client.query<{ id: string }>(
+      `INSERT INTO auth_refresh_tokens (
+         session_id, user_id, token_family_id, token_hash, expires_at
+       )
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id`,
+      [row.session_id, row.user_id, row.token_family_id, nextTokenHash, input.nextExpiresAt],
+    );
+    const nextTokenId = nextTokenRes.rows[0]!.id;
+
+    await client.query(
+      `UPDATE auth_refresh_tokens
+       SET rotated_at = now(),
+           replaced_by_token_id = $2
+       WHERE id = $1`,
+      [row.token_id, nextTokenId],
+    );
+
+    const nextDeviceName = input.deviceName?.trim() || null;
+    const nextPlatform = input.platform ?? null;
+
     await client.query(
       `UPDATE auth_sessions
-       SET revoked_at = now(), last_used_at = now()
-       WHERE id = $1`,
-      [session.id],
+       SET refresh_token_hash = $1,
+           last_rotated_at = now(),
+           last_used_at = now(),
+           last_activity_at = now(),
+           expires_at = $2,
+           device_name = COALESCE($3, device_name),
+           device_label = COALESCE($3, device_label),
+           platform = COALESCE($4, platform)
+       WHERE id = $5`,
+      [nextTokenHash, input.nextExpiresAt, nextDeviceName, nextPlatform, row.session_id],
     );
 
-    const nextSessionRes = await client.query<{ id: string }>(
-      `INSERT INTO auth_sessions (user_id, refresh_token_hash, expires_at)
-       VALUES ($1, $2, $3)
-       RETURNING id`,
-      [session.user_id, sha256Hex(input.nextRefreshToken), input.nextExpiresAt],
+    await client.query(
+      `INSERT INTO auth_session_events (session_id, user_id, event_type, device_id, platform)
+       VALUES ($1, $2, 'token_refreshed', $3, $4)`,
+      [row.session_id, row.user_id, row.device_id, nextPlatform ?? row.platform],
     );
 
-    return { ok: true, value: { userId: session.user_id, sessionId: nextSessionRes.rows[0]!.id } };
+    return {
+      ok: true,
+      value: {
+        userId: row.user_id,
+        sessionId: row.session_id,
+        role: row.user_role ?? 'user',
+      },
+    };
   });
 
-  if (!outcome.ok) throw outcome.error;
+  if (!outcome.ok) {
+    const err = outcome.error as AppError & { revokedSessionId?: string; userId?: string };
+    err.revokedSessionId = outcome.revokedSessionId;
+    err.userId = outcome.userId;
+    throw err;
+  }
   return outcome.value;
 }
 
-export async function revokeRefreshSession(db: SqlExecutor, refreshToken: string): Promise<void> {
+export async function revokeRefreshSession(
+  db: SqlExecutor,
+  refreshToken: string,
+): Promise<{ sessionId: string; userId: string } | null> {
+  const tokenHash = sha256Hex(refreshToken);
+  const res = await query<{ id: string; user_id: string; device_id: string; platform: string }>(
+    db,
+    `UPDATE auth_sessions s
+     SET revoked_at = now(),
+         revoke_reason = 'logout'
+     WHERE s.revoked_at IS NULL
+       AND (
+         s.refresh_token_hash = $1
+         OR EXISTS (
+           SELECT 1 FROM auth_refresh_tokens rt
+           WHERE rt.session_id = s.id AND rt.token_hash = $1
+         )
+       )
+     RETURNING s.id, s.user_id, s.device_id, s.platform`,
+    [tokenHash],
+  );
+  const revoked = res.rows[0];
+  if (!revoked) return null;
+
   await query(
     db,
-    `UPDATE auth_sessions
-     SET revoked_at = now()
-     WHERE refresh_token_hash = $1 AND revoked_at IS NULL`,
-    [sha256Hex(refreshToken)],
+    `UPDATE auth_refresh_tokens SET revoked_at = COALESCE(revoked_at, now()) WHERE session_id = $1`,
+    [revoked.id],
   );
+  await query(
+    db,
+    `INSERT INTO auth_session_events (session_id, user_id, event_type, device_id, platform)
+     VALUES ($1, $2, 'logout', $3, $4)`,
+    [revoked.id, revoked.user_id, revoked.device_id, revoked.platform],
+  );
+  return { sessionId: revoked.id, userId: revoked.user_id };
 }
 
 export async function revokeSessionById(
   db: SqlExecutor,
   userId: string,
   sessionId: string,
+  reason: 'logout' | 'device_revoked' = 'device_revoked',
 ): Promise<boolean> {
-  const res = await query<{ id: string }>(
+  if (!isUuid(userId) || !isUuid(sessionId)) {
+    return false;
+  }
+  const res = await query<{ id: string; device_id: string; platform: string }>(
     db,
     `UPDATE auth_sessions
-     SET revoked_at = now()
+     SET revoked_at = now(),
+         revoke_reason = $3
      WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
-     RETURNING id`,
-    [sessionId, userId],
+     RETURNING id, device_id, platform`,
+    [sessionId, userId, reason],
   );
-  return (res.rowCount ?? 0) > 0;
+  const revoked = res.rows[0];
+  if (!revoked) return false;
+
+  await query(
+    db,
+    `UPDATE auth_refresh_tokens SET revoked_at = COALESCE(revoked_at, now()) WHERE session_id = $1`,
+    [sessionId],
+  );
+  await query(
+    db,
+    `INSERT INTO auth_session_events (session_id, user_id, event_type, device_id, platform)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [
+      sessionId,
+      userId,
+      reason === 'logout' ? 'logout' : 'session_revoked',
+      revoked.device_id,
+      revoked.platform,
+    ],
+  );
+  return true;
 }
 
-export async function revokeAllUserSessions(db: SqlExecutor, userId: string): Promise<number> {
+export async function revokeAllUserSessions(
+  db: SqlExecutor,
+  userId: string,
+): Promise<{ revokedCount: number; revokedSessionIds: string[] }> {
   const res = await query<{ id: string }>(
     db,
     `UPDATE auth_sessions
-     SET revoked_at = now()
+     SET revoked_at = now(),
+         revoke_reason = 'logout_all'
      WHERE user_id = $1 AND revoked_at IS NULL
      RETURNING id`,
     [userId],
   );
-  return res.rowCount ?? 0;
+  const revokedSessionIds = res.rows.map((r) => r.id);
+  if (revokedSessionIds.length > 0) {
+    await query(
+      db,
+      `UPDATE auth_refresh_tokens
+       SET revoked_at = COALESCE(revoked_at, now())
+       WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId],
+    );
+    await query(
+      db,
+      `INSERT INTO auth_session_events (user_id, event_type, metadata)
+       VALUES ($1, 'logout_all', $2::jsonb)`,
+      [userId, JSON.stringify({ revokedCount: revokedSessionIds.length })],
+    );
+  }
+  return { revokedCount: revokedSessionIds.length, revokedSessionIds };
 }
 
 export async function listActiveSessions(
@@ -712,24 +1200,44 @@ export async function listActiveSessions(
 ): Promise<AuthSessionItem[]> {
   const res = await query<{
     id: string;
+    device_id: string;
+    device_name: string | null;
     device_label: string | null;
+    platform: DevicePlatform;
     created_at: Date;
     last_used_at: Date | null;
+    last_activity_at: Date;
+    last_rotated_at: Date | null;
     expires_at: Date;
   }>(
     db,
-    `SELECT id, device_label, created_at, last_used_at, expires_at
+    `SELECT
+       id,
+       device_id,
+       device_name,
+       device_label,
+       platform,
+       created_at,
+       last_used_at,
+       last_activity_at,
+       last_rotated_at,
+       expires_at
      FROM auth_sessions
      WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
-     ORDER BY created_at DESC`,
+     ORDER BY last_activity_at DESC, created_at DESC`,
     [userId],
   );
 
   return res.rows.map((r) => ({
     id: r.id,
-    deviceLabel: r.device_label,
+    deviceId: r.device_id,
+    deviceName: r.device_name ?? r.device_label,
+    deviceLabel: r.device_label ?? r.device_name,
+    platform: r.platform ?? 'unknown',
     createdAt: r.created_at.toISOString(),
     lastUsedAt: r.last_used_at ? r.last_used_at.toISOString() : null,
+    lastActivityAt: r.last_activity_at.toISOString(),
+    lastRotatedAt: r.last_rotated_at ? r.last_rotated_at.toISOString() : null,
     expiresAt: r.expires_at.toISOString(),
     isCurrent: r.id === currentSessionId,
   }));
