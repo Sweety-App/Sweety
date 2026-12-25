@@ -12,12 +12,13 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Gamepad2, Gem, Heart, MessageCircle, Mic } from 'lucide-react-native';
+import { ArrowLeft, Gamepad2, Heart, MessageCircle, Mic } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AvatarWithPresence, StateView } from '@/components/tweo';
 import { api, getErrorMessage } from '@/services/api';
 import { tabularNums } from '@/theme';
 import type { CloseFriendRelationshipItem } from '@/types/api';
+import DiamondIcon from '@/components/icons/DiamondIcon';
 
 export default function CloseFriendsScreen() {
   const router = useRouter();
@@ -80,7 +81,7 @@ export default function CloseFriendsScreen() {
           <Text style={[styles.sigText, tabularNums]}>{item.breakdown.gamePoints}</Text>
         </View>
         <View style={styles.sigPill}>
-          <Gem size={12} color="#FACC15" />
+          <DiamondIcon size={16} />
           <Text style={[styles.sigText, tabularNums]}>{item.breakdown.giftPoints}</Text>
         </View>
       </View>

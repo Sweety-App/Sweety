@@ -13,14 +13,14 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import Svg, { Circle, Defs, LinearGradient, Polygon, Rect, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, LinearGradient, Path, Polygon, Rect, Stop } from 'react-native-svg';
 import {
   ArrowLeft,
   Award,
   Check,
   Flame,
   Gamepad2,
-  Gem,
+
   Gift,
   Heart,
   Mic,
@@ -38,6 +38,7 @@ import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
 import { tabularNums } from '@/theme';
 import type { TaskCenterItem, TaskClaimResponse } from '@/types/api';
+import DiamondIcon from '@/components/icons/DiamondIcon';
 
 const ICON_BADGE_MAP: Record<string, { bg: string; color: string; Icon: typeof Sparkles }> = {
   flame: { bg: '#FEE2E2', color: '#DC2626', Icon: Flame },
@@ -95,13 +96,54 @@ function RewardIllustration({ hasDiamonds, hasGift }: { hasDiamonds: boolean; ha
       <Circle cx="98" cy="92" r="3" fill="#38BDF8" />
       <Circle cx="22" cy="90" r="3.5" fill="#70DDB0" />
       {hasDiamonds ? (
-        <Polygon
-          points="60,26 88,48 60,92 32,48"
-          fill="url(#rwDiamondGrad)"
-          stroke="#E0F2FE"
-          strokeWidth="2"
-        />
+        <>
+          {/* Main diamond shape */}
+          <Polygon
+            points="60,25 88,47 60,94 32,47"
+            fill="url(#rwDiamondGrad)"
+            stroke="#E0F2FE"
+            strokeWidth={2}
+            strokeLinejoin="round"
+          />
+
+          {/* Top facet */}
+          <Polygon
+            points="60,25 72,47 48,47"
+            fill="#BAE6FD"
+            opacity={0.9}
+          />
+
+          {/* Left facet */}
+          <Polygon
+            points="32,47 48,47 60,94"
+            fill="#38BDF8"
+            opacity={0.85}
+          />
+
+          {/* Right facet */}
+          <Polygon
+            points="72,47 88,47 60,94"
+            fill="#1D4ED8"
+            opacity={0.75}
+          />
+
+          {/* Center reflection */}
+          <Polygon
+            points="48,47 72,47 60,94"
+            fill="#7DD3FC"
+            opacity={0.65}
+          />
+
+          {/* Shine */}
+          <Path
+            d="M49 35 L56 29"
+            stroke="#FFFFFF"
+            strokeWidth={2.5}
+            strokeLinecap="round"
+          />
+        </>
       ) : null}
+
       {hasGift && !hasDiamonds ? (
         <Rect
           x="34"
@@ -233,7 +275,7 @@ export default function TaskCenterScreen() {
             />
           </View>
           <View style={styles.rewardRow}>
-            <Gem size={12} color="#F59E0B" />
+            <DiamondIcon size={20} />
             <Text style={styles.rewardText}>{formatRewardLabel(item)}</Text>
           </View>
         </View>
@@ -293,7 +335,7 @@ export default function TaskCenterScreen() {
           <Text style={styles.headerSubtitle}>Complete daily challenges & milestones</Text>
         </View>
         <Pressable onPress={() => router.push('/wallet')} style={styles.diamondPill}>
-          <Gem size={14} color="#D97706" />
+          <DiamondIcon size={20} />
           <Text style={[styles.diamondPillText, tabularNums]}>{availableDiamonds.toLocaleString()}</Text>
         </Pressable>
       </View>

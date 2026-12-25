@@ -12,13 +12,14 @@ import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useIAP, type Purchase, type Product } from 'expo-iap';
-import { ArrowLeft, CheckCircle2, ChevronRight, Clock3, Gem, Gift, History, Sparkles, WifiOff } from 'lucide-react-native';
+import { ArrowLeft, CheckCircle2, ChevronRight, Clock3, Gift, History, Sparkles, WifiOff } from 'lucide-react-native';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { WalletStatsAndShortcuts } from '@/components/wallet/WalletStatsAndShortcuts';
 import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
 import { colors, fontWeights, iconTokens, layoutTokens, motion, radii, shadows, spacing, tabularNums, typography } from '@/theme';
+import DiamondIcon from '@/components/icons/DiamondIcon';
 
 export default function DiamondWalletScreen() {
   const router = useRouter();
@@ -47,18 +48,18 @@ export default function DiamondWalletScreen() {
       verifyingTokens.current.add(token);
       try {
         const result = await api.verifyWalletPurchase({ productId: purchase.productId, purchaseToken: token });
-         if (result.status !== 'credited' || !result.wallet) {
-           setPurchaseError(result.status === 'revoked'
-             ? 'Google Play reported that this purchase was refunded or revoked.'
-             : 'Purchase verification is still pending. Your wallet was not credited.');
-           return;
-         }
+        if (result.status !== 'credited' || !result.wallet) {
+          setPurchaseError(result.status === 'revoked'
+            ? 'Google Play reported that this purchase was refunded or revoked.'
+            : 'Purchase verification is still pending. Your wallet was not credited.');
+          return;
+        }
         await finishTransaction({ purchase, isConsumable: true });
         setPurchaseError(null);
         setPurchaseMessage(result.idempotentReplay ? 'This purchase was already added to your wallet.' : 'Diamonds added to your wallet.');
         void queryClient.invalidateQueries({ queryKey: ['wallet'] });
         void queryClient.invalidateQueries({ queryKey: ['wallet', 'transactions'] });
-         if (user) setUser({ ...user, coinBalance: result.wallet.availableDiamonds });
+        if (user) setUser({ ...user, coinBalance: result.wallet.availableDiamonds });
       } catch (error) {
         setPurchaseError(getErrorMessage(error));
       } finally {
@@ -158,18 +159,55 @@ export default function DiamondWalletScreen() {
           {purchaseMessage ? <View style={styles.successBanner}><CheckCircle2 size={17} color="#16834A" /><Text style={styles.successText}>{purchaseMessage}</Text></View> : null}
           {purchaseError || claimMutation.isError ? <View style={styles.errorBanner}><WifiOff size={16} color={colors.status.danger} /><Text style={styles.errorText}>{purchaseError ?? getErrorMessage(claimMutation.error)}</Text></View> : null}
 
-          <SoftGradientSurface colors={['#B80D48', '#D9385A']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} borderRadius={radii.xl} style={styles.balanceCard}>
-            <View style={styles.balanceHeader}><View style={styles.balanceLabel}><Gem size={16} color="#FFE6EF" /><Text style={styles.balanceLabelText}>AVAILABLE DIAMONDS</Text></View><Sparkles size={19} color="#FFC1D5" /></View>
-            <Text style={[styles.balanceAmount, tabularNums]}>{wallet.availableDiamonds.toLocaleString()}</Text>
-            <View style={styles.balanceBreakdown}>
-              <Text style={styles.balanceBreakdownText}>Purchased {wallet.purchasedDiamonds.toLocaleString()}</Text>
-              <View style={styles.balanceDivider} />
-              <Text style={styles.balanceBreakdownText}>Earned {wallet.earnedDiamonds.toLocaleString()}</Text>
+          <SoftGradientSurface
+            colors={['#B80D48', '#D9385A']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            borderRadius={radii.xl}
+            style={styles.balanceCard}
+          >
+            <View style={styles.balanceContent}>
+              <View style={styles.balanceInfo}>
+                <View style={styles.balanceHeader}>
+                  <Text style={styles.balanceLabelText}>
+                    AVAILABLE DIAMONDS
+                  </Text>
+                </View>
+
+                <Text style={[styles.balanceAmount, tabularNums]}>
+                  {wallet.availableDiamonds.toLocaleString()}
+                </Text>
+
+                <View style={styles.balanceBreakdown}>
+                  <Text style={styles.balanceBreakdownText}>
+                    Purchased {wallet.purchasedDiamonds.toLocaleString()}
+                  </Text>
+
+                  <View style={styles.balanceDivider} />
+
+                  <Text style={styles.balanceBreakdownText}>
+                    Earned {wallet.earnedDiamonds.toLocaleString()}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.balanceDiamond}>
+                <DiamondIcon size={50} />
+              </View>
             </View>
-            {wallet.walletDebt > 0 ? <Text style={styles.debtNotice}>Wallet review in progress: {wallet.walletDebt.toLocaleString()} diamonds</Text> : <Text style={styles.balanceHint}>Diamonds are protected by Tweo's secure wallet ledger.</Text>}
+
+            {wallet.walletDebt > 0 ? (
+              <Text style={styles.debtNotice}>
+                Wallet review in progress: {wallet.walletDebt.toLocaleString()} diamonds
+              </Text>
+            ) : (
+              <Text style={styles.balanceHint}>
+                Diamonds are protected by Tweo's secure wallet ledger.
+              </Text>
+            )}
           </SoftGradientSurface>
 
-          <View style={styles.sectionHeading}><View><Text style={styles.sectionTitle}>Recharge diamonds</Text><Text style={styles.body}>Choose a Google Play package</Text></View><Gem size={22} color="#B80D48" /></View>
+          <View style={styles.sectionHeading}><View><Text style={styles.sectionTitle}>Recharge diamonds</Text><Text style={styles.body}>Choose a Google Play package</Text></View><DiamondIcon size={50} /></View>
           {packagesQuery.isLoading ? <ActivityIndicator color="#B80D48" /> : packagesQuery.isError ? <Text style={styles.errorText}>{getErrorMessage(packagesQuery.error)}</Text> : (
             <View style={styles.packageGrid}>
               {(packagesQuery.data?.packages ?? []).map((pack, index) => {
@@ -178,11 +216,17 @@ export default function DiamondWalletScreen() {
                 return (
                   <Pressable key={pack.id} onPress={() => void buyPackage(pack.productId)} disabled={!connected || !storeProduct || Boolean(wallet.walletDebt)} accessibilityRole="button" style={({ pressed }) => [styles.packageCard, featured && styles.packageFeatured, pressed && styles.pressed, (!connected || !storeProduct || wallet.walletDebt > 0) && styles.disabled]}>
                     {featured ? <View style={styles.popularTag}><Text style={styles.popularText}>POPULAR</Text></View> : null}
-                    <Gem size={25} color="#B80D48" />
+                    {/* <Gem size={25} color="#B80D48" /> */}
+                    <DiamondIcon size={50} />
                     <Text style={[styles.packageAmount, tabularNums]}>{(pack.diamondAmount + pack.bonusAmount).toLocaleString()}</Text>
                     <Text style={styles.packageLabel}>diamonds</Text>
                     {pack.bonusAmount > 0 ? <Text style={styles.bonus}>+{pack.bonusAmount.toLocaleString()} bonus</Text> : <Text style={styles.packageSub}>{pack.diamondAmount.toLocaleString()} purchased</Text>}
-                    <View style={styles.pricePill}><Text style={styles.priceText}>{storeProduct?.displayPrice ?? (connected ? 'Unavailable' : 'Connecting…')}</Text></View>
+                    <View style={styles.pricePill}>
+                      <Text style={styles.priceText} numberOfLines={1}>
+                        {storeProduct?.displayPrice ||
+                          (connected ? 'Unavailable' : 'Connecting…')}
+                      </Text>
+                    </View>
                   </Pressable>
                 );
               })}
@@ -195,7 +239,7 @@ export default function DiamondWalletScreen() {
             const claimed = task.completed || task.claimsToday >= task.dailyLimit;
             return (
               <View key={task.id} style={styles.taskRow}>
-                <View style={styles.taskIcon}><Sparkles size={17} color="#B80D48" /></View>
+                <View style={styles.taskIcon}></View>
                 <View style={styles.taskCopy}><Text style={styles.taskTitle}>{task.title}</Text><Text style={styles.taskDescription}>{task.description}</Text></View>
                 <Pressable onPress={() => claimMutation.mutate(task.taskCode)} disabled={claimed || claimMutation.isPending} style={[styles.claimButton, claimed && styles.claimedButton]}>
                   {claimMutation.isPending ? <ActivityIndicator size="small" color="#B80D48" /> : <Text style={[styles.claimText, claimed && styles.claimedText]}>{claimed ? 'Claimed' : `+${task.rewardDiamonds}`}</Text>}
@@ -221,27 +265,127 @@ export default function DiamondWalletScreen() {
 }
 
 const styles = StyleSheet.create({
+  balanceCard: {
+    padding: spacing[3],
+    gap: 14,
+    borderWidth: 1,
+    borderColor: '#DB476D',
+    ...shadows.card,
+  },
+
+  balanceContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+
+  balanceInfo: {
+    flex: 1,
+    minWidth: 0,
+    gap: 5,
+  },
+
+  balanceHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+
+  balanceLabelText: {
+    ...typography.micro,
+    color: '#FFE6EF',
+    letterSpacing: 1,
+    fontWeight: fontWeights.bold,
+  },
+
+  balanceAmount: {
+    fontSize: 40,
+    lineHeight: 48,
+    fontWeight: fontWeights.extrabold,
+    color: '#FFFFFF',
+    flexShrink: 1,
+  },
+
+  balanceDiamond: {
+    width: 62,
+    height: 62,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+
+  balanceBreakdown: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+
+  balanceBreakdownText: {
+    ...typography.caption,
+    color: '#FFE6EF',
+  },
+
+  balanceDivider: {
+    width: 1,
+    height: 16,
+    backgroundColor: 'rgba(255,255,255,0.4)',
+  },
+
+  balanceHint: {
+    ...typography.micro,
+    color: '#FFE6EF',
+  },
+
+  debtNotice: {
+    ...typography.caption,
+    color: '#FFF1B8',
+  },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: layoutTokens.mobile.screenGutter, paddingTop: spacing[1], paddingBottom: spacing.compact, gap: spacing.compact },
   backBtn: { width: 42, height: 42, borderRadius: radii.md, backgroundColor: colors.bg.surface, borderWidth: 1, borderColor: colors.border.subtle, alignItems: 'center', justifyContent: 'center' },
   headerCopy: { flex: 1 }, headerTitle: { ...typography.h2, color: colors.text.primary }, headerSubtitle: { ...typography.caption, color: colors.text.secondary },
   scroll: { paddingHorizontal: layoutTokens.mobile.screenGutter, paddingBottom: spacing[6], gap: spacing[2] },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.compact, padding: spacing[3] },
   body: { ...typography.caption, color: colors.text.secondary }, sectionTitle: { ...typography.h3, color: colors.text.primary },
-  balanceCard: { padding: spacing[3], gap: 12, borderWidth: 1, borderColor: '#DB476D', ...shadows.card },
-  balanceHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }, balanceLabel: { flexDirection: 'row', alignItems: 'center', gap: 7 }, balanceLabelText: { ...typography.micro, color: '#FFE6EF', letterSpacing: 1, fontWeight: fontWeights.bold },
-  balanceAmount: { fontSize: 40, lineHeight: 47, fontWeight: fontWeights.extrabold, color: '#FFFFFF' },
-  balanceBreakdown: { flexDirection: 'row', alignItems: 'center', gap: 12 }, balanceBreakdownText: { ...typography.caption, color: '#FFE6EF' }, balanceDivider: { width: 1, height: 16, backgroundColor: 'rgba(255,255,255,0.4)' },
-  balanceHint: { ...typography.micro, color: '#FFE6EF' }, debtNotice: { ...typography.caption, color: '#FFF1B8' },
+
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing[1] },
   packageGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.compact },
   packageCard: { width: '48%', minHeight: 174, alignItems: 'center', justifyContent: 'center', gap: 5, padding: spacing.compact, backgroundColor: colors.bg.surface, borderWidth: 1, borderColor: colors.border.subtle, borderRadius: radii.lg, position: 'relative', ...shadows.card },
   packageFeatured: { borderColor: '#D9385A', backgroundColor: '#FFF7FA' }, popularTag: { position: 'absolute', top: 8, right: 8, paddingHorizontal: 7, paddingVertical: 3, backgroundColor: '#F7E6EC', borderRadius: radii.sm }, popularText: { ...typography.micro, color: '#B80D48', fontWeight: fontWeights.bold },
   packageAmount: { ...typography.h3, color: '#B80D48' }, packageLabel: { ...typography.caption, color: colors.text.secondary }, bonus: { ...typography.micro, color: '#B80D48', fontWeight: fontWeights.bold }, packageSub: { ...typography.micro, color: colors.text.muted },
-  pricePill: { minWidth: 80, alignItems: 'center', marginTop: 3, paddingHorizontal: 12, paddingVertical: 7, borderRadius: radii.md, backgroundColor: '#B80D48' }, priceText: { ...typography.label, color: '#FFFFFF' }, storeNote: { ...typography.micro, color: colors.text.muted, marginTop: -spacing[1] },
+  pricePill: {
+    width: '100%',
+    minHeight: 38,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    marginTop: 6,
+    borderRadius: 24,
+    backgroundColor: '#B80D48',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  priceText: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    textAlign: 'center',
+    includeFontPadding: false,
+  },
+  storeNote: {
+    ...typography.caption,
+    color: colors.text.secondary,
+    fontSize: 11,
+    lineHeight: 16,
+    textAlign: 'center',
+    marginTop: spacing[1],
+  },
   taskRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: spacing.compact, backgroundColor: colors.bg.surface, borderWidth: 1, borderColor: colors.border.subtle, borderRadius: radii.lg }, taskIcon: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#F7E6EC', alignItems: 'center', justifyContent: 'center' }, taskCopy: { flex: 1, gap: 2 }, taskTitle: { ...typography.label, color: colors.text.primary }, taskDescription: { ...typography.micro, color: colors.text.secondary },
   claimButton: { minWidth: 54, minHeight: 34, paddingHorizontal: 9, alignItems: 'center', justifyContent: 'center', borderRadius: radii.md, backgroundColor: '#F7E6EC' }, claimText: { ...typography.label, color: '#B80D48' }, claimedButton: { backgroundColor: colors.bg.subtle }, claimedText: { color: colors.text.muted },
   shortcutGrid: { flexDirection: 'row', gap: spacing.compact }, shortcut: { flex: 1, minHeight: 98, alignItems: 'flex-start', justifyContent: 'center', gap: 4, padding: spacing.compact, borderRadius: radii.lg, backgroundColor: colors.bg.surface, borderWidth: 1, borderColor: colors.border.subtle }, shortcutTitle: { ...typography.label, color: colors.text.primary }, shortcutSub: { ...typography.micro, color: colors.text.secondary },
   recentSection: { padding: spacing[2], gap: 6, backgroundColor: colors.bg.surface, borderWidth: 1, borderColor: colors.border.subtle, borderRadius: radii.lg }, recentHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 4 }, eyebrow: { ...typography.overline, color: colors.text.muted }, viewAll: { ...typography.caption, fontWeight: fontWeights.bold, color: '#B80D48' },
   txRow: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 9, borderTopWidth: 1, borderColor: colors.border.subtle, paddingVertical: 6 }, txIcon: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: '#F7E6EC' }, txCopy: { flex: 1 }, txDescription: { ...typography.caption, color: colors.text.primary, fontWeight: fontWeights.semibold }, txDate: { ...typography.micro, color: colors.text.muted }, txAmount: { ...typography.label, color: '#16834A', fontVariant: ['tabular-nums'] }, txDebit: { color: '#D9385A' },
   successBanner: { flexDirection: 'row', gap: 8, alignItems: 'center', padding: 11, backgroundColor: '#ECFDF3', borderRadius: radii.md }, successText: { ...typography.caption, color: '#166534', flex: 1 }, errorBanner: { flexDirection: 'row', gap: 8, alignItems: 'center', padding: 11, backgroundColor: '#FFF1F2', borderRadius: radii.md }, errorText: { ...typography.caption, color: colors.status.danger, flex: 1 }, retry: { paddingHorizontal: 18, paddingVertical: 10, backgroundColor: '#B80D48', borderRadius: radii.md }, retryText: { ...typography.label, color: '#FFFFFF' }, disabled: { opacity: 0.5 }, pressed: { opacity: motion.pressFeedback.opacity },
+
 });

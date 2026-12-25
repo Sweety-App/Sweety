@@ -2,11 +2,12 @@ import React from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Gem, Image as ImageIcon, Lock } from 'lucide-react-native';
+import { Check, Image as ImageIcon, Lock } from 'lucide-react-native';
 import { RoomBackgroundVisual } from '@/constants/backgrounds';
 import { api, getErrorMessage } from '@/services/api';
 import { brandColors, fontWeights, radii, stageColors } from '@/theme';
 import type { RoomBackgroundCatalogItem } from '@/types/api';
+import DiamondIcon from '../icons/DiamondIcon';
 
 export function LiveRoomBackgroundPicker({
   sessionId,
@@ -52,7 +53,7 @@ export function LiveRoomBackgroundPicker({
           onPress={() => router.push({ pathname: '/backgrounds', params: { sessionId } })}
           style={styles.storeLink}
         >
-          <Gem size={12} color="#BAE6FD" />
+          <DiamondIcon size={20} />
           <Text style={styles.storeLinkText}>Store / Unlock</Text>
         </Pressable>
       </View>

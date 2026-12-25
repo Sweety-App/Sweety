@@ -1,9 +1,10 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { CheckCircle2, Gem, Gift, Image as ImageIcon, Sparkles } from 'lucide-react-native';
+import { CheckCircle2, Gift, Image as ImageIcon, Sparkles } from 'lucide-react-native';
 import { brandColors, colors, fontWeights, radii, shadows, spacing, tabularNums } from '@/theme';
 import type { WalletSummary } from '@/types/api';
+import DiamondIcon from '../icons/DiamondIcon';
 
 export function WalletStatsAndShortcuts({ wallet }: { wallet?: WalletSummary }) {
   const router = useRouter();
@@ -79,7 +80,7 @@ export function WalletStatsAndShortcuts({ wallet }: { wallet?: WalletSummary }) 
         <Text style={styles.earnText}>
           Complete Daily Tasks & Milestones to earn bonus diamonds and free gifts without spending.
         </Text>
-        <Gem size={14} color="#0284C7" />
+        <DiamondIcon size={20} />
       </View>
     </View>
   );

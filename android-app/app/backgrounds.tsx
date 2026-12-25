@@ -11,7 +11,7 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, CheckCircle2, Gem, Lock, Sparkles, WifiOff } from 'lucide-react-native';
+import { ArrowLeft, CheckCircle2, Lock, Sparkles, WifiOff } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { RoomBackgroundVisual } from '@/constants/backgrounds';
@@ -29,6 +29,7 @@ import {
   typography,
 } from '@/theme';
 import type { RoomBackgroundCatalogItem } from '@/types/api';
+import DiamondIcon from '@/components/icons/DiamondIcon';
 
 export default function RoomBackgroundsScreen() {
   const router = useRouter();
@@ -99,7 +100,7 @@ export default function RoomBackgroundsScreen() {
 
   const canApplyLive = Boolean(
     activeRoom &&
-      (activeRoom.role === 'host' || activeRoom.role === 'moderator'),
+    (activeRoom.role === 'host' || activeRoom.role === 'moderator'),
   );
 
   const renderCard = (item: RoomBackgroundCatalogItem) => {
@@ -162,7 +163,7 @@ export default function RoomBackgroundsScreen() {
                 ) : (
                   <>
                     <Lock size={14} color="#FFFFFF" />
-                    <Gem size={14} color="#FDE047" />
+                    <DiamondIcon size={20} />
                     <Text style={styles.buyBtnText}>Unlock · {item.priceDiamonds}</Text>
                   </>
                 )}
@@ -192,7 +193,7 @@ export default function RoomBackgroundsScreen() {
           <Text style={styles.headerSub}>Unlock permanently with diamonds & customize stages</Text>
         </View>
         <Pressable onPress={() => router.push('/wallet')} style={styles.walletPill}>
-          <Gem size={14} color={brandColors.primary} />
+          <DiamondIcon size={20} />
           <Text style={[styles.walletPillText, tabularNums]}>{availableDiamonds.toLocaleString()}</Text>
         </Pressable>
       </View>

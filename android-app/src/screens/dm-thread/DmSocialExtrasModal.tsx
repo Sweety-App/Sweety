@@ -10,11 +10,12 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Flame, Gamepad2, Gem, Gift, Grid2x2, Target, TrendingUp, X } from 'lucide-react-native';
+import { Flame, Gamepad2, Gift, Grid2x2, Target, TrendingUp, X } from 'lucide-react-native';
 import { GiftArtwork } from '@/components/tweo';
 import { api, getErrorMessage } from '@/services/api';
 import { brandColors, colors, fontWeights, radii, tabularNums } from '@/theme';
 import type { GameCode, GiftCatalogItem } from '@/types/api';
+import DiamondIcon from '@/components/icons/DiamondIcon';
 
 function makeKey(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -198,7 +199,7 @@ export function DmSocialExtrasModal({
                     <Text style={styles.rowSub}>{g.desc}</Text>
                   </View>
                   <View style={styles.sendBtn}>
-                    <Gem size={12} color="#FFFFFF" />
+                    <DiamondIcon size={20} />
                     <Text style={styles.sendText}>Invite</Text>
                   </View>
                 </Pressable>

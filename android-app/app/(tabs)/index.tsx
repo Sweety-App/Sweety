@@ -55,6 +55,7 @@ import type {
   GameCode,
   SpaceSummary,
 } from '@/types/api';
+import DiamondBalance from '@/components/icons/DiamondBalance';
 
 type RoomCategoryTab = 'recommended' | 'popular' | 'trending' | 'friends' | 'recent';
 
@@ -107,37 +108,37 @@ const FALLBACK_GAMES: Array<{
   description: string;
   accentColor: string;
 }> = [
-  {
-    code: 'truth_or_dare',
-    name: 'Truth or Dare',
-    description: 'Icebreakers & bold dares',
-    accentColor: '#E11D48',
-  },
-  {
-    code: 'ludo',
-    name: 'Ludo',
-    description: 'Race 2 tokens home',
-    accentColor: '#D97706',
-  },
-  {
-    code: 'dominoes',
-    name: 'Dominoes',
-    description: 'Classic tile strategy',
-    accentColor: '#2563EB',
-  },
-  {
-    code: 'carrom',
-    name: 'Carrom',
-    description: 'Pocket strike showdown',
-    accentColor: '#16A34A',
-  },
-  {
-    code: 'snakes_and_ladders',
-    name: 'Snakes & Ladders',
-    description: 'Climb fast to 36',
-    accentColor: '#7C3AED',
-  },
-];
+    {
+      code: 'truth_or_dare',
+      name: 'Truth or Dare',
+      description: 'Icebreakers & bold dares',
+      accentColor: '#E11D48',
+    },
+    {
+      code: 'ludo',
+      name: 'Ludo',
+      description: 'Race 2 tokens home',
+      accentColor: '#D97706',
+    },
+    {
+      code: 'dominoes',
+      name: 'Dominoes',
+      description: 'Classic tile strategy',
+      accentColor: '#2563EB',
+    },
+    {
+      code: 'carrom',
+      name: 'Carrom',
+      description: 'Pocket strike showdown',
+      accentColor: '#16A34A',
+    },
+    {
+      code: 'snakes_and_ladders',
+      name: 'Snakes & Ladders',
+      description: 'Climb fast to 36',
+      accentColor: '#7C3AED',
+    },
+  ];
 
 function renderGameGlyph(code: GameCode) {
   switch (code) {
@@ -531,7 +532,7 @@ export default function HomeScreen() {
             colors={gradients.heroBerry.colors}
             start={gradients.heroBerry.start}
             end={gradients.heroBerry.end}
-            borderRadius={radii.full}
+            borderRadius={radii.md}
             style={styles.joinRoomBtn}
           >
             <Headphones size={13} color="#FFFFFF" />
@@ -760,7 +761,7 @@ export default function HomeScreen() {
             <Search size={18} color="#FFF9FB" />
           </Pressable>
 
-          <CoinBalancePill
+          <DiamondBalance
             balance={user?.coinBalance ?? 0}
             tone="stage"
             compact

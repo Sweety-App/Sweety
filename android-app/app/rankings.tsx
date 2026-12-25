@@ -11,12 +11,13 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Award, Crown, Gem, Radio, Users } from 'lucide-react-native';
+import { ArrowLeft, Award, Crown, Radio, Users } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AvatarWithPresence, StateView } from '@/components/tweo';
 import { api, getErrorMessage } from '@/services/api';
 import { tabularNums } from '@/theme';
 import type { RankedRoomItem, RankedUserItem, RankingPeriod } from '@/types/api';
+import DiamondIcon from '@/components/icons/DiamondIcon';
 
 const PERIODS: Array<{ key: RankingPeriod; label: string }> = [
   { key: 'weekly', label: 'Weekly' },
@@ -83,9 +84,9 @@ export default function RankingsScreen() {
       onPress={() =>
         item.activeSessionId
           ? router.push({
-              pathname: '/room/preview',
-              params: { sessionId: item.activeSessionId, spaceId: item.spaceId },
-            })
+            pathname: '/room/preview',
+            params: { sessionId: item.activeSessionId, spaceId: item.spaceId },
+          })
           : router.push({ pathname: '/party/[spaceId]', params: { spaceId: item.spaceId } })
       }
       style={({ pressed }) => [styles.rowCard, pressed && styles.pressed]}
@@ -106,7 +107,7 @@ export default function RankingsScreen() {
         </Text>
       </View>
       <View style={styles.scoreBadge}>
-        <Gem size={13} color="#FDE047" />
+        <DiamondIcon size={20} />
         <Text style={[styles.scoreText, tabularNums]}>{item.score.toLocaleString()}</Text>
       </View>
     </Pressable>

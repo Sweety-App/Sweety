@@ -577,7 +577,8 @@ const styles = StyleSheet.create({
   },
   detailDesc: {
     ...typography.body,
-    color: colors.text.secondary,
+    color: "white",
+
   },
   detailBox: {
     backgroundColor: colors.bg.canvas,

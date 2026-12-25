@@ -17,7 +17,7 @@ import {
   CheckCircle2,
   Edit3,
   Gamepad2,
-  Gem,
+
   Gift,
   Heart,
   Image as ImageIcon,
@@ -26,6 +26,7 @@ import {
   Sparkles,
   Trophy,
   Users,
+  Wallet,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
@@ -45,6 +46,7 @@ import {
   tabularNums,
   typography,
 } from '@/theme';
+import DiamondIcon from '@/components/icons/DiamondIcon';
 
 type ProfileTab = 'moments' | 'gifts' | 'achievements' | 'info';
 
@@ -181,7 +183,7 @@ export default function ProfileTabScreen() {
       badge: null,
       bg: '#E0F2FE',
       color: '#0284C7',
-      Icon: Gem,
+      Icon: Wallet,
     },
     {
       key: 'gifts',
@@ -356,14 +358,14 @@ export default function ProfileTabScreen() {
         >
           <View style={styles.walletTop}>
             <View style={styles.walletLabelRow}>
-              <Gem size={16} color="#BAE6FD" />
+              <DiamondIcon size={20} />
               <Text style={styles.walletLabel}>Diamond Wallet</Text>
             </View>
             <Pressable
               onPress={() => router.push('/tasks')}
               style={({ pressed }) => [styles.taskQuickPill, pressed && styles.pressed]}
             >
-              <Sparkles size={12} color="#FDE047" />
+              {/* <Sparkles size={12} color="#FDE047" /> */}
               <Text style={styles.taskQuickText}>
                 {claimableCount > 0 ? `Claim (${claimableCount})` : 'Earn Diamonds'}
               </Text>
@@ -786,11 +788,14 @@ const styles = StyleSheet.create({
     padding: 12,
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 10,
+    gap: 8,
     ...shadows.card,
   },
+
   gridItem: {
-    width: '22.8%',
+    width: '21%',
+    flexGrow: 0,
+    flexShrink: 0,
     alignItems: 'center',
     gap: 5,
     paddingVertical: 6,
