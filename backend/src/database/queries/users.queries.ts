@@ -23,6 +23,7 @@ import {
   query,
   withTransaction,
 } from '../connection/pool.js';
+import { recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries.js';
 
 interface UserMeRow {
   id: string;
@@ -41,6 +42,8 @@ interface UserMeRow {
   profile_photo_url: string | null;
   role: 'user' | 'moderator' | 'admin';
   coin_balance: number;
+  followers_count?: number;
+  following_count?: number;
 }
 
 export function toUserMeDto(row: UserMeRow): UserMe {
@@ -59,6 +62,8 @@ export function toUserMeDto(row: UserMeRow): UserMe {
     role: row.role ?? 'user',
     status: row.status,
     coinBalance: row.coin_balance,
+    followersCount: row.followers_count ?? 0,
+    followingCount: row.following_count ?? 0,
     profileCompleted: row.profile_completed,
     createdAt: row.created_at.toISOString(),
   };
@@ -83,7 +88,9 @@ export async function getUserMe(db: SqlExecutor, userId: string): Promise<UserMe
        up.bio,
        up.avatar_id,
        up.profile_photo_url,
-       wa.coin_balance
+       wa.coin_balance,
+       (SELECT COUNT(*)::INT FROM user_follows WHERE followed_user_id = u.id) AS followers_count,
+       (SELECT COUNT(*)::INT FROM user_follows WHERE follower_user_id = u.id) AS following_count
      FROM users u
      JOIN user_profiles up ON up.user_id = u.id
      JOIN wallet_accounts wa ON wa.user_id = u.id
@@ -189,6 +196,13 @@ export async function updateMyProfile(
         [nextDisplayName, nextBio, nextAvatarId, userId],
       );
 
+      await recordVerifiedActivityEventTx(client, {
+        userId,
+        eventType: 'FIRST_DAY_COMPLETED',
+        idempotencyKey: `first_day:${userId}`,
+        payload: { source: 'profile_completed' },
+      });
+
       const nextMe = await getUserMe(client, userId);
       if (!nextMe) {
         throw new AppError(404, 'USER_NOT_FOUND', 'User profile not found.');
@@ -216,6 +230,13 @@ interface PublicProfileRow {
   room_invite_policy: PrivacySettings['roomInvitePolicy'];
   show_active_status: boolean;
   friend_count: number;
+  followers_count?: number;
+  following_count?: number;
+  is_following?: boolean;
+  cf_score?: number | null;
+  cf_level?: number | null;
+  cf_level_name?: string | null;
+  cf_badge_color?: string | null;
   viewer_blocked_target: boolean;
   target_blocked_viewer: boolean;
   is_friend: boolean;
@@ -246,6 +267,15 @@ export async function getPublicUserProfile(
          FROM friendships f
          WHERE f.user_low_id = u.id OR f.user_high_id = u.id
        ) AS friend_count,
+       (SELECT COUNT(*)::INT FROM user_follows WHERE followed_user_id = u.id) AS followers_count,
+       (SELECT COUNT(*)::INT FROM user_follows WHERE follower_user_id = u.id) AS following_count,
+       EXISTS (
+         SELECT 1 FROM user_follows uf WHERE uf.follower_user_id = $1 AND uf.followed_user_id = u.id
+       ) AS is_following,
+       cfs.score AS cf_score,
+       cfs.level AS cf_level,
+       cfl.level_name AS cf_level_name,
+       cfl.badge_color AS cf_badge_color,
        EXISTS (
          SELECT 1 FROM user_blocks b
          WHERE b.blocker_user_id = $1 AND b.blocked_user_id = u.id
@@ -314,6 +344,9 @@ export async function getPublicUserProfile(
        ) AS active_room_id
      FROM users u
      JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN close_friend_scores cfs
+       ON cfs.user_low_id = LEAST($1::UUID, u.id) AND cfs.user_high_id = GREATEST($1::UUID, u.id)
+     LEFT JOIN close_friend_levels cfl ON cfl.level = cfs.level
      WHERE u.id = $2
        AND u.status = 'active'
        AND (u.id = $1 OR u.profile_completed = TRUE)`,
@@ -355,6 +388,19 @@ export async function getPublicUserProfile(
     avatarId: isBlocked ? DEFAULT_AVATAR_ID : resolveAvatarId(row.avatar_id),
     createdAt: row.created_at.toISOString(),
     friendCount: isBlocked ? 0 : row.friend_count,
+    followersCount: isBlocked ? 0 : (row.followers_count ?? 0),
+    followingCount: isBlocked ? 0 : (row.following_count ?? 0),
+    isFollowing: isBlocked ? false : Boolean(row.is_following),
+    ...(!isBlocked && !isSelf && row.cf_level
+      ? {
+        closeFriend: {
+          score: row.cf_score ?? 0,
+          level: row.cf_level,
+          levelName: row.cf_level_name ?? 'New Connection',
+          badgeColor: row.cf_badge_color ?? '#9C8894',
+        },
+      }
+      : {}),
     relationship,
     ...(friendRequestId ? { friendRequestId } : {}),
     ...(isBlocked ? { blockedByViewer: row.viewer_blocked_target } : {}),
@@ -659,10 +705,16 @@ export async function listDiscoveryPeople(
   if (tab === 'online') {
     conditions.push(activeSubquery);
   } else if (tab === 'following') {
-    conditions.push(`EXISTS (
-      SELECT 1 FROM friendships f
-      WHERE f.user_low_id = LEAST($1::UUID, u.id)
-        AND f.user_high_id = GREATEST($1::UUID, u.id)
+    conditions.push(`(
+      EXISTS (
+        SELECT 1 FROM friendships f
+        WHERE f.user_low_id = LEAST($1::UUID, u.id)
+          AND f.user_high_id = GREATEST($1::UUID, u.id)
+      )
+      OR EXISTS (
+        SELECT 1 FROM user_follows uf
+        WHERE uf.follower_user_id = $1 AND uf.followed_user_id = u.id
+      )
     )`);
   } else if (tab === 'suggested') {
     conditions.push(`NOT EXISTS (

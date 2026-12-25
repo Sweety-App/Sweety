@@ -15,9 +15,10 @@ import { useIAP, type Purchase, type Product } from 'expo-iap';
 import { ArrowLeft, CheckCircle2, ChevronRight, Clock3, Gem, Gift, History, Sparkles, WifiOff } from 'lucide-react-native';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import { WalletStatsAndShortcuts } from '@/components/wallet/WalletStatsAndShortcuts';
 import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
-import { colors, fontWeights, gradients, iconTokens, layoutTokens, motion, radii, shadows, spacing, tabularNums, typography } from '@/theme';
+import { colors, fontWeights, iconTokens, layoutTokens, motion, radii, shadows, spacing, tabularNums, typography } from '@/theme';
 
 export default function DiamondWalletScreen() {
   const router = useRouter();
@@ -135,7 +136,7 @@ export default function DiamondWalletScreen() {
     <StudioBackdrop>
       <StatusBar style="dark" />
       <View style={styles.header}>
-        <Pressable onPress={() => router.canGoBack() ? router.back() : router.replace('/(tabs)/mine')} accessibilityRole="button" accessibilityLabel="Back" style={styles.backBtn}>
+        <Pressable onPress={() => router.canGoBack() ? router.back() : router.replace('/(tabs)/profile')} accessibilityRole="button" accessibilityLabel="Back" style={styles.backBtn}>
           <ArrowLeft size={20} strokeWidth={iconTokens.strokeWidth} color={colors.text.primary} />
         </Pressable>
         <View style={styles.headerCopy}>
@@ -212,6 +213,7 @@ export default function DiamondWalletScreen() {
             <View style={styles.recentHeading}><Text style={styles.eyebrow}>RECENT ACTIVITY</Text><Pressable onPress={() => router.push('/wallet/transactions')}><Text style={styles.viewAll}>View all</Text></Pressable></View>
             {historyPreviewQuery.isLoading ? <ActivityIndicator color="#B80D48" /> : recent.length ? recent.map((tx) => <Pressable key={tx.id} onPress={() => router.push(`/wallet/transactions?txId=${tx.id}` as never)} style={styles.txRow}><View style={styles.txIcon}><Clock3 size={15} color="#B80D48" /></View><View style={styles.txCopy}><Text numberOfLines={1} style={styles.txDescription}>{tx.description}</Text><Text style={styles.txDate}>{new Date(tx.createdAt).toLocaleDateString()}</Text></View><Text style={[styles.txAmount, tx.delta < 0 && styles.txDebit]}>{tx.delta > 0 ? '+' : ''}{tx.delta.toLocaleString()}</Text><ChevronRight size={15} color={colors.text.muted} /></Pressable>) : <Text style={styles.body}>No wallet activity yet.</Text>}
           </View>
+          <WalletStatsAndShortcuts wallet={wallet} />
         </ScrollView>
       )}
     </StudioBackdrop>

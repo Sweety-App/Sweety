@@ -9,6 +9,8 @@ import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import { okResponse, sendCreated } from '../room2/response.js';
 import { SESSION_ROLES } from '../room2/room2.types.js';
 import type { SessionsService } from './sessions.service.js';
+import { recordSessionSpeakerHeartbeat } from '../tasks/tasks.queries.js';
+import { recordCloseFriendSignal } from '../social/close-friends.service.js';
 import { RedisProvider } from '../../providers/redis.provider.js';
 
 const spaceIdParamSchema = z.object({ spaceId: z.string().uuid('Invalid Space ID.') });
@@ -166,7 +168,7 @@ export function registerSessionRoutes(
   app.post(
     '/api/v1/sessions/:sessionId/join',
     { preHandler: requireUserAuth },
-    async (request, reply) => {
+    async (request) => {
       const startedAt = performance.now();
       const requestId = request.id;
 
@@ -285,6 +287,30 @@ export function registerSessionRoutes(
     }
   );
 
+
+  app.post('/api/v1/sessions/:sessionId/speaker-heartbeat', { preHandler: requireUserAuth }, async (request) => {
+    const { sessionId } = sessionIdParamSchema.parse(request.params);
+    const userId = request.authUser!.userId;
+    const heartbeat = await recordSessionSpeakerHeartbeat(pool, sessionId, userId);
+
+    // Record mutual co-presence progress for active speakers & room peers in 5-min windows
+    const detail = await sessionsService.getSession(sessionId, userId).catch(() => null);
+    if (detail) {
+      const bucket = Math.floor(Date.now() / 300_000);
+      for (const peer of detail.participants.slice(0, 12)) {
+        if (peer.userId === userId) continue;
+        await recordCloseFriendSignal(pool, {
+          actorUserId: userId,
+          targetUserId: peer.userId,
+          signalType: heartbeat.deltaSeconds > 0 ? 'voice_interaction' : 'voice_co_presence',
+          dedupKey: `hb:${sessionId}:${bucket}`,
+          metadata: { sessionId },
+        }).catch(() => {});
+      }
+    }
+
+    return okResponse('Speaker heartbeat recorded.', heartbeat);
+  });
 
   app.post('/api/v1/sessions/:sessionId/leave', { preHandler: requireUserAuth }, async (request) => {
     const { sessionId } = sessionIdParamSchema.parse(request.params);

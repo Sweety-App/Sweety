@@ -13,7 +13,6 @@ import {
 } from '../connection/pool.js';
 import {
   generateOpaqueParticipantIdentity,
-  hasBlockedRelationship,
 } from './room-helpers.js';
 import { getSpaceMembershipRow } from './spaces.queries.js';
 import {
@@ -28,6 +27,8 @@ import {
   assertSpacePermission,
   combineSpaceAndSessionPermissions,
 } from '../../modules/room2/permissions.service.js';
+import { syncSpeakerSegmentStateTx, recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries.js';
+import { recordCloseFriendSignalTx } from '../../modules/social/close-friends.service.js';
 import type {
   SessionConnectionState,
   SessionParticipantItem,
@@ -79,6 +80,7 @@ interface SessionRow {
   max_participants: number;
   host_leave_policy: HostLeavePolicy;
   participant_count: number;
+  background_code?: string;
   version: string | number;
   started_at: Date | null;
   live_at: Date | null;
@@ -103,6 +105,7 @@ function toSessionSummary(r: SessionRow): VoiceSessionSummary {
     hostLeavePolicy: r.host_leave_policy,
     participantCount: r.participant_count,
     speakerCount: Number(r.speaker_count ?? 0),
+    backgroundCode: r.background_code ?? 'bg_free_01',
     version: Number(r.version ?? 1),
     startedAt: r.started_at ? r.started_at.toISOString() : null,
     liveAt: r.live_at ? r.live_at.toISOString() : null,
@@ -150,7 +153,7 @@ export async function getSessionDetail(
   >(
     `SELECT vs.id, vs.space_id, vs.legacy_room_id, vs.title, vs.status, vs.livekit_room_name,
             vs.host_user_id, vs.started_by_user_id, vs.max_speakers, vs.max_participants,
-            vs.host_leave_policy, vs.participant_count, vs.version, vs.started_at, vs.live_at,
+            vs.host_leave_policy, vs.participant_count, vs.background_code, vs.version, vs.started_at, vs.live_at,
             vs.last_activity_at, vs.ended_at, vs.created_at,
             (SELECT COUNT(*)::INT FROM session_seats ss WHERE ss.session_id = vs.id AND ss.occupant_user_id IS NOT NULL) AS speaker_count,
             sp.name AS space_name, sp.space_type, sp.visibility AS space_visibility,
@@ -448,6 +451,19 @@ export async function startVoiceSessionTx(
       );
       const hostPartId = partRes.rows[0]!.id;
 
+      await syncSpeakerSegmentStateTx(client, {
+        sessionId,
+        userId: input.starterUserId,
+        role: 'HOST',
+        shouldCountActiveSpeaker: true,
+      });
+      await recordVerifiedActivityEventTx(client, {
+        userId: input.starterUserId,
+        eventType: 'FIRST_DAY_COMPLETED',
+        idempotencyKey: `first_day:${input.starterUserId}`,
+        payload: { source: 'session_started', sessionId },
+      });
+
       await client.query(
         `UPDATE session_seats
          SET occupant_user_id = $2, occupant_participant_id = $3, assigned_at = now(), updated_at = now()
@@ -558,7 +574,7 @@ export async function listSpaceSessions(
   const res = await db.query<SessionRow>(
     `SELECT vs.id, vs.space_id, vs.legacy_room_id, vs.title, vs.status, vs.livekit_room_name,
             vs.host_user_id, vs.started_by_user_id, vs.max_speakers, vs.max_participants,
-            vs.host_leave_policy, vs.participant_count, vs.version, vs.started_at, vs.live_at,
+            vs.host_leave_policy, vs.participant_count, vs.background_code, vs.version, vs.started_at, vs.live_at,
             vs.last_activity_at, vs.ended_at, vs.created_at,
             (SELECT COUNT(*)::INT FROM session_seats ss WHERE ss.session_id = vs.id AND ss.occupant_user_id IS NOT NULL) AS speaker_count
      FROM voice_sessions vs
@@ -924,6 +940,37 @@ export async function joinVoiceSession(
              AND occupant_user_id IS NULL`,
           [sessionId, userId, partId],
         );
+        await syncSpeakerSegmentStateTx(client, {
+          sessionId,
+          userId,
+          role: 'HOST',
+          shouldCountActiveSpeaker: true,
+        });
+      } else {
+        await syncSpeakerSegmentStateTx(client, {
+          sessionId,
+          userId,
+          role: assignedRole,
+          shouldCountActiveSpeaker: false,
+        });
+      }
+
+      // Award mutual Close Friend co-presence signal when joining with friends/peers (5-min window dedup)
+      const peersRes = await client.query<{ user_id: string }>(
+        `SELECT user_id FROM session_participants
+         WHERE session_id = $1 AND user_id <> $2 AND ${ACTIVE_SESSION_PREDICATE}
+         LIMIT 12`,
+        [sessionId, userId],
+      );
+      const coBucket = Math.floor(Date.now() / 300_000);
+      for (const peer of peersRes.rows) {
+        await recordCloseFriendSignalTx(client, {
+          actorUserId: userId,
+          targetUserId: peer.user_id,
+          signalType: 'voice_co_presence',
+          dedupKey: `vc:${sessionId}:${coBucket}`,
+          metadata: { sessionId },
+        });
       }
 
       // 9. Move session to LIVE.
@@ -1153,6 +1200,13 @@ export async function leaveVoiceSession(
        WHERE id = $1`,
       [part.id],
     );
+
+    await syncSpeakerSegmentStateTx(client, {
+      sessionId,
+      userId,
+      role: part.role,
+      shouldCountActiveSpeaker: false,
+    });
 
     await client.query(
       `UPDATE session_seats
@@ -1455,6 +1509,18 @@ export async function endVoiceSession(
        WHERE session_id = $1 AND left_at IS NULL`,
       [sessionId],
     );
+    const endingParts = await client.query<{ user_id: string; role: string }>(
+      `SELECT user_id, role FROM speaker_time_segments WHERE session_id = $1 AND status = 'active'`,
+      [sessionId],
+    );
+    for (const seg of endingParts.rows) {
+      await syncSpeakerSegmentStateTx(client, {
+        sessionId,
+        userId: seg.user_id,
+        role: seg.role,
+        shouldCountActiveSpeaker: false,
+      });
+    }
     await client.query(
       `UPDATE session_seats
        SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
@@ -1719,6 +1785,13 @@ export async function mutateSessionParticipantRoleTx(
       [target.id, input.nextRole, nextMuted, input.actorUserId],
     );
 
+    await syncSpeakerSegmentStateTx(client, {
+      sessionId: input.sessionId,
+      userId: input.targetUserId,
+      role: input.nextRole,
+      shouldCountActiveSpeaker: input.nextRole !== 'LISTENER' && !nextMuted,
+    });
+
     const version = await bumpSessionVersionTx(client, input.sessionId);
     const evtName =
       input.nextRole === 'HOST'
@@ -1883,6 +1956,13 @@ export async function setSessionParticipantMute(
       target.id,
       input.muted,
     ]);
+
+    await syncSpeakerSegmentStateTx(client, {
+      sessionId: input.sessionId,
+      userId: input.targetUserId,
+      role: target.role,
+      shouldCountActiveSpeaker: target.role !== 'LISTENER' && !input.muted,
+    });
     const version = await bumpSessionVersionTx(client, input.sessionId);
     const evtName = input.muted ? 'session.participant.muted' : 'session.participant.unmuted';
     const evtId = await recordSessionEventTx(client, {

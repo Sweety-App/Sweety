@@ -5,6 +5,7 @@ import {
   Modal,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -39,9 +40,12 @@ import type { WalletTransaction } from '@/types/api';
 
 const FILTERS = [
   { key: 'all', label: 'All' },
-  { key: 'diamond_purchase', label: 'Purchases' },
-  { key: 'task_reward', label: 'Rewards' },
+  { key: 'diamond_purchase', label: 'Recharges' },
+  { key: 'task_reward', label: 'Tasks' },
+  { key: 'milestone_reward', label: 'Milestones' },
+  { key: 'gift_purchase', label: 'Gift Bag' },
   { key: 'gift_sent', label: 'Gifts' },
+  { key: 'background_purchase', label: 'Backgrounds' },
   { key: 'refund', label: 'Refunds' },
 ] as const;
 
@@ -141,25 +145,31 @@ export default function TransactionHistoryScreen() {
         </View>
       </View>
 
-      <View style={styles.filterBar}>
-        {FILTERS.map((f) => {
-          const active = f.key === filter;
-          return (
-            <Pressable
-              key={f.key}
-              onPress={() => setFilter(f.key)}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: active }}
-              style={({ pressed }) => [
-                styles.filterPill,
-                active && styles.filterPillActive,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={[styles.filterText, active && styles.filterTextActive]}>{f.label}</Text>
-            </Pressable>
-          );
-        })}
+      <View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterBar}
+        >
+          {FILTERS.map((f) => {
+            const active = f.key === filter;
+            return (
+              <Pressable
+                key={f.key}
+                onPress={() => setFilter(f.key)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                style={({ pressed }) => [
+                  styles.filterPill,
+                  active && styles.filterPillActive,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={[styles.filterText, active && styles.filterTextActive]}>{f.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
       </View>
 
       {txQuery.isPending ? (

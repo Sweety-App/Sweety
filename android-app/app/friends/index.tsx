@@ -4,6 +4,7 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
+  Share,
   StyleSheet,
   Text,
   View,
@@ -16,7 +17,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { ArrowLeft, MessageSquare, UserMinus, Users } from 'lucide-react-native';
+import { ArrowLeft, Heart, MessageSquare, Share2, UserMinus, UserPlus, Users } from 'lucide-react-native';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import {
   ConfirmSheet,
@@ -31,6 +32,7 @@ import { api, getErrorMessage } from '@/services/api';
 import {
   brandColors,
   colors,
+  fontWeights,
   iconTokens,
   layoutTokens,
   motion,
@@ -65,6 +67,54 @@ export default function FriendsListScreen() {
     queryFn: () => api.listIncomingFriendRequests({ limit: 50 }),
     staleTime: 20_000,
   });
+
+  const cleanSearch = filter.trim();
+  const directorySearchQuery = useQuery({
+    queryKey: ['friends', 'directory-search', cleanSearch],
+    queryFn: () => api.searchUsers({ q: cleanSearch, limit: 12 }),
+    enabled: cleanSearch.length >= 2,
+    staleTime: 15_000,
+  });
+
+  const addFriendMutation = useMutation({
+    mutationFn: (targetUserId: string) => api.sendFriendRequest(targetUserId),
+    onSuccess: () => {
+      setActionError(null);
+      setActionSuccess('Friend request sent.');
+      void queryClient.invalidateQueries({ queryKey: ['friends'] });
+      void directorySearchQuery.refetch();
+    },
+    onError: (e) => setActionError(getErrorMessage(e)),
+  });
+
+  const followUserMutation = useMutation({
+    mutationFn: (targetUserId: string) => api.followUser(targetUserId),
+    onSuccess: () => {
+      setActionError(null);
+      setActionSuccess('Following user.');
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+    },
+    onError: (e) => setActionError(getErrorMessage(e)),
+  });
+
+  const handleShareInvite = async () => {
+    try {
+      const result = await Share.share({
+        message: 'Join me on Tweo for live voice lounges, Close Friends, and multiplayer games!',
+      });
+      if (result.action !== Share.dismissedAction) {
+        await api.recordShareAction({
+          targetType: 'app',
+          channel: 'system_share',
+          idempotencyKey: `share-app-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        });
+        void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+        setActionSuccess('Invite shared!');
+      }
+    } catch {
+      // ignore cancel
+    }
+  };
 
   const openThreadMutation = useMutation({
     mutationFn: async (recipientId: string) => {
@@ -234,10 +284,63 @@ export default function FriendsListScreen() {
         <SearchBar
           value={filter}
           onChangeText={setFilter}
-          placeholder="Filter friends..."
+          placeholder="Filter friends or type 2+ chars to find people..."
           onClear={() => setFilter('')}
         />
+        <View style={styles.quickActionPills}>
+          <Pressable
+            onPress={() => router.push('/close-friends')}
+            style={({ pressed }) => [styles.topChipBtn, pressed && styles.pressed]}
+          >
+            <Heart size={13} color={brandColors.primary} />
+            <Text style={styles.topChipText}>Close Friends</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => void handleShareInvite()}
+            style={({ pressed }) => [styles.topChipBtn, pressed && styles.pressed]}
+          >
+            <Share2 size={13} color={brandColors.primary} />
+            <Text style={styles.topChipText}>Invite Friends</Text>
+          </Pressable>
+        </View>
       </View>
+
+      {cleanSearch.length >= 2 && (directorySearchQuery.data?.users.length ?? 0) > 0 ? (
+        <View style={styles.searchResultsPanel}>
+          <Text style={styles.searchResultsLabel}>Find People on Tweo</Text>
+          {directorySearchQuery.data!.users
+            .filter((u) => u.relationship !== 'friends' && u.relationship !== 'self')
+            .slice(0, 5)
+            .map((u) => (
+              <View key={u.id} style={styles.searchPersonRow}>
+                <UserListItem
+                  displayName={u.displayName}
+                  username={u.username}
+                  avatarId={u.avatarId}
+                  onPress={() => router.push({ pathname: '/users/[id]', params: { id: u.id } })}
+                  rightSlot={
+                    <View style={styles.actions}>
+                      <Pressable
+                        onPress={() => followUserMutation.mutate(u.id)}
+                        style={styles.followMiniBtn}
+                      >
+                        <Text style={styles.followMiniText}>Follow</Text>
+                      </Pressable>
+                      {u.relationship === 'none' ? (
+                        <Pressable
+                          onPress={() => addFriendMutation.mutate(u.id)}
+                          style={styles.addMiniBtn}
+                        >
+                          <UserPlus size={14} color="#FFFFFF" />
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  }
+                />
+              </View>
+            ))}
+        </View>
+      ) : null}
 
       {actionError ? (
         <View style={styles.bannerWrap}>
@@ -430,6 +533,68 @@ const styles = StyleSheet.create({
   },
   emptyGrow: {
     flexGrow: 1,
+    justifyContent: 'center',
+  },
+  quickActionPills: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 8,
+  },
+  topChipBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    borderRadius: radii.full,
+    backgroundColor: brandColors.secondaryBg,
+    borderWidth: 1,
+    borderColor: brandColors.secondaryBorder,
+  },
+  topChipText: {
+    fontSize: 12,
+    fontWeight: fontWeights.bold,
+    color: brandColors.secondaryText,
+  },
+  searchResultsPanel: {
+    marginHorizontal: layoutTokens.mobile.screenGutter,
+    marginTop: spacing.compact,
+    backgroundColor: colors.bg.surface,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    padding: 10,
+    gap: 4,
+  },
+  searchResultsLabel: {
+    fontSize: 11,
+    fontWeight: fontWeights.extrabold,
+    color: brandColors.primary,
+    paddingHorizontal: 4,
+    marginBottom: 2,
+  },
+  searchPersonRow: {
+    borderTopWidth: 1,
+    borderTopColor: colors.border.subtle,
+  },
+  followMiniBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radii.full,
+    backgroundColor: brandColors.secondaryBg,
+  },
+  followMiniText: {
+    fontSize: 11,
+    fontWeight: fontWeights.bold,
+    color: brandColors.secondaryText,
+  },
+  addMiniBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: brandColors.primary,
+    alignItems: 'center',
     justifyContent: 'center',
   },
   pressed: {

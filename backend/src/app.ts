@@ -35,6 +35,9 @@ import { registerRoomRoutes } from './modules/rooms/rooms.routes.js';
 import { registerSearchRoutes } from './modules/search/search.routes.js';
 import { registerSocialRoutes } from './modules/social/social.routes.js';
 import { registerUserRoutes } from './modules/users/users.routes.js';
+import { registerTaskRoutes } from './modules/tasks/tasks.routes.js';
+import { registerBackgroundRoutes } from './modules/backgrounds/backgrounds.routes.js';
+import { registerGameRoutes } from './modules/games/games.routes.js';
 import { SpacesService } from './modules/spaces/spaces.service.js';
 import { registerSpaceRoutes } from './modules/spaces/spaces.routes.js';
 import { SessionsService } from './modules/sessions/sessions.service.js';
@@ -514,6 +517,16 @@ export function buildApp({
       });
       registerSocialRoutes(app, { pool, env, realtimeHub, redis: resolvedRedis, verifyFirebaseToken });
       registerDmRoutes(app, { pool, env, redis: resolvedRedis, realtimeHub, verifyFirebaseToken });
+      registerTaskRoutes(app, { pool, env, redis: resolvedRedis, verifyFirebaseToken });
+      registerBackgroundRoutes(app, {
+        pool,
+        env,
+        redis: resolvedRedis,
+        livekitAdapter: resolvedLiveKitAdapter,
+        room2Events: room2RedisLayer.events,
+        verifyFirebaseToken,
+      });
+      registerGameRoutes(app, { pool, env, redis: resolvedRedis, verifyFirebaseToken });
 
       if (env.NODE_ENV !== 'test' && env.ROOM_SWEEP_INTERVAL_MS > 0) {
         roomSweepActive = true;

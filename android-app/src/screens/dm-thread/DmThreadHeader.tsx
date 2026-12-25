@@ -1,7 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { ArrowLeft, MoreVertical, ShieldBan, Wifi, WifiOff } from 'lucide-react-native';
+import { useQuery } from '@tanstack/react-query';
+import { ArrowLeft, Gamepad2, Gift, Heart, MoreVertical, ShieldBan, Wifi, WifiOff } from 'lucide-react-native';
 import { getPresetAvatar } from '@/constants/avatars';
+import { api } from '@/services/api';
+import { DmSocialExtrasModal } from './DmSocialExtrasModal';
 import type { MessagingSocketConnectionState } from '@/services/realtime/messagingSocket';
 import {
   colors,
@@ -33,6 +36,15 @@ export function DmThreadHeader({
   const isLive = connectionState === 'connected';
   const isSyncing = connectionState === 'connecting' || connectionState === 'reconnecting';
   const avatar = getPresetAvatar(thread?.peer.avatarId);
+  const [extrasMode, setExtrasMode] = useState<'gift' | 'game' | null>(null);
+
+  const closeFriendQuery = useQuery({
+    queryKey: ['close-friends', 'peer', thread?.peer.id],
+    queryFn: () => api.getCloseFriendProgress(thread!.peer.id),
+    enabled: Boolean(thread?.peer.id),
+    staleTime: 30_000,
+  });
+  const closeFriend = closeFriendQuery.data;
 
   return (
     <View style={styles.wrap}>
@@ -72,6 +84,23 @@ export function DmThreadHeader({
                   <ShieldBan size={10} color={colors.status.danger} />
                   <Text style={styles.blockedText}>Blocked</Text>
                 </View>
+              ) : closeFriend && closeFriend.score > 0 ? (
+                <View
+                  style={[
+                    styles.closeFriendPill,
+                    { borderColor: closeFriend.badgeColor || '#EC4899' },
+                  ]}
+                >
+                  <Heart size={9} color={closeFriend.badgeColor || '#EC4899'} />
+                  <Text
+                    style={[
+                      styles.closeFriendPillText,
+                      { color: closeFriend.badgeColor || '#EC4899' },
+                    ]}
+                  >
+                    {closeFriend.levelName}
+                  </Text>
+                </View>
               ) : null}
             </View>
             <View style={styles.metaLine}>
@@ -108,22 +137,52 @@ export function DmThreadHeader({
         </Pressable>
 
         {thread ? (
-          <Pressable
-            onPress={onOpenMenu}
-            accessibilityRole="button"
-            accessibilityLabel="Conversation actions"
-            style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-          >
-            <MoreVertical
-              size={19}
-              strokeWidth={iconTokens.strokeWidth}
-              color={colors.text.primary}
-            />
-          </Pressable>
+          <View style={styles.rightActions}>
+            {!thread.isBlocked ? (
+              <>
+                <Pressable
+                  onPress={() => setExtrasMode('gift')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Send gift in chat"
+                  style={({ pressed }) => [styles.smallActionBtn, pressed && styles.pressed]}
+                >
+                  <Gift size={17} strokeWidth={iconTokens.strokeWidth} color={colors.brand.primary} />
+                </Pressable>
+                <Pressable
+                  onPress={() => setExtrasMode('game')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Invite to play game"
+                  style={({ pressed }) => [styles.smallActionBtn, pressed && styles.pressed]}
+                >
+                  <Gamepad2 size={17} strokeWidth={iconTokens.strokeWidth} color={colors.brand.primary} />
+                </Pressable>
+              </>
+            ) : null}
+            <Pressable
+              onPress={onOpenMenu}
+              accessibilityRole="button"
+              accessibilityLabel="Conversation actions"
+              style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+            >
+              <MoreVertical
+                size={19}
+                strokeWidth={iconTokens.strokeWidth}
+                color={colors.text.primary}
+              />
+            </Pressable>
+          </View>
         ) : (
           <View style={styles.placeholderBtn} />
         )}
       </View>
+      {thread ? (
+        <DmSocialExtrasModal
+          mode={extrasMode}
+          peerId={thread.peer.id}
+          peerName={thread.peer.displayName}
+          onClose={() => setExtrasMode(null)}
+        />
+      ) : null}
     </View>
   );
 }
@@ -228,6 +287,35 @@ const styles = StyleSheet.create({
     ...typography.micro,
     fontWeight: fontWeights.semibold,
     color: colors.status.live,
+  },
+  rightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  smallActionBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: radii.md,
+    backgroundColor: colors.brand.secondaryBg,
+    borderWidth: 1,
+    borderColor: colors.brand.secondaryBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  closeFriendPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radii.md,
+    backgroundColor: '#FFF1F5',
+    borderWidth: 1,
+  },
+  closeFriendPillText: {
+    fontSize: 9,
+    fontWeight: fontWeights.extrabold,
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,

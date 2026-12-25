@@ -128,6 +128,7 @@ export const ROOM2_EVENT_NAMES = [
   'session.chat.message_created',
   'session.chat.message_deleted',
   'session.gift.delivered',
+  'session.background_changed',
   'session.participants_count_changed',
 ] as const;
 export type Room2RealtimeEventName = (typeof ROOM2_EVENT_NAMES)[number];
@@ -166,6 +167,7 @@ export interface SpaceSummary {
   language: string | null;
   coverImageId: CoverImageId | null;
   coverImageUrl: string | null;
+  backgroundCode?: string;
   spaceType: SpaceType;
   visibility: SpaceVisibility;
   status: SpaceStatus;
@@ -247,6 +249,7 @@ export interface VoiceSessionSummary {
   hostLeavePolicy: HostLeavePolicy;
   participantCount: number;
   speakerCount: number;
+  backgroundCode?: string;
   version: number;
   startedAt: string | null;
   liveAt: string | null;

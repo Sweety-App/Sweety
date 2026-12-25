@@ -2,12 +2,17 @@ import crypto from 'node:crypto';
 import type { Pool } from 'pg';
 import { AppError } from '../../utils/errors.js';
 import { decodeCursor, encodeCursor, query, withTransaction, type SqlExecutor } from '../connection/pool.js';
+import { recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries.js';
+import { recordCloseFriendSignalTx } from '../../modules/social/close-friends.service.js';
 
 export interface DiamondWalletSummary {
   walletId: string;
   availableDiamonds: number;
   purchasedDiamonds: number;
   earnedDiamonds: number;
+  totalPurchasedDiamonds: number;
+  totalEarnedDiamonds: number;
+  totalSpentDiamonds: number;
   walletDebt: number;
   createdAt: string;
   updatedAt: string;
@@ -22,20 +27,47 @@ export interface DiamondPackage {
   displayOrder: number;
 }
 
-function mapWallet(row: {
+export interface UserGiftInventoryItem {
+  giftId: string;
+  giftName: string;
+  description: string;
+  iconKey: string;
+  coinCost: number;
+  tier: 'standard' | 'featured';
+  category: string;
+  ownedQuantity: number;
+  receivedQuantity: number;
+  purchasedQuantity: number;
+  updatedAt: string;
+}
+
+interface WalletRowShape {
   wallet_id: string;
   coin_balance: number;
   purchased_diamonds: number;
   earned_diamonds: number;
+  total_purchased_diamonds: string | number;
+  total_earned_diamonds: string | number;
+  total_spent_diamonds: string | number;
   wallet_debt: number;
   created_at: Date;
   updated_at: Date;
-}): DiamondWalletSummary {
+}
+
+const WALLET_SELECT_COLUMNS =
+  `wallet_id, coin_balance, purchased_diamonds, earned_diamonds,
+   total_purchased_diamonds, total_earned_diamonds, total_spent_diamonds,
+   wallet_debt, created_at, updated_at`;
+
+function mapWallet(row: WalletRowShape): DiamondWalletSummary {
   return {
     walletId: row.wallet_id,
     availableDiamonds: row.coin_balance,
     purchasedDiamonds: row.purchased_diamonds,
     earnedDiamonds: row.earned_diamonds,
+    totalPurchasedDiamonds: Number(row.total_purchased_diamonds ?? 0),
+    totalEarnedDiamonds: Number(row.total_earned_diamonds ?? 0),
+    totalSpentDiamonds: Number(row.total_spent_diamonds ?? 0),
     walletDebt: row.wallet_debt,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -43,25 +75,205 @@ function mapWallet(row: {
 }
 
 export async function getDiamondWallet(db: SqlExecutor, userId: string): Promise<DiamondWalletSummary | null> {
-  const result = await query<{
-    wallet_id: string;
-    coin_balance: number;
-    purchased_diamonds: number;
-    earned_diamonds: number;
-    wallet_debt: number;
-    created_at: Date;
-    updated_at: Date;
-  }>(db, `SELECT wallet_id, coin_balance, purchased_diamonds, earned_diamonds, wallet_debt, created_at, updated_at
-          FROM wallet_accounts WHERE user_id = $1`, [userId]);
+  const result = await query<WalletRowShape>(
+    db,
+    `SELECT ${WALLET_SELECT_COLUMNS} FROM wallet_accounts WHERE user_id = $1`,
+    [userId],
+  );
   return result.rows[0] ? mapWallet(result.rows[0]) : null;
 }
 
 export async function listDiamondPackages(db: SqlExecutor): Promise<DiamondPackage[]> {
-  const result = await query<DiamondPackage>(db,
+  const result = await query<DiamondPackage>(
+    db,
     `SELECT id, product_id AS "productId", name, diamond_amount AS "diamondAmount",
             bonus_amount AS "bonusAmount", display_order AS "displayOrder"
-     FROM diamond_packages WHERE active = TRUE ORDER BY display_order, diamond_amount`);
+     FROM diamond_packages WHERE active = TRUE ORDER BY display_order, diamond_amount`,
+  );
   return result.rows;
+}
+
+export async function listUserGiftInventory(db: SqlExecutor, userId: string): Promise<UserGiftInventoryItem[]> {
+  const result = await query<{
+    gift_id: string;
+    name: string;
+    description: string;
+    icon_key: string;
+    coin_cost: number;
+    tier: 'standard' | 'featured';
+    category: string;
+    owned_quantity: number;
+    received_quantity: number;
+    purchased_quantity: number;
+    updated_at: Date;
+  }>(
+    db,
+    `SELECT ugi.gift_id, g.name, g.description, g.icon_key, g.coin_cost, g.tier, g.category,
+            ugi.owned_quantity, ugi.received_quantity, ugi.purchased_quantity, ugi.updated_at
+     FROM user_gift_inventory ugi
+     JOIN gifts g ON g.id = ugi.gift_id
+     WHERE ugi.user_id = $1
+       AND (ugi.owned_quantity > 0 OR ugi.received_quantity > 0 OR ugi.purchased_quantity > 0)
+     ORDER BY ugi.owned_quantity DESC, ugi.received_quantity DESC, g.display_order ASC`,
+    [userId],
+  );
+  return result.rows.map((r) => ({
+    giftId: r.gift_id,
+    giftName: r.name,
+    description: r.description,
+    iconKey: r.icon_key,
+    coinCost: r.coin_cost,
+    tier: r.tier,
+    category: r.category,
+    ownedQuantity: r.owned_quantity,
+    receivedQuantity: r.received_quantity,
+    purchasedQuantity: r.purchased_quantity,
+    updatedAt: r.updated_at.toISOString(),
+  }));
+}
+
+export async function purchaseGiftIntoInventory(
+  pool: Pool,
+  input: {
+    userId: string;
+    giftId: string;
+    quantity: number;
+    idempotencyKey: string;
+  },
+): Promise<{
+  walletTransactionId: string;
+  wallet: DiamondWalletSummary;
+  giftId: string;
+  giftName: string;
+  quantity: number;
+  ownedQuantity: number;
+  totalCost: number;
+  idempotentReplay: boolean;
+}> {
+  if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 99) {
+    throw new AppError(400, 'INVALID_QUANTITY', 'Gift quantity must be between 1 and 99.');
+  }
+  const payloadHash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ giftId: input.giftId, quantity: input.quantity }))
+    .digest('hex');
+
+  return withTransaction(pool, async (client) => {
+    const walletRes = await client.query<WalletRowShape>(
+      `SELECT ${WALLET_SELECT_COLUMNS} FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
+      [input.userId],
+    );
+    const wallet = walletRes.rows[0];
+    if (!wallet) throw new AppError(404, 'WALLET_NOT_FOUND', 'Diamond wallet not found.');
+
+    const idemKey = `gift-buy:${input.idempotencyKey}`;
+    const existingTx = await client.query<{
+      id: string;
+      request_payload_hash: string | null;
+      delta: number;
+      metadata: Record<string, unknown>;
+    }>(
+      `SELECT id, request_payload_hash, delta, metadata
+       FROM wallet_transactions
+       WHERE user_id = $1 AND idempotency_key = $2`,
+      [input.userId, idemKey],
+    );
+    if (existingTx.rows[0]) {
+      const prev = existingTx.rows[0];
+      if (prev.request_payload_hash !== payloadHash) {
+        throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'Gift purchase idempotency key already used with different options.');
+      }
+      const invRes = await client.query<{ owned_quantity: number }>(
+        `SELECT owned_quantity FROM user_gift_inventory WHERE user_id = $1 AND gift_id = $2`,
+        [input.userId, input.giftId],
+      );
+      const giftMeta = await client.query<{ name: string }>(`SELECT name FROM gifts WHERE id = $1`, [input.giftId]);
+      return {
+        walletTransactionId: prev.id,
+        wallet: mapWallet(wallet),
+        giftId: input.giftId,
+        giftName: giftMeta.rows[0]?.name ?? 'Gift',
+        quantity: input.quantity,
+        ownedQuantity: invRes.rows[0]?.owned_quantity ?? 0,
+        totalCost: Math.abs(prev.delta),
+        idempotentReplay: true,
+      };
+    }
+
+    const giftRes = await client.query<{ id: string; name: string; coin_cost: number; active: boolean }>(
+      `SELECT id, name, coin_cost, active FROM gifts WHERE id = $1 FOR SHARE`,
+      [input.giftId],
+    );
+    const gift = giftRes.rows[0];
+    if (!gift?.active) throw new AppError(404, 'GIFT_NOT_FOUND', 'Virtual gift is unavailable.');
+    if (wallet.wallet_debt > 0) {
+      throw new AppError(409, 'WALLET_REVIEW_REQUIRED', 'Purchases are paused while a revoked purchase is reconciled.');
+    }
+
+    const totalCost = gift.coin_cost * input.quantity;
+    if (wallet.coin_balance < totalCost) {
+      throw new AppError(409, 'INSUFFICIENT_DIAMONDS', 'Not enough diamonds to purchase this gift.');
+    }
+    const earnedSpent = Math.min(wallet.earned_diamonds, totalCost);
+    const purchasedSpent = totalCost - earnedSpent;
+    const nextBalance = wallet.coin_balance - totalCost;
+
+    const txRes = await client.query<{ id: string }>(
+      `INSERT INTO wallet_transactions
+         (user_id, entry_type, status, delta, balance_before, balance_after,
+          purchased_delta, earned_delta, description, reference_id,
+          idempotency_key, request_payload_hash, actor_user_id, metadata)
+       VALUES ($1, 'gift_purchase', 'completed', $2, $3, $4, $5, $6, $7, $8, $9, $10, $1, $11::jsonb)
+       RETURNING id`,
+      [
+        input.userId,
+        -totalCost,
+        wallet.coin_balance,
+        nextBalance,
+        -purchasedSpent,
+        -earnedSpent,
+        `Purchased ${input.quantity}x ${gift.name} for inventory`,
+        gift.id,
+        idemKey,
+        payloadHash,
+        JSON.stringify({ giftId: gift.id, quantity: input.quantity, unitCoinCost: gift.coin_cost }),
+      ],
+    );
+
+    const updatedWalletRes = await client.query<WalletRowShape>(
+      `UPDATE wallet_accounts
+       SET coin_balance = $1,
+           earned_diamonds = earned_diamonds - $2,
+           purchased_diamonds = purchased_diamonds - $3,
+           total_spent_diamonds = total_spent_diamonds + $4,
+           updated_at = now()
+       WHERE user_id = $5
+       RETURNING ${WALLET_SELECT_COLUMNS}`,
+      [nextBalance, earnedSpent, purchasedSpent, totalCost, input.userId],
+    );
+
+    const invUpsert = await client.query<{ owned_quantity: number }>(
+      `INSERT INTO user_gift_inventory (user_id, gift_id, owned_quantity, purchased_quantity)
+       VALUES ($1, $2, $3, $3)
+       ON CONFLICT (user_id, gift_id) DO UPDATE SET
+         owned_quantity = user_gift_inventory.owned_quantity + EXCLUDED.owned_quantity,
+         purchased_quantity = user_gift_inventory.purchased_quantity + EXCLUDED.purchased_quantity,
+         updated_at = now()
+       RETURNING owned_quantity`,
+      [input.userId, gift.id, input.quantity],
+    );
+
+    return {
+      walletTransactionId: txRes.rows[0]!.id,
+      wallet: mapWallet(updatedWalletRes.rows[0]!),
+      giftId: gift.id,
+      giftName: gift.name,
+      quantity: input.quantity,
+      ownedQuantity: invUpsert.rows[0]!.owned_quantity,
+      totalCost,
+      idempotentReplay: false,
+    };
+  });
 }
 
 export async function creditVerifiedPlayPurchase(pool: Pool, input: {
@@ -99,9 +311,8 @@ export async function creditVerifiedPlayPurchase(pool: Pool, input: {
         throw new AppError(409, 'PURCHASE_TOKEN_REUSED', 'This purchase token is already associated with another purchase.');
       }
       if (order.status === 'credited') {
-        const walletRow = await client.query<Parameters<typeof mapWallet>[0]>(
-          `SELECT wallet_id, coin_balance, purchased_diamonds, earned_diamonds, wallet_debt, created_at, updated_at
-           FROM wallet_accounts WHERE user_id = $1`, [input.userId]);
+        const walletRow = await client.query<WalletRowShape>(
+          `SELECT ${WALLET_SELECT_COLUMNS} FROM wallet_accounts WHERE user_id = $1`, [input.userId]);
         if (!walletRow.rows[0]) throw new AppError(404, 'WALLET_NOT_FOUND', 'Diamond wallet not found.');
         return { wallet: mapWallet(walletRow.rows[0]), idempotentReplay: true, purchaseOrderId: order.id };
       }
@@ -111,11 +322,8 @@ export async function creditVerifiedPlayPurchase(pool: Pool, input: {
       purchaseOrderId = order.id;
     }
 
-    const walletResult = await client.query<{
-      wallet_id: string; coin_balance: number; purchased_diamonds: number; earned_diamonds: number;
-      wallet_debt: number; created_at: Date; updated_at: Date;
-    }>(`SELECT wallet_id, coin_balance, purchased_diamonds, earned_diamonds, wallet_debt, created_at, updated_at
-        FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`, [input.userId]);
+    const walletResult = await client.query<WalletRowShape>(
+      `SELECT ${WALLET_SELECT_COLUMNS} FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`, [input.userId]);
     const wallet = walletResult.rows[0];
     if (!wallet) throw new AppError(404, 'WALLET_NOT_FOUND', 'Diamond wallet not found.');
 
@@ -140,9 +348,17 @@ export async function creditVerifiedPlayPurchase(pool: Pool, input: {
        JSON.stringify({ productId: input.productId, purchasedDiamonds: pack.diamond_amount,
          bonusDiamonds: pack.bonus_amount, debtPaid: debtPaidFromPurchased + debtPaidFromBonus })],
     );
-    await client.query(
-      `UPDATE wallet_accounts SET coin_balance = $1, purchased_diamonds = purchased_diamonds + $2,
-         earned_diamonds = earned_diamonds + $3, wallet_debt = $4, updated_at = now() WHERE user_id = $5`,
+    const refreshed = await client.query<WalletRowShape>(
+      `UPDATE wallet_accounts
+       SET coin_balance = $1,
+           purchased_diamonds = purchased_diamonds + $2,
+           earned_diamonds = earned_diamonds + $3,
+           total_purchased_diamonds = total_purchased_diamonds + $2,
+           total_earned_diamonds = total_earned_diamonds + $3,
+           wallet_debt = $4,
+           updated_at = now()
+       WHERE user_id = $5
+       RETURNING ${WALLET_SELECT_COLUMNS}`,
       [balanceAfter, purchasedCredit, earnedCredit, debt, input.userId],
     );
     await client.query(
@@ -150,9 +366,6 @@ export async function creditVerifiedPlayPurchase(pool: Pool, input: {
        WHERE id = $2`, [transaction.rows[0]!.id, purchaseOrderId],
     );
 
-    const refreshed = await client.query<Parameters<typeof mapWallet>[0]>(
-      `SELECT wallet_id, coin_balance, purchased_diamonds, earned_diamonds, wallet_debt, created_at, updated_at
-       FROM wallet_accounts WHERE user_id = $1`, [input.userId]);
     return { wallet: mapWallet(refreshed.rows[0]!), idempotentReplay: false, purchaseOrderId };
   });
 }
@@ -192,112 +405,6 @@ export async function listDiamondWalletTransactions(db: SqlExecutor, userId: str
   };
 }
 
-export async function listRewardTasks(db: SqlExecutor, userId: string): Promise<Array<Record<string, unknown>>> {
-  const result = await query<{
-    id: string; task_code: string; category: string; title: string; description: string;
-    reward_diamonds: number; minimum_engagement_seconds: number; daily_limit: number;
-    claims_today: number; completed: boolean;
-  }>(db,
-    `SELECT t.id, t.task_code, t.category, t.title, t.description, t.reward_diamonds,
-            t.minimum_engagement_seconds, t.daily_limit,
-            COUNT(rc.id) FILTER (WHERE rc.period_key = (now() AT TIME ZONE 'UTC')::DATE::TEXT)::INT AS claims_today,
-            BOOL_OR(rc.user_id IS NOT NULL AND rc.period_key = (now() AT TIME ZONE 'UTC')::DATE::TEXT) AS completed
-     FROM reward_tasks t LEFT JOIN reward_claims rc ON rc.task_id = t.id AND rc.user_id = $1
-     WHERE t.active = TRUE AND (t.expires_at IS NULL OR t.expires_at > now())
-     GROUP BY t.id ORDER BY t.category, t.title`, [userId]);
-  return result.rows.map((row) => ({
-    id: row.id, taskCode: row.task_code, category: row.category, title: row.title,
-    description: row.description, rewardDiamonds: row.reward_diamonds,
-    minimumEngagementSeconds: row.minimum_engagement_seconds,
-    dailyLimit: row.daily_limit, claimsToday: row.claims_today, completed: Boolean(row.completed),
-  }));
-}
-
-export async function claimDiamondReward(pool: Pool, userId: string, taskCode: string, idempotencyKey: string) {
-  return withTransaction(pool, async (client) => {
-    const taskResult = await client.query<{
-      id: string; category: string; title: string; reward_diamonds: number;
-      daily_limit: number; minimum_engagement_seconds: number;
-    }>(`SELECT id, category, title, reward_diamonds, daily_limit, minimum_engagement_seconds
-        FROM reward_tasks WHERE task_code = $1 AND active = TRUE AND (expires_at IS NULL OR expires_at > now()) FOR SHARE`, [taskCode]);
-    const task = taskResult.rows[0];
-    if (!task) throw new AppError(404, 'REWARD_TASK_NOT_FOUND', 'Reward task is unavailable.');
-    const periodKey = new Date().toISOString().slice(0, 10);
-
-    if (task.category === 'profile_completion') {
-      const profile = await client.query<{ profile_completed: boolean }>(`SELECT profile_completed FROM users WHERE id = $1`, [userId]);
-      if (!profile.rows[0]?.profile_completed) throw new AppError(409, 'REWARD_NOT_ELIGIBLE', 'Complete your profile before claiming this reward.');
-    }
-    if (task.category === 'voice_participation' || task.category === 'hosting') {
-      const eligible = await client.query<{ eligible: boolean }>(
-        task.category === 'hosting'
-          ? `SELECT EXISTS (SELECT 1 FROM voice_sessions WHERE host_user_id = $1 AND started_at IS NOT NULL
-                AND COALESCE(ended_at, now()) - started_at >= ($2::INT * interval '1 second')) AS eligible`
-          : `SELECT EXISTS (SELECT 1 FROM session_participants WHERE user_id = $1 AND joined_at IS NOT NULL
-                AND COALESCE(left_at, now()) - joined_at >= ($2::INT * interval '1 second')) AS eligible`,
-        [userId, task.minimum_engagement_seconds]);
-      if (!eligible.rows[0]?.eligible) throw new AppError(409, 'REWARD_NOT_ELIGIBLE', 'Verified room participation is not complete yet.');
-    }
-
-    const existing = await client.query<{ id: string; task_id: string }>(
-      `SELECT id, task_id FROM reward_claims WHERE user_id = $1 AND idempotency_key = $2`, [userId, idempotencyKey]);
-    if (existing.rows[0]) {
-      if (existing.rows[0].task_id !== task.id) {
-        throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'Reward request key was already used for another task.');
-      }
-      const wallet = await client.query<Parameters<typeof mapWallet>[0]>(
-        `SELECT wallet_id, coin_balance, purchased_diamonds, earned_diamonds, wallet_debt, created_at, updated_at
-         FROM wallet_accounts WHERE user_id = $1`, [userId]);
-      return { idempotentReplay: true, claimId: existing.rows[0].id, wallet: mapWallet(wallet.rows[0]!) };
-    }
-
-    const walletResult = await client.query<Parameters<typeof mapWallet>[0] & { user_id: string }>(
-      `SELECT wallet_id, user_id, coin_balance, purchased_diamonds, earned_diamonds, wallet_debt, created_at, updated_at
-       FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`, [userId]);
-    const wallet = walletResult.rows[0];
-    if (!wallet) throw new AppError(404, 'WALLET_NOT_FOUND', 'Diamond wallet not found.');
-    const claimCount = await client.query<{ count: number }>(
-      `SELECT COUNT(*)::INT AS count FROM reward_claims WHERE user_id = $1 AND task_id = $2 AND period_key = $3`,
-      [userId, task.id, periodKey]);
-    if ((claimCount.rows[0]?.count ?? 0) >= task.daily_limit) throw new AppError(409, 'REWARD_ALREADY_CLAIMED', 'This reward has already been claimed for today.');
-
-    const debtPaid = Math.min(wallet.wallet_debt, task.reward_diamonds);
-    const credit = task.reward_diamonds - debtPaid;
-    const balanceAfter = wallet.coin_balance + credit;
-    const tx = await client.query<{ id: string }>(
-      `INSERT INTO wallet_transactions
-        (user_id, entry_type, status, delta, balance_before, balance_after, purchased_delta, earned_delta,
-         debt_delta, description, idempotency_key, actor_user_id, metadata)
-       VALUES ($1, $2, 'completed', $3, $4, $5, 0, $3, $6, $7, $8, $1, $9::jsonb) RETURNING id`,
-      [userId, task.category === 'daily_login' ? 'daily_reward' : task.category === 'referral' ? 'referral_reward' : 'task_reward',
-       credit, wallet.coin_balance, balanceAfter, -debtPaid, task.title, `reward:${userId}:${idempotencyKey}`,
-       JSON.stringify({ taskCode, nominalDiamonds: task.reward_diamonds, debtPaid })]);
-    await client.query(
-      `UPDATE wallet_accounts SET coin_balance = $1, earned_diamonds = earned_diamonds + $2,
-         wallet_debt = wallet_debt - $3, updated_at = now() WHERE user_id = $4`,
-      [balanceAfter, credit, debtPaid, userId]);
-    const claim = await client.query<{ id: string }>(
-      `INSERT INTO reward_claims (user_id, task_id, wallet_transaction_id, idempotency_key, period_key,
-         reward_diamonds, metadata)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb) RETURNING id`,
-      [userId, task.id, tx.rows[0]!.id, idempotencyKey, periodKey, task.reward_diamonds, JSON.stringify({ category: task.category })]);
-    const updated = await client.query<Parameters<typeof mapWallet>[0]>(
-      `SELECT wallet_id, coin_balance, purchased_diamonds, earned_diamonds, wallet_debt, created_at, updated_at
-       FROM wallet_accounts WHERE user_id = $1`, [userId]);
-    return { idempotentReplay: false, claimId: claim.rows[0]!.id, wallet: mapWallet(updated.rows[0]!) };
-  });
-}
-
-export async function listRewardHistory(db: SqlExecutor, userId: string, limit: number) {
-  const result = await query<Record<string, unknown>>(db,
-    `SELECT rc.id, t.task_code AS "taskCode", t.title, t.category, rc.reward_diamonds AS "rewardDiamonds",
-            rc.created_at AS "createdAt", wt.id AS "walletTransactionId"
-     FROM reward_claims rc JOIN reward_tasks t ON t.id = rc.task_id
-     JOIN wallet_transactions wt ON wt.id = rc.wallet_transaction_id
-     WHERE rc.user_id = $1 ORDER BY rc.created_at DESC, rc.id DESC LIMIT $2`, [userId, limit]);
-  return result.rows;
-}
-
 export async function sendProfileGift(pool: Pool, input: {
   senderUserId: string;
   recipientUserId: string;
@@ -305,21 +412,32 @@ export async function sendProfileGift(pool: Pool, input: {
   quantity: number;
   idempotencyKey: string;
   contextType: 'direct' | 'profile';
+  paymentSource?: 'diamonds' | 'inventory';
 }): Promise<{ giftTransactionId: string; newBalance: number; giftName: string; totalCost: number; idempotentReplay: boolean }> {
   if (input.senderUserId === input.recipientUserId) throw new AppError(400, 'SELF_GIFT', 'You cannot send a gift to yourself.');
   if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 99) {
     throw new AppError(400, 'INVALID_QUANTITY', 'Gift quantity must be between 1 and 99.');
   }
+  const paymentSource = input.paymentSource ?? 'diamonds';
   const payloadHash = crypto.createHash('sha256').update(JSON.stringify({
-    recipientUserId: input.recipientUserId, giftId: input.giftId, quantity: input.quantity, contextType: input.contextType,
+    recipientUserId: input.recipientUserId,
+    giftId: input.giftId,
+    quantity: input.quantity,
+    contextType: input.contextType,
+    paymentSource,
   })).digest('hex');
+
   return withTransaction(pool, async (client) => {
     const walletResult = await client.query<{ coin_balance: number; purchased_diamonds: number; earned_diamonds: number; wallet_debt: number }>(
       `SELECT coin_balance, purchased_diamonds, earned_diamonds, wallet_debt FROM wallet_accounts
        WHERE user_id = $1 FOR UPDATE`, [input.senderUserId]);
     const wallet = walletResult.rows[0];
     if (!wallet) throw new AppError(404, 'WALLET_NOT_FOUND', 'Diamond wallet not found.');
-    const replay = await client.query<{ id: string; recipient_user_id: string; gift_id: string; quantity: number; request_payload_hash: string | null; total_coin_cost: number; gift_name: string }>(
+
+    const replay = await client.query<{
+      id: string; recipient_user_id: string; gift_id: string; quantity: number;
+      request_payload_hash: string | null; total_coin_cost: number; gift_name: string;
+    }>(
       `SELECT gt.id, gt.recipient_user_id, gt.gift_id, gt.quantity, gt.request_payload_hash,
               gt.total_coin_cost, g.name AS gift_name
        FROM gift_transactions gt JOIN gifts g ON g.id = gt.gift_id
@@ -331,43 +449,166 @@ export async function sendProfileGift(pool: Pool, input: {
       }
       return { giftTransactionId: row.id, newBalance: wallet.coin_balance, giftName: row.gift_name, totalCost: row.total_coin_cost, idempotentReplay: true };
     }
+
     const giftResult = await client.query<{ name: string; coin_cost: number; active: boolean }>(
       `SELECT name, coin_cost, active FROM gifts WHERE id = $1`, [input.giftId]);
     const gift = giftResult.rows[0];
     if (!gift?.active) throw new AppError(404, 'GIFT_NOT_FOUND', 'Virtual gift is unavailable.');
-    const recipient = await client.query(`SELECT 1 FROM users WHERE id = $1`, [input.recipientUserId]);
-    if (!recipient.rows[0]) throw new AppError(404, 'RECIPIENT_NOT_FOUND', 'Gift recipient was not found.');
-    if (wallet.wallet_debt > 0) throw new AppError(409, 'WALLET_REVIEW_REQUIRED', 'New gifts are unavailable while a revoked purchase balance is being reconciled.');
+    const recipient = await client.query<{ blocked: boolean; exists_active: boolean }>(
+      `SELECT
+         EXISTS (SELECT 1 FROM users WHERE id = $2 AND status = 'active') AS exists_active,
+         EXISTS (
+           SELECT 1 FROM user_blocks
+           WHERE (blocker_user_id = $1 AND blocked_user_id = $2)
+              OR (blocker_user_id = $2 AND blocked_user_id = $1)
+         ) AS blocked`,
+      [input.senderUserId, input.recipientUserId],
+    );
+    if (!recipient.rows[0]?.exists_active) throw new AppError(404, 'RECIPIENT_NOT_FOUND', 'Gift recipient was not found.');
+    if (recipient.rows[0].blocked) throw new AppError(403, 'USER_BLOCKED', 'Gifting is blocked between these users.');
+
     const cost = gift.coin_cost * input.quantity;
-    if (wallet.coin_balance < cost) throw new AppError(409, 'INSUFFICIENT_DIAMONDS', 'Not enough diamonds for this gift.');
-    const earnedSpent = Math.min(wallet.earned_diamonds, cost);
-    const purchasedSpent = cost - earnedSpent;
-    const nextBalance = wallet.coin_balance - cost;
-    const tx = await client.query<{ id: string }>(
-      `INSERT INTO wallet_transactions
-        (user_id, entry_type, status, delta, balance_before, balance_after, purchased_delta, earned_delta,
-         description, idempotency_key, actor_user_id, metadata)
-       VALUES ($1, 'gift_sent', 'completed', $2, $3, $4, $5, $6, $7, $8, $1, $9::jsonb) RETURNING id`,
-      [input.senderUserId, -cost, wallet.coin_balance, nextBalance, -purchasedSpent, -earnedSpent,
-       `Gift: ${gift.name}`, `gift:${input.idempotencyKey}`, JSON.stringify({ giftId: input.giftId, recipientUserId: input.recipientUserId })]);
+    let nextBalance = wallet.coin_balance;
+    let walletTxId: string | null = null;
+
+    if (paymentSource === 'inventory') {
+      const invRes = await client.query<{ id: string; owned_quantity: number }>(
+        `SELECT id, owned_quantity FROM user_gift_inventory
+         WHERE user_id = $1 AND gift_id = $2 FOR UPDATE`,
+        [input.senderUserId, input.giftId],
+      );
+      const owned = invRes.rows[0]?.owned_quantity ?? 0;
+      if (owned < input.quantity) {
+        throw new AppError(409, 'INSUFFICIENT_GIFT_INVENTORY', 'You do not own enough copies of this gift.');
+      }
+      await client.query(
+        `UPDATE user_gift_inventory SET owned_quantity = owned_quantity - $1, updated_at = now()
+         WHERE id = $2`,
+        [input.quantity, invRes.rows[0]!.id],
+      );
+    } else {
+      if (wallet.wallet_debt > 0) throw new AppError(409, 'WALLET_REVIEW_REQUIRED', 'New gifts are unavailable while a revoked purchase balance is being reconciled.');
+      if (wallet.coin_balance < cost) throw new AppError(409, 'INSUFFICIENT_DIAMONDS', 'Not enough diamonds for this gift.');
+      const earnedSpent = Math.min(wallet.earned_diamonds, cost);
+      const purchasedSpent = cost - earnedSpent;
+      nextBalance = wallet.coin_balance - cost;
+      const tx = await client.query<{ id: string }>(
+        `INSERT INTO wallet_transactions
+          (user_id, entry_type, status, delta, balance_before, balance_after, purchased_delta, earned_delta,
+           description, idempotency_key, actor_user_id, metadata)
+         VALUES ($1, 'gift_sent', 'completed', $2, $3, $4, $5, $6, $7, $8, $1, $9::jsonb) RETURNING id`,
+        [input.senderUserId, -cost, wallet.coin_balance, nextBalance, -purchasedSpent, -earnedSpent,
+         `Gift: ${gift.name}`, `gift:${input.idempotencyKey}`, JSON.stringify({ giftId: input.giftId, recipientUserId: input.recipientUserId })]);
+      walletTxId = tx.rows[0]!.id;
+
+      await client.query(
+        `UPDATE wallet_accounts
+         SET coin_balance = $1,
+             earned_diamonds = earned_diamonds - $2,
+             purchased_diamonds = purchased_diamonds - $3,
+             total_spent_diamonds = total_spent_diamonds + $4,
+             updated_at = now()
+         WHERE user_id = $5`,
+        [nextBalance, earnedSpent, purchasedSpent, cost, input.senderUserId]);
+    }
+
     const giftTx = await client.query<{ id: string }>(
       `INSERT INTO gift_transactions
         (room_id, context_type, sender_user_id, recipient_user_id, gift_id, quantity, unit_coin_cost,
-         total_coin_cost, wallet_transaction_id, idempotency_key, request_payload_hash, delivery_status)
-       VALUES (NULL, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'delivered') RETURNING id`,
+         total_coin_cost, wallet_transaction_id, payment_source, idempotency_key, request_payload_hash, delivery_status)
+       VALUES (NULL, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'delivered') RETURNING id`,
       [input.contextType, input.senderUserId, input.recipientUserId, input.giftId, input.quantity,
-       gift.coin_cost, cost, tx.rows[0]!.id, input.idempotencyKey, payloadHash]);
-    await client.query(`UPDATE wallet_transactions SET gift_transaction_id = $1 WHERE id = $2`, [giftTx.rows[0]!.id, tx.rows[0]!.id]);
+       gift.coin_cost, cost, walletTxId, paymentSource, input.idempotencyKey, payloadHash]);
+    const giftTxId = giftTx.rows[0]!.id;
+
+    if (walletTxId) {
+      await client.query(`UPDATE wallet_transactions SET gift_transaction_id = $1 WHERE id = $2`, [giftTxId, walletTxId]);
+    }
+
+    // Credit recipient gift receipt inventory (and configurable optional diamond commission if enabled)
     await client.query(
-      `UPDATE wallet_accounts SET coin_balance = $1, earned_diamonds = earned_diamonds - $2,
-         purchased_diamonds = purchased_diamonds - $3, updated_at = now() WHERE user_id = $4`,
-      [nextBalance, earnedSpent, purchasedSpent, input.senderUserId]);
+      `INSERT INTO user_gift_inventory (user_id, gift_id, received_quantity)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, gift_id) DO UPDATE SET
+         received_quantity = user_gift_inventory.received_quantity + EXCLUDED.received_quantity,
+         updated_at = now()`,
+      [input.recipientUserId, input.giftId, input.quantity],
+    );
+
+    const commissionRes = await client.query<{ bps: number }>(
+      `SELECT gift_recipient_diamond_commission_bps AS bps FROM platform_settings WHERE id = 1`,
+    );
+    const commissionBps = commissionRes.rows[0]?.bps ?? 0;
+    const recipientDiamonds = paymentSource === 'diamonds' && commissionBps > 0
+      ? Math.floor((cost * commissionBps) / 10000)
+      : 0;
+    if (recipientDiamonds > 0) {
+      const rwRes = await client.query<{ coin_balance: number }>(
+        `SELECT coin_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
+        [input.recipientUserId],
+      );
+      const rw = rwRes.rows[0];
+      if (rw) {
+        const rwNext = rw.coin_balance + recipientDiamonds;
+        await client.query(
+          `INSERT INTO wallet_transactions
+             (user_id, entry_type, status, delta, balance_before, balance_after, earned_delta,
+              description, gift_transaction_id, idempotency_key, metadata)
+           VALUES ($1, 'gift_received', 'completed', $2, $3, $4, $2, $5, $6, $7, $8::jsonb)`,
+          [input.recipientUserId, recipientDiamonds, rw.coin_balance, rwNext,
+           `Creator reward from ${gift.name}`, giftTxId, `gift-rcpt:${giftTxId}`,
+           JSON.stringify({ giftId: input.giftId, commissionBps })],
+        );
+        await client.query(
+          `UPDATE wallet_accounts SET coin_balance = $1, earned_diamonds = earned_diamonds + $2,
+              total_earned_diamonds = total_earned_diamonds + $2, updated_at = now()
+           WHERE user_id = $3`,
+          [rwNext, recipientDiamonds, input.recipientUserId],
+        );
+      }
+    }
+
+    const senderRes = await client.query<{ display_name: string }>(
+      `SELECT display_name FROM user_profiles WHERE user_id = $1`,
+      [input.senderUserId],
+    );
+    const senderName = senderRes.rows[0]?.display_name ?? 'Someone';
+
     await client.query(
       `INSERT INTO notifications (user_id, type, title, body, target_route)
        VALUES ($1, 'gift_received', 'You received a gift', $2, $3)`,
-      [input.recipientUserId, `Someone sent you ${input.quantity} ${gift.name}${input.quantity === 1 ? '' : 's'}.`,
-       `/gifts?tab=received&giftTxId=${giftTx.rows[0]!.id}`]);
-    return { giftTransactionId: giftTx.rows[0]!.id, newBalance: nextBalance, giftName: gift.name, totalCost: cost, idempotentReplay: false };
+      [input.recipientUserId, `${senderName} sent you ${input.quantity}x ${gift.name}.`,
+       `/gifts?tab=received&giftTxId=${giftTxId}`]);
+
+    // Trigger Task Engine & Close Friends progression
+    await recordVerifiedActivityEventTx(client, {
+      userId: input.senderUserId,
+      eventType: 'GIFT_SENT',
+      idempotencyKey: `gift_sent:${giftTxId}`,
+      payload: { contextType: input.contextType, recipientUserId: input.recipientUserId, totalCoinCost: cost },
+    });
+    await recordVerifiedActivityEventTx(client, {
+      userId: input.recipientUserId,
+      eventType: 'GIFT_RECEIVED',
+      idempotencyKey: `gift_received:${giftTxId}`,
+      payload: { contextType: input.contextType, senderUserId: input.senderUserId, totalCoinCost: cost },
+    });
+    await recordVerifiedActivityEventTx(client, {
+      userId: input.senderUserId,
+      eventType: 'FIRST_DAY_COMPLETED',
+      idempotencyKey: `first_day:${input.senderUserId}`,
+      payload: { source: 'gift_sent' },
+    });
+    await recordCloseFriendSignalTx(client, {
+      actorUserId: input.senderUserId,
+      targetUserId: input.recipientUserId,
+      signalType: 'gift_sent',
+      dedupKey: `gift:${giftTxId}`,
+      points: Math.min(40, Math.max(5, Math.floor(cost / 10))),
+      metadata: { giftId: input.giftId, cost },
+    });
+
+    return { giftTransactionId: giftTxId, newBalance: nextBalance, giftName: gift.name, totalCost: cost, idempotentReplay: false };
   });
 }
 
@@ -380,9 +621,8 @@ export async function reversePurchase(pool: Pool, purchaseToken: string, revoked
         WHERE po.purchase_token = $1 FOR UPDATE OF po`, [purchaseToken]);
     const order = orderResult.rows[0];
     if (!order || order.status !== 'credited') return { reversed: false };
-    const walletResult = await client.query<Parameters<typeof mapWallet>[0]>(
-      `SELECT wallet_id, coin_balance, purchased_diamonds, earned_diamonds, wallet_debt, created_at, updated_at
-       FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`, [order.user_id]);
+    const walletResult = await client.query<WalletRowShape>(
+      `SELECT ${WALLET_SELECT_COLUMNS} FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`, [order.user_id]);
     const wallet = walletResult.rows[0]!;
     const total = order.diamond_amount + order.bonus_amount;
     const fromPurchased = Math.min(wallet.purchased_diamonds, order.diamond_amount);
@@ -397,14 +637,13 @@ export async function reversePurchase(pool: Pool, purchaseToken: string, revoked
       [order.user_id, -fromPurchased - fromEarned, wallet.coin_balance, balanceAfter,
        -fromPurchased, -fromEarned, missing, 'Google Play purchase reversal', order.id,
        `purchase-reversal:${order.id}`, JSON.stringify({ revoked, debtAdded: missing })]);
-    await client.query(
+    const updated = await client.query<WalletRowShape>(
       `UPDATE wallet_accounts SET coin_balance = $1, purchased_diamonds = purchased_diamonds - $2,
          earned_diamonds = earned_diamonds - $3, wallet_debt = wallet_debt + $4, updated_at = now()
-       WHERE user_id = $5`, [balanceAfter, fromPurchased, fromEarned, missing, order.user_id]);
+       WHERE user_id = $5 RETURNING ${WALLET_SELECT_COLUMNS}`,
+      [balanceAfter, fromPurchased, fromEarned, missing, order.user_id]);
     await client.query(`UPDATE purchase_orders SET status = $1, wallet_transaction_id = $2, updated_at = now() WHERE id = $3`,
       [revoked ? 'revoked' : 'refunded', tx.rows[0]!.id, order.id]);
-    return { reversed: true, wallet: mapWallet((await client.query<Parameters<typeof mapWallet>[0]>(
-      `SELECT wallet_id, coin_balance, purchased_diamonds, earned_diamonds, wallet_debt, created_at, updated_at
-       FROM wallet_accounts WHERE user_id = $1`, [order.user_id])).rows[0]!) };
+    return { reversed: true, wallet: mapWallet(updated.rows[0]!) };
   });
 }

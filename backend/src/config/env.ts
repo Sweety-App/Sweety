@@ -28,6 +28,7 @@ export const envSchema = z
     GOOGLE_PLAY_PACKAGE_NAME: z.string().trim().min(1).default('com.tweovoice.app'),
     GOOGLE_PLAY_SERVICE_ACCOUNT_EMAIL: z.string().trim().email().optional(),
     GOOGLE_PLAY_SERVICE_ACCOUNT_PRIVATE_KEY: z.string().min(1).optional(),
+    GOOGLE_PLAY_RTDN_TOKEN: z.string().trim().min(16).optional(),
     STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'),
     LOCAL_STORAGE_DIR: z.string().trim().min(1).default('storage'),
     PUBLIC_API_BASE_URL: z.string().trim().url().optional(),

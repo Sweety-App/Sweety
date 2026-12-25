@@ -31,11 +31,28 @@ import {
   type GiftCategoryItem,
   type GiftHistoryItem,
   type HostLeavePolicy,
+  type HomeFeedResponse,
+  type MomentPostItem,
   type NotificationItem,
   type PrivacySettings,
   type PublicProfile,
+  type RankedRoomItem,
+  type RankedUserItem,
+  type RankingPeriod,
   type RelationshipStatusResponse,
   type RewardTask,
+  type RoomBackgroundCatalogItem,
+  type CloseFriendLevelInfo,
+  type CloseFriendRelationshipItem,
+  type FollowUserSummary,
+  type FriendsActiveRoomItem,
+  type GameCatalogItem,
+  type GameCode,
+  type GameInvitationItem,
+  type GameSessionView,
+  type TaskClaimResponse,
+  type TasksOverviewResponse,
+  type UserGiftInventoryItem,
   type RoomCategory,
   type RoomCategoryStatsItem,
   type RoomChatMessage,
@@ -1237,16 +1254,6 @@ export const api = {
       '/api/v1/wallet/purchases/verify', { method: 'POST', body: input },
     ),
 
-  sendWalletGift: (input: {
-    recipientUserId: string;
-    giftId: string;
-    quantity: number;
-    idempotencyKey: string;
-    contextType: 'direct' | 'profile';
-  }) => apiRequest<{ giftTransactionId: string; newBalance: number; giftName: string; totalCost: number }>(
-    '/api/v1/wallet/gifts/send', { method: 'POST', body: input },
-  ),
-
   listWalletGiftHistory: (options?: { cursor?: string | null; limit?: number }) => {
     const qs = new URLSearchParams();
     if (options?.cursor) qs.set('cursor', options.cursor);
@@ -1812,7 +1819,13 @@ export const api = {
 
   sendSessionGift: (
     sessionId: string,
-    input: { recipientUserId: string; giftId: string; quantity: number; idempotencyKey: string },
+    input: {
+      recipientUserId: string;
+      giftId: string;
+      quantity: number;
+      idempotencyKey: string;
+      paymentSource?: 'diamonds' | 'inventory';
+    },
   ) =>
     apiRequest<{
       giftTransactionId: string;
@@ -1829,6 +1842,337 @@ export const api = {
     }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/gifts`, {
       method: 'POST',
       body: input,
+    }),
+
+  // Home Discovery & Rankings
+  getHomeFeed: () => apiRequest<HomeFeedResponse>('/api/v1/home/feed'),
+
+  listPopularDiscovery: (params: { category?: string; q?: string; hasActiveSession?: boolean; cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.category && params.category !== 'all') q.set('category', params.category);
+    if (params.q) q.set('q', params.q);
+    if (params.hasActiveSession) q.set('hasActiveSession', 'true');
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ spaces: SpaceSummary[]; nextCursor: string | null }>(
+      `/api/v1/discovery/popular${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listFriendsActiveRooms: (params: { cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ rooms: FriendsActiveRoomItem[]; nextCursor: string | null }>(
+      `/api/v1/discovery/friends-rooms${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listRecentActiveRooms: (params: { cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ spaces: SpaceSummary[]; nextCursor: string | null }>(
+      `/api/v1/discovery/recent-rooms${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listUserRankings: (period: RankingPeriod = 'weekly', limit = 25) =>
+    apiRequest<{ period: RankingPeriod; rankings: RankedUserItem[] }>(
+      `/api/v1/rankings/users?period=${encodeURIComponent(period)}&limit=${limit}`,
+    ),
+
+  listRoomRankings: (period: RankingPeriod = 'weekly', limit = 25) =>
+    apiRequest<{ period: RankingPeriod; rankings: RankedRoomItem[] }>(
+      `/api/v1/rankings/rooms?period=${encodeURIComponent(period)}&limit=${limit}`,
+    ),
+
+  // Task Center, Milestones & Speaker Duration Heartbeat
+  listTasks: () => apiRequest<TasksOverviewResponse>('/api/v1/tasks'),
+
+  listTasksHistory: (limit = 30) =>
+    apiRequest<{ claims: Array<{ id: string; kind: 'daily' | 'milestone'; code: string; title: string; rewardDiamonds: number; rewardGiftQty: number; giftName: string | null; createdAt: string }> }>(
+      `/api/v1/tasks/history?limit=${limit}`,
+    ),
+
+  claimDailyTask: (code: string, idempotencyKey: string) =>
+    apiRequest<TaskClaimResponse>(`/api/v1/tasks/${encodeURIComponent(code)}/claim`, {
+      method: 'POST',
+      body: { idempotencyKey },
+    }),
+
+  claimMilestone: (code: string, idempotencyKey: string) =>
+    apiRequest<TaskClaimResponse>(`/api/v1/milestones/${encodeURIComponent(code)}/claim`, {
+      method: 'POST',
+      body: { idempotencyKey },
+    }),
+
+  recordSpeakerHeartbeat: (sessionId: string) =>
+    apiRequest<{ countedTotalTodaySeconds: number; deltaSeconds: number; targetSeconds: number }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/speaker-heartbeat`,
+      { method: 'POST', body: {} },
+    ),
+
+  // Wallet Inventory & Direct/Inventory Gifting
+  listWalletGiftInventory: () =>
+    apiRequest<{ inventory: UserGiftInventoryItem[] }>('/api/v1/wallet/gifts/inventory'),
+
+  purchaseGiftIntoInventory: (input: { giftId: string; quantity: number; idempotencyKey: string }) =>
+    apiRequest<{
+      walletTransactionId: string;
+      wallet: WalletSummary;
+      giftId: string;
+      giftName: string;
+      quantity: number;
+      ownedQuantity: number;
+      totalCost: number;
+      idempotentReplay: boolean;
+    }>('/api/v1/wallet/gifts/purchase', { method: 'POST', body: input }),
+
+  sendWalletGift: (input: {
+    recipientUserId: string;
+    giftId: string;
+    quantity: number;
+    idempotencyKey: string;
+    contextType?: 'direct' | 'profile';
+    paymentSource?: 'diamonds' | 'inventory';
+  }) =>
+    apiRequest<{
+      giftTransactionId: string;
+      newBalance: number;
+      giftName: string;
+      totalCost: number;
+      idempotentReplay: boolean;
+    }>('/api/v1/wallet/gifts/send', { method: 'POST', body: input }),
+
+  // Close Friends
+  listCloseFriends: (params: { cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{
+      closeFriends: CloseFriendRelationshipItem[];
+      levels: CloseFriendLevelInfo[];
+      nextCursor: string | null;
+    }>(`/api/v1/close-friends${qs ? `?${qs}` : ''}`);
+  },
+
+  listCloseFriendLevels: () =>
+    apiRequest<{ levels: CloseFriendLevelInfo[] }>('/api/v1/close-friends/levels'),
+
+  getCloseFriendProgress: (userId: string) =>
+    apiRequest<CloseFriendRelationshipItem & { levels: CloseFriendLevelInfo[] }>(
+      `/api/v1/close-friends/${encodeURIComponent(userId)}`,
+    ),
+
+  // One-Way Follows, Moments & Validated Shares
+  followUser: (targetUserId: string) =>
+    apiRequest<{ following: boolean; alreadyFollowing: boolean }>('/api/v1/follows', {
+      method: 'POST',
+      body: { targetUserId },
+    }),
+
+  unfollowUser: (targetUserId: string) =>
+    apiRequest<void>(`/api/v1/follows/${encodeURIComponent(targetUserId)}`, {
+      method: 'DELETE',
+    }),
+
+  listFollowing: (params: { cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ users: FollowUserSummary[]; nextCursor: string | null }>(
+      `/api/v1/follows/following${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listFollowers: (params: { cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ users: FollowUserSummary[]; nextCursor: string | null }>(
+      `/api/v1/follows/followers${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  listMoments: (params: { feed?: 'all' | 'following' | 'mine'; authorId?: string; cursor?: string | null; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.feed) q.set('feed', params.feed);
+    if (params.authorId) q.set('authorId', params.authorId);
+    if (params.cursor) q.set('cursor', params.cursor);
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ moments: MomentPostItem[]; nextCursor: string | null }>(
+      `/api/v1/moments${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  createMoment: (input: { body: string; category?: string; visibility?: 'PUBLIC' | 'FRIENDS'; spaceId?: string }) =>
+    apiRequest<{ moment: MomentPostItem }>('/api/v1/moments', { method: 'POST', body: input }),
+
+  likeMoment: (momentId: string) =>
+    apiRequest<{ liked: boolean; likesCount: number }>(`/api/v1/moments/${encodeURIComponent(momentId)}/like`, {
+      method: 'POST',
+      body: {},
+    }),
+
+  unlikeMoment: (momentId: string) =>
+    apiRequest<{ liked: boolean; likesCount: number }>(`/api/v1/moments/${encodeURIComponent(momentId)}/like`, {
+      method: 'DELETE',
+    }),
+
+  recordShareAction: (input: {
+    targetType: 'space' | 'session' | 'game' | 'profile' | 'app';
+    targetId?: string;
+    recipientUserId?: string;
+    channel?: string;
+    idempotencyKey: string;
+  }) =>
+    apiRequest<{ shareId: string; idempotentReplay: boolean }>('/api/v1/social/shares', {
+      method: 'POST',
+      body: input,
+    }),
+
+  // Room Backgrounds
+  listBackgrounds: () =>
+    apiRequest<{ backgrounds: RoomBackgroundCatalogItem[] }>('/api/v1/backgrounds'),
+
+  listMyBackgrounds: () =>
+    apiRequest<{ backgrounds: RoomBackgroundCatalogItem[] }>('/api/v1/backgrounds/mine'),
+
+  purchaseBackground: (backgroundCode: string, idempotencyKey: string) =>
+    apiRequest<{
+      background: RoomBackgroundCatalogItem;
+      wallet: WalletSummary;
+      idempotentReplay: boolean;
+    }>('/api/v1/backgrounds/purchase', {
+      method: 'POST',
+      body: { backgroundCode, idempotencyKey },
+    }),
+
+  selectSessionBackground: (sessionId: string, backgroundCode: string) =>
+    apiRequest<{ sessionId: string; spaceId: string; background: RoomBackgroundCatalogItem }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/background`,
+      { method: 'PATCH', body: { backgroundCode } },
+    ),
+
+  selectSpaceBackground: (spaceId: string, backgroundCode: string) =>
+    apiRequest<{ spaceId: string; background: RoomBackgroundCatalogItem }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/background`,
+      { method: 'PATCH', body: { backgroundCode } },
+    ),
+
+  // Multiplayer Games
+  listGames: () =>
+    apiRequest<{
+      games: GameCatalogItem[];
+      recentResults: Array<{
+        id: string;
+        gameSessionId: string;
+        gameCode: GameCode;
+        gameName: string;
+        outcome: string;
+        rank: number;
+        score: number;
+        roundsCompleted: number;
+        recordedAt: string;
+      }>;
+      achievements: Array<{
+        code: string;
+        title: string;
+        description: string;
+        gameCode: string | null;
+        iconKey: string;
+        unlocked: boolean;
+        unlockedAt: string | null;
+      }>;
+      stats: { matchesPlayed: number; wins: number };
+    }>('/api/v1/games'),
+
+  listGameSessions: (params: { gameCode?: GameCode; voiceSessionId?: string; mine?: boolean; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.gameCode) q.set('gameCode', params.gameCode);
+    if (params.voiceSessionId) q.set('voiceSessionId', params.voiceSessionId);
+    if (params.mine) q.set('mine', 'true');
+    if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<{ sessions: GameSessionView[] }>(`/api/v1/games/sessions${qs ? `?${qs}` : ''}`);
+  },
+
+  createGameSession: (input: {
+    gameCode: GameCode;
+    title?: string;
+    visibility?: 'PUBLIC' | 'FRIENDS' | 'PRIVATE';
+    maxPlayers?: number;
+    targetRounds?: number;
+    voiceSessionId?: string;
+    spaceId?: string;
+    idempotencyKey?: string;
+  }) => apiRequest<{ session: GameSessionView }>('/api/v1/games/sessions', { method: 'POST', body: input }),
+
+  getGameSession: (gameSessionId: string) =>
+    apiRequest<{ session: GameSessionView }>(`/api/v1/games/sessions/${encodeURIComponent(gameSessionId)}`),
+
+  joinGameSession: (gameSessionId: string) =>
+    apiRequest<{ session: GameSessionView }>(`/api/v1/games/sessions/${encodeURIComponent(gameSessionId)}/join`, {
+      method: 'POST',
+      body: {},
+    }),
+
+  leaveGameSession: (gameSessionId: string) =>
+    apiRequest<{ session: GameSessionView }>(`/api/v1/games/sessions/${encodeURIComponent(gameSessionId)}/leave`, {
+      method: 'POST',
+      body: {},
+    }),
+
+  startGameSession: (gameSessionId: string) =>
+    apiRequest<{ session: GameSessionView }>(`/api/v1/games/sessions/${encodeURIComponent(gameSessionId)}/start`, {
+      method: 'POST',
+      body: {},
+    }),
+
+  submitGameMove: (
+    gameSessionId: string,
+    move: {
+      action: string;
+      tokenIndex?: number;
+      tileIndex?: number;
+      side?: 'left' | 'right';
+      choice?: 'truth' | 'dare';
+      pocket?: 'tl' | 'tr' | 'bl' | 'br';
+      power?: number;
+    },
+  ) =>
+    apiRequest<{ session: GameSessionView; summaryText: string; finished: boolean }>(
+      `/api/v1/games/sessions/${encodeURIComponent(gameSessionId)}/move`,
+      { method: 'POST', body: move },
+    ),
+
+  inviteToGameSession: (gameSessionId: string, recipientUserId: string) =>
+    apiRequest<{ invitationId: string }>(`/api/v1/games/sessions/${encodeURIComponent(gameSessionId)}/invite`, {
+      method: 'POST',
+      body: { recipientUserId },
+    }),
+
+  listGameInvitations: () =>
+    apiRequest<{ invitations: GameInvitationItem[] }>('/api/v1/games/invitations'),
+
+  acceptGameInvitation: (invitationId: string) =>
+    apiRequest<{ session: GameSessionView }>(
+      `/api/v1/games/invitations/${encodeURIComponent(invitationId)}/accept`,
+      { method: 'POST', body: {} },
+    ),
+
+  declineGameInvitation: (invitationId: string) =>
+    apiRequest<void>(`/api/v1/games/invitations/${encodeURIComponent(invitationId)}/decline`, {
+      method: 'POST',
+      body: {},
     }),
 
   // Families

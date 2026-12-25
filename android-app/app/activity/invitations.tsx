@@ -252,7 +252,7 @@ export default function InvitationsScreen() {
       <View style={styles.header}>
         <Pressable
           onPress={() =>
-            router.canGoBack() ? router.back() : router.replace('/(tabs)/mine')
+            router.canGoBack() ? router.back() : router.replace('/(tabs)/profile')
           }
           accessibilityRole="button"
           accessibilityLabel="Back"

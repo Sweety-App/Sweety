@@ -526,6 +526,24 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
           }
         }
         if (envEvt.sessionId) {
+          if (envEvt.event === 'session.background_changed') {
+            const nextBg = typeof envEvt.payload.backgroundCode === 'string' ? envEvt.payload.backgroundCode : undefined;
+            if (nextBg) {
+              queryClient.setQueryData<{ session: VoiceSessionDetail }>(
+                ['session', envEvt.sessionId],
+                (old) =>
+                  old?.session
+                    ? { session: { ...old.session, backgroundCode: nextBg } }
+                    : old,
+              );
+            }
+            void queryClient.invalidateQueries({ queryKey: ['session', envEvt.sessionId] });
+            if (envEvt.spaceId) {
+              void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId] });
+              void queryClient.invalidateQueries({ queryKey: ['spaces'] });
+            }
+            return;
+          }
           if (
             (envEvt.event === 'session.participant.muted' ||
               envEvt.event === 'session.participant.unmuted') &&

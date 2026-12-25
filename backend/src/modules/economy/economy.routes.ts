@@ -19,16 +19,20 @@ import {
   sendSessionGift,
 } from '../../database/queries/economy.queries.js';
 import {
-  claimDiamondReward,
   creditVerifiedPlayPurchase,
   getDiamondWallet,
   listDiamondPackages,
   listDiamondWalletTransactions,
-  listRewardHistory,
-  listRewardTasks,
+  listUserGiftInventory,
+  purchaseGiftIntoInventory,
   reversePurchase,
   sendProfileGift,
 } from '../../database/queries/diamond-wallet.queries.js';
+import {
+  claimTaskOrMilestoneReward,
+  listTaskAndMilestoneHistory,
+  listUserTasksAndMilestones,
+} from '../tasks/tasks.queries.js';
 import { verifyGooglePlayProductPurchase } from './google-play.service.js';
 import { getSessionDetail } from '../../database/queries/sessions.queries.js';
 import { getRoomDetail } from '../../database/queries/room-helpers.js';
@@ -40,13 +44,6 @@ import { GIFT_CATEGORIES, sendGiftSchema } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
 import type { MessagingRealtimeHub } from '../realtime/messaging.ws.js';
 import type { RedisProvider } from '../../providers/redis.provider.js';
-
-interface UserRoutesDeps {
-  pool: Pool;
-  env: AppEnv;
-  redis: RedisProvider;
-  verifyFirebaseToken?: FirebaseTokenVerifier;
-}
 
 const roomIdParamSchema = z.object({
   roomId: z.string().uuid('Invalid room ID.'),
@@ -78,7 +75,11 @@ const cursorHistoryQuerySchema = z.object({
 });
 
 const walletTransactionsQuerySchemaV2 = z.object({
-  type: z.enum(['all', 'diamond_purchase', 'recharge_bonus', 'task_reward', 'daily_reward', 'referral_reward', 'gift_sent', 'gift_received', 'refund', 'admin_adjustment']).default('all'),
+  type: z.enum([
+    'all', 'diamond_purchase', 'recharge_bonus', 'task_reward', 'milestone_reward',
+    'daily_reward', 'referral_reward', 'gift_purchase', 'gift_sent', 'gift_received',
+    'background_purchase', 'refund', 'admin_adjustment',
+  ]).default('all'),
   cursor: z.string().trim().min(1).max(512).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30),
 });
@@ -93,12 +94,19 @@ const rewardClaimSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(128),
 }).strict();
 
+const walletGiftPurchaseSchema = z.object({
+  giftId: z.string().uuid(),
+  quantity: z.number().int().min(1).max(99),
+  idempotencyKey: z.string().trim().min(8).max(128),
+}).strict();
+
 const walletGiftSendSchema = z.object({
   recipientUserId: z.string().uuid(),
   giftId: z.string().uuid(),
   quantity: z.number().int().min(1).max(99),
   idempotencyKey: z.string().trim().min(8).max(128),
   contextType: z.enum(['direct', 'profile']).default('profile'),
+  paymentSource: z.enum(['diamonds', 'inventory']).optional().default('diamonds'),
 }).strict();
 
 const rewardHistoryQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30) });
@@ -209,6 +217,20 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
     return { gifts: await listActiveGifts(pool, query.category) };
   });
 
+  app.get('/api/v1/wallet/gifts/inventory', { preHandler: requireUserAuth }, async (request) => {
+    const items = await listUserGiftInventory(pool, request.authUser!.userId);
+    return { inventory: items };
+  });
+
+  app.post('/api/v1/wallet/gifts/purchase', { preHandler: requireUserAuth }, async (request, reply) => {
+    const body = walletGiftPurchaseSchema.parse(request.body);
+    const result = await purchaseGiftIntoInventory(pool, {
+      ...body,
+      userId: request.authUser!.userId,
+    });
+    return reply.code(result.idempotentReplay ? 200 : 201).send(result);
+  });
+
   app.post('/api/v1/wallet/gifts/send', { preHandler: requireUserAuth }, async (request, reply) => {
     const body = walletGiftSendSchema.parse(request.body);
     const result = await sendProfileGift(pool, {
@@ -228,19 +250,78 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
     return { sent: sent.gifts, received: received.gifts, sentNextCursor: sent.nextCursor, receivedNextCursor: received.nextCursor };
   });
 
-  app.get('/api/v1/wallet/rewards/tasks', { preHandler: requireUserAuth }, async (request) => ({
-    tasks: await listRewardTasks(pool, request.authUser!.userId),
-  }));
+  app.get('/api/v1/wallet/rewards/tasks', { preHandler: requireUserAuth }, async (request) => {
+    const overview = await listUserTasksAndMilestones(pool, request.authUser!.userId);
+    return { tasks: overview.dailyTasks, milestones: overview.milestones, summary: overview.summary };
+  });
 
   app.post('/api/v1/wallet/rewards/claim', { preHandler: requireUserAuth }, async (request, reply) => {
     const body = rewardClaimSchema.parse(request.body);
-    const result = await claimDiamondReward(pool, request.authUser!.userId, body.taskCode, body.idempotencyKey);
+    const result = await claimTaskOrMilestoneReward(pool, request.authUser!.userId, {
+      kind: 'daily',
+      code: body.taskCode,
+      idempotencyKey: body.idempotencyKey,
+    });
     return reply.code(result.idempotentReplay ? 200 : 201).send(result);
   });
 
   app.get('/api/v1/wallet/rewards/history', { preHandler: requireUserAuth }, async (request) => {
     const query = rewardHistoryQuerySchema.parse(request.query);
-    return { rewards: await listRewardHistory(pool, request.authUser!.userId, query.limit) };
+    return { rewards: await listTaskAndMilestoneHistory(pool, request.authUser!.userId, query.limit) };
+  });
+
+  // Google Play Real-Time Developer Notifications (Pub/Sub push webhook)
+  app.post('/api/v1/webhooks/google-play/rtdn', async (request, reply) => {
+    if (env.GOOGLE_PLAY_RTDN_TOKEN) {
+      const provided =
+        (typeof request.headers['x-rtdn-token'] === 'string' && request.headers['x-rtdn-token']) ||
+        (request.query && typeof (request.query as Record<string, unknown>).token === 'string'
+          ? String((request.query as Record<string, unknown>).token)
+          : '');
+      if (provided !== env.GOOGLE_PLAY_RTDN_TOKEN) {
+        throw new AppError(401, 'INVALID_WEBHOOK_TOKEN', 'Invalid Google Play RTDN verification token.');
+      }
+    }
+    const envelope = (request.body ?? {}) as { message?: { data?: string } };
+    const encoded = envelope.message?.data;
+    if (!encoded) {
+      return reply.code(202).send({ received: true, processed: false });
+    }
+    let decoded: {
+      packageName?: string;
+      oneTimeProductNotification?: { notificationType?: number; purchaseToken?: string; sku?: string };
+      voidedPurchaseNotification?: { purchaseToken?: string; productType?: number };
+    };
+    try {
+      decoded = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+    } catch {
+      throw new AppError(400, 'INVALID_RTDN_PAYLOAD', 'Malformed Google Play RTDN payload.');
+    }
+    if (decoded.packageName && decoded.packageName !== env.GOOGLE_PLAY_PACKAGE_NAME) {
+      return reply.code(202).send({ received: true, ignored: true });
+    }
+    const purchaseToken =
+      decoded.voidedPurchaseNotification?.purchaseToken ??
+      decoded.oneTimeProductNotification?.purchaseToken;
+    const notifType = decoded.oneTimeProductNotification?.notificationType;
+    if (purchaseToken && (decoded.voidedPurchaseNotification || notifType === 2)) {
+      const orderRow = await pool.query<{ user_id: string; product_id: string }>(
+        `SELECT user_id, product_id FROM purchase_orders WHERE purchase_token = $1`,
+        [purchaseToken],
+      );
+      if (orderRow.rows[0]) {
+        const verified = await verifyGooglePlayProductPurchase(
+          env,
+          orderRow.rows[0].product_id,
+          purchaseToken,
+          orderRow.rows[0].user_id,
+        );
+        if (verified.purchaseState === 1) {
+          await reversePurchase(pool, purchaseToken, true);
+        }
+      }
+    }
+    return reply.code(200).send({ received: true, processed: true });
   });
 
   // Room Gift Recipients, Feed & Atomic Gift Sending
@@ -392,6 +473,7 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
         giftId: body.giftId,
         quantity: body.quantity,
         idempotencyKey: body.idempotencyKey,
+        paymentSource: body.paymentSource,
       });
 
       if (!result.idempotentReplay && room2Events) {

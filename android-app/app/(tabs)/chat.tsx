@@ -4,6 +4,7 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -11,8 +12,8 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
-import { useQuery } from '@tanstack/react-query';
-import { Bell, MessageCircle, Search, UserPlus, Users, WifiOff, X } from 'lucide-react-native';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Bell, Heart, MessageCircle, Search, UserPlus, Users, WifiOff, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { AvatarWithPresence, StateView } from '@/components/tweo';
@@ -54,6 +55,20 @@ export default function ChatInboxTabScreen() {
   const [nextCursor, setNextCursor] = useState<string | null | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const closeFriendsQuery = useQuery({
+    queryKey: ['close-friends', 'chat-strip'],
+    queryFn: () => api.listCloseFriends({ limit: 25 }),
+    enabled: isAuthenticated,
+    staleTime: 30_000,
+  });
+
+  const openCloseFriendDmMutation = useMutation({
+    mutationFn: (userId: string) => api.openDmThread(userId),
+    onSuccess: ({ thread }) => {
+      router.push({ pathname: '/dm/[threadId]', params: { threadId: thread.id } });
+    },
+  });
 
   const threadsQuery = useQuery({
     queryKey: ['dm', 'threads'],
@@ -195,6 +210,15 @@ export default function ChatInboxTabScreen() {
           </Pressable>
 
           <Pressable
+            onPress={() => router.push('/close-friends')}
+            accessibilityRole="button"
+            accessibilityLabel="Close Friends"
+            style={({ pressed }) => [styles.headerIconBtn, pressed && styles.btnPressed]}
+          >
+            <Heart size={18} strokeWidth={iconTokens.strokeWidth} color={brandColors.primary} />
+          </Pressable>
+
+          <Pressable
             onPress={() => router.push('/friends')}
             accessibilityRole="button"
             accessibilityLabel="Friends list"
@@ -255,17 +279,69 @@ export default function ChatInboxTabScreen() {
           />
         }
         ListHeaderComponent={
-          pendingIncomingCount > 0 ? (
-            <Pressable
-              onPress={() => router.push('/friends/requests')}
-              style={({ pressed }) => [styles.reqBanner, pressed && styles.cardPressed]}
-            >
-              <Text style={styles.reqBannerTitle}>
-                {pendingIncomingCount} pending friend request{pendingIncomingCount > 1 ? 's' : ''}
-              </Text>
-              <Text style={styles.reqBannerAction}>Review</Text>
-            </Pressable>
-          ) : undefined
+          <View style={styles.chatHeaderStack}>
+            {(closeFriendsQuery.data?.closeFriends.length ?? 0) > 0 ? (
+              <View style={styles.cfStripBox}>
+                <View style={styles.cfStripHead}>
+                  <View style={styles.cfStripTitleRow}>
+                    <Heart size={13} color={brandColors.primary} />
+                    <Text style={styles.cfStripTitle}>Close Friends</Text>
+                  </View>
+                  <Pressable onPress={() => router.push('/close-friends')}>
+                    <Text style={styles.cfStripMore}>See Tiers</Text>
+                  </Pressable>
+                </View>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.cfScroll}
+                >
+                  {closeFriendsQuery.data!.closeFriends.slice(0, 12).map((cf) => (
+                    <Pressable
+                      key={cf.userId}
+                      onPress={() => openCloseFriendDmMutation.mutate(cf.userId)}
+                      style={({ pressed }) => [styles.cfChip, pressed && styles.btnPressed]}
+                    >
+                      <AvatarWithPresence
+                        name={cf.displayName}
+                        avatarId={cf.avatarId}
+                        size="sm"
+                        online={cf.isOnline}
+                      />
+                      <Text numberOfLines={1} style={styles.cfName}>
+                        {cf.displayName}
+                      </Text>
+                      <View
+                        style={[
+                          styles.cfLevelBadge,
+                          { backgroundColor: `${cf.badgeColor || '#EC4899'}22` },
+                        ]}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.cfLevelText, { color: cf.badgeColor || '#BE185D' }]}
+                        >
+                          {cf.levelName}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </View>
+            ) : null}
+
+            {pendingIncomingCount > 0 ? (
+              <Pressable
+                onPress={() => router.push('/friends/requests')}
+                style={({ pressed }) => [styles.reqBanner, pressed && styles.cardPressed]}
+              >
+                <Text style={styles.reqBannerTitle}>
+                  {pendingIncomingCount} pending friend request{pendingIncomingCount > 1 ? 's' : ''}
+                </Text>
+                <Text style={styles.reqBannerAction}>Review</Text>
+              </Pressable>
+            ) : null}
+          </View>
         }
         ListEmptyComponent={
           threadsQuery.isPending ? (
@@ -486,5 +562,60 @@ const styles = StyleSheet.create({
   footerLoader: {
     paddingVertical: spacing[2],
     alignItems: 'center',
+  },
+  chatHeaderStack: {
+    gap: 10,
+    marginBottom: 4,
+  },
+  cfStripBox: {
+    backgroundColor: colors.bg.surface,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.border.subtle,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    gap: 8,
+  },
+  cfStripHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  cfStripTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  cfStripTitle: {
+    fontSize: 13,
+    fontWeight: fontWeights.extrabold,
+    color: colors.text.primary,
+  },
+  cfStripMore: {
+    fontSize: 12,
+    fontWeight: fontWeights.bold,
+    color: brandColors.primary,
+  },
+  cfScroll: {
+    gap: 10,
+  },
+  cfChip: {
+    width: 82,
+    alignItems: 'center',
+    gap: 4,
+  },
+  cfName: {
+    fontSize: 11,
+    fontWeight: fontWeights.bold,
+    color: colors.text.primary,
+  },
+  cfLevelBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radii.full,
+  },
+  cfLevelText: {
+    fontSize: 9,
+    fontWeight: fontWeights.extrabold,
   },
 });

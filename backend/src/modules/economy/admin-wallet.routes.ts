@@ -128,7 +128,11 @@ const adminGiftQuerySchema = z.object({
 const adminTxQuerySchema = z.object({
   q: z.string().trim().max(128).optional(),
   entryType: z
-    .enum(['all', 'welcome_grant', 'demo_topup', 'gift_sent', 'admin_adjustment'])
+    .enum([
+      'all', 'welcome_grant', 'demo_topup', 'gift_purchase', 'gift_sent', 'gift_received',
+      'diamond_purchase', 'recharge_bonus', 'task_reward', 'milestone_reward',
+      'daily_reward', 'referral_reward', 'background_purchase', 'refund', 'admin_adjustment',
+    ])
     .optional()
     .default('all'),
   page: z.coerce.number().int().min(1).default(1),

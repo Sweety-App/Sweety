@@ -19,6 +19,8 @@ import {
   query,
   withTransaction,
 } from '../connection/pool.js';
+import { recordCloseFriendSignalTx } from '../../modules/social/close-friends.service.js';
+import { recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries.js';
 
 export async function listFriends(
   db: SqlExecutor,
@@ -1238,6 +1240,20 @@ export async function sendDmMessageResult(
        WHERE conversation_id = $1 AND user_id = $2`,
       [input.conversationId, input.senderUserId, msg.created_at],
     );
+
+    await recordCloseFriendSignalTx(client, {
+      actorUserId: input.senderUserId,
+      targetUserId: peer.peer_id,
+      signalType: 'dm_message',
+      dedupKey: `dm:${msg.id}`,
+      metadata: { conversationId: input.conversationId },
+    });
+    await recordVerifiedActivityEventTx(client, {
+      userId: input.senderUserId,
+      eventType: 'FIRST_DAY_COMPLETED',
+      idempotencyKey: `first_day:${input.senderUserId}`,
+      payload: { source: 'dm_message' },
+    });
 
     return {
       created: true,

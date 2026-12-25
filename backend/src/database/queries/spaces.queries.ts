@@ -29,6 +29,7 @@ import {
   assertSpacePermission,
   resolveSpacePermissions,
 } from '../../modules/room2/permissions.service.js';
+import { recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries.js';
 import type {
   SpaceDetail,
   SpaceInvitationItem,
@@ -93,6 +94,7 @@ interface SpaceRow {
   language: string | null;
   cover_image_id: CoverImageId | null;
   cover_image_url: string | null;
+  background_code?: string;
   space_type: SpaceType;
   visibility: SpaceVisibility;
   status: SpaceStatus;
@@ -125,6 +127,7 @@ function toSpaceSummary(row: SpaceRow): SpaceSummary {
     language: row.language,
     coverImageId: row.cover_image_id,
     coverImageUrl: row.cover_image_url,
+    backgroundCode: row.background_code ?? 'bg_free_01',
     spaceType: row.space_type,
     visibility: row.visibility,
     status: row.status,
@@ -201,7 +204,7 @@ export async function getSpaceDetail(
   const res = await db.query<SpaceRow>(
     `SELECT
        s.id, s.legacy_room_id, s.name, s.description, s.category, s.language,
-       s.cover_image_id, s.cover_image_url, s.space_type, s.visibility, s.status,
+       s.cover_image_id, s.cover_image_url, s.background_code, s.space_type, s.visibility, s.status,
        s.owner_user_id,
        u.username AS owner_username,
        COALESCE(up.display_name, u.username, 'User') AS owner_display_name,
@@ -408,6 +411,19 @@ export async function createSpace(pool: Pool, input: CreateSpaceInput): Promise<
          VALUES ($1, $2, 'OWNER', 'ACTIVE')`,
         [createdId, input.ownerUserId],
       );
+
+      await recordVerifiedActivityEventTx(client, {
+        userId: input.ownerUserId,
+        eventType: 'ROOM_CREATED',
+        idempotencyKey: `space_created:${createdId}`,
+        payload: { spaceId: createdId, name: input.name.trim(), spaceType },
+      });
+      await recordVerifiedActivityEventTx(client, {
+        userId: input.ownerUserId,
+        eventType: 'FIRST_DAY_COMPLETED',
+        idempotencyKey: `first_day:${input.ownerUserId}`,
+        payload: { source: 'space_created', spaceId: createdId },
+      });
 
       const eventId = await recordSpaceEventTx(client, {
         spaceId: createdId,
@@ -2139,7 +2155,7 @@ export async function listSpacesForDiscovery(
   const res = await db.query<SpaceRow>(
     `SELECT
        s.id, s.legacy_room_id, s.name, s.description, s.category, s.language,
-       s.cover_image_id, s.cover_image_url, s.space_type, s.visibility, s.status,
+       s.cover_image_id, s.cover_image_url, s.background_code, s.space_type, s.visibility, s.status,
        s.owner_user_id,
        u.username AS owner_username,
        COALESCE(up.display_name, u.username, 'User') AS owner_display_name,

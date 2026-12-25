@@ -87,6 +87,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0016_room_2_0_spaces_and_sessions.sql',
       '0017_room_10_seats_and_speaker_invitations.sql',
       '0018_diamond_wallet_rewards_and_purchases.sql',
+      '0019_social_platform_transformation.sql',
     ]);
     expect(firstRun.alreadyApplied).toEqual([]);
 
@@ -111,6 +112,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0016_room_2_0_spaces_and_sessions.sql',
       '0017_room_10_seats_and_speaker_invitations.sql',
       '0018_diamond_wallet_rewards_and_purchases.sql',
+      '0019_social_platform_transformation.sql',
     ]);
 
     const tablesRes = await testPool.query<{ table_name: string }>(
@@ -181,9 +183,42 @@ describe('PostgreSQL migrations and schema integrity', () => {
         'moderation_actions',
         'outbox_events',
         'api_idempotency_keys',
+        'user_gift_inventory',
+        'milestones',
+        'user_milestone_progress',
+        'milestone_claims',
+        'task_activity_events',
+        'speaker_time_segments',
+        'user_follows',
+        'moments',
+        'moment_likes',
+        'share_actions',
+        'close_friend_levels',
+        'close_friend_scores',
+        'close_friend_events',
+        'room_backgrounds',
+        'user_backgrounds',
+        'games',
+        'game_sessions',
+        'game_participants',
+        'game_invitations',
+        'game_results',
+        'game_achievements',
+        'user_game_achievements',
         'schema_migrations',
       ]),
     );
+
+    const [dailyTaskCount, milestoneCount, bgCount, gamesCount] = await Promise.all([
+      testPool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM reward_tasks WHERE task_group = 'daily' AND active = TRUE`),
+      testPool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM milestones WHERE active = TRUE`),
+      testPool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM room_backgrounds WHERE active = TRUE`),
+      testPool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM games WHERE active = TRUE`),
+    ]);
+    expect(Number(dailyTaskCount.rows[0]?.count)).toBe(11);
+    expect(Number(milestoneCount.rows[0]?.count)).toBe(5);
+    expect(Number(bgCount.rows[0]?.count)).toBe(4);
+    expect(Number(gamesCount.rows[0]?.count)).toBe(5);
 
     const packageCount = await testPool.query<{ count: string }>(
       `SELECT COUNT(*)::text AS count FROM diamond_packages WHERE active = TRUE`,

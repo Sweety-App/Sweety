@@ -274,6 +274,7 @@ export const sendGiftSchema = z
     giftId: z.string().min(1),
     quantity: z.number().int().min(1).max(99),
     idempotencyKey: z.string().min(8),
+    paymentSource: z.enum(['diamonds', 'inventory']).optional(),
   })
   .strict();
 
@@ -311,6 +312,8 @@ export interface UserMe extends UserSummary {
   role: PlatformRole;
   status: 'active' | 'suspended' | 'banned';
   coinBalance: number;
+  followersCount?: number;
+  followingCount?: number;
   profileCompleted: boolean;
   createdAt: string;
 }
@@ -318,6 +321,15 @@ export interface UserMe extends UserSummary {
 export interface PublicProfile extends UserSummary {
   createdAt: string;
   friendCount: number;
+  followersCount?: number;
+  followingCount?: number;
+  isFollowing?: boolean;
+  closeFriend?: {
+    score: number;
+    level: number;
+    levelName: string;
+    badgeColor: string;
+  };
   relationship: 'self' | 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending' | 'blocked';
   friendRequestId?: string | null;
   blockedByViewer?: boolean;
@@ -670,9 +682,262 @@ export interface WalletSummary {
   availableDiamonds: number;
   purchasedDiamonds: number;
   earnedDiamonds: number;
+  totalPurchasedDiamonds?: number;
+  totalEarnedDiamonds?: number;
+  totalSpentDiamonds?: number;
   walletDebt: number;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface UserGiftInventoryItem {
+  giftId: string;
+  giftName: string;
+  description: string;
+  iconKey: string;
+  coinCost: number;
+  tier: 'standard' | 'featured';
+  category: string;
+  ownedQuantity: number;
+  receivedQuantity: number;
+  purchasedQuantity: number;
+  updatedAt: string;
+}
+
+export type TaskProgressState = 'IN_PROGRESS' | 'CLAIMABLE' | 'CLAIMED';
+
+export interface TaskCenterItem {
+  id: string;
+  code: string;
+  kind: 'daily' | 'milestone';
+  category: string;
+  title: string;
+  description: string;
+  progress: number;
+  targetCount: number;
+  state: TaskProgressState;
+  rewardDiamonds: number;
+  rewardGiftQty: number;
+  rewardGiftName: string | null;
+  rewardGiftIconKey: string | null;
+  goRoute: string;
+  iconKey: string;
+  periodKey: string | null;
+  claimsToday: number;
+  dailyLimit: number;
+  completed: boolean;
+}
+
+export interface TasksOverviewResponse {
+  dailyTasks: TaskCenterItem[];
+  milestones: TaskCenterItem[];
+  summary: {
+    claimableCount: number;
+    dailyCompletedCount: number;
+    milestonesCompletedCount: number;
+  };
+  resetTimezone: string;
+  nextResetAt: string;
+}
+
+export interface TaskClaimResponse {
+  idempotentReplay: boolean;
+  claimId: string;
+  rewardDiamonds: number;
+  rewardGiftQty: number;
+  rewardGiftName: string | null;
+  wallet: WalletSummary;
+}
+
+export interface CloseFriendLevelInfo {
+  level: number;
+  levelName: string;
+  minScore: number;
+  badgeColor: string;
+  perksDescription: string;
+}
+
+export interface CloseFriendRelationshipItem {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  score: number;
+  level: number;
+  levelName: string;
+  badgeColor: string;
+  nextLevelName: string | null;
+  nextLevelMinScore: number | null;
+  progressPercent: number;
+  breakdown: {
+    chatPoints: number;
+    voicePoints: number;
+    giftPoints: number;
+    gamePoints: number;
+    otherPoints: number;
+  };
+  isOnline: boolean;
+  lastInteractionAt: string;
+}
+
+export interface RoomBackgroundCatalogItem {
+  id: string;
+  code: string;
+  title: string;
+  description: string;
+  tier: 'free' | 'premium';
+  priceDiamonds: number;
+  previewConfig: {
+    gradient?: string[];
+    auraColor?: string;
+    accentColor?: string;
+    usesTexture?: boolean;
+    sparkles?: boolean;
+  };
+  displayOrder: number;
+  owned: boolean;
+  purchasedAt: string | null;
+}
+
+export type GameCode = 'truth_or_dare' | 'ludo' | 'dominoes' | 'carrom' | 'snakes_and_ladders';
+
+export interface GameCatalogItem {
+  code: GameCode;
+  name: string;
+  description: string;
+  category: string;
+  minPlayers: number;
+  maxPlayers: number;
+  defaultRounds: number;
+  iconKey: string;
+  accentColor: string;
+  activeSessionCount: number;
+  activePlayerCount: number;
+}
+
+export interface GameParticipantView {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  seatIndex: number;
+  status: 'JOINED' | 'LEFT';
+  score: number;
+  roundsCompleted: number;
+  isWinner: boolean;
+}
+
+export interface GameSessionView {
+  id: string;
+  gameCode: GameCode;
+  gameName: string;
+  creatorUserId: string;
+  voiceSessionId: string | null;
+  spaceId: string | null;
+  title: string | null;
+  status: 'WAITING' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
+  visibility: 'PUBLIC' | 'FRIENDS' | 'PRIVATE';
+  maxPlayers: number;
+  currentTurnUserId: string | null;
+  roundNumber: number;
+  targetRounds: number;
+  state: Record<string, unknown>;
+  stateVersion: number;
+  winnerUserId: string | null;
+  participants: GameParticipantView[];
+  startedAt: string | null;
+  endedAt: string | null;
+  createdAt: string;
+}
+
+export interface GameInvitationItem {
+  id: string;
+  gameSessionId: string;
+  gameCode: GameCode;
+  gameName: string;
+  sessionStatus: string;
+  sender: UserMiniProfile;
+  createdAt: string;
+}
+
+export interface MomentPostItem {
+  id: string;
+  author: UserMiniProfile;
+  body: string;
+  category: string;
+  spaceId: string | null;
+  likesCount: number;
+  isLikedByMe: boolean;
+  visibility: 'PUBLIC' | 'FRIENDS';
+  createdAt: string;
+}
+
+export interface FollowUserSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  followedAt: string;
+  isMutualFriend: boolean;
+}
+
+export type RankingPeriod = 'weekly' | 'monthly' | 'all_time';
+
+export interface RankedUserItem {
+  rank: number;
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  score: number;
+  giftsDiamonds: number;
+  gamesWon: number;
+  speakerMinutes: number;
+}
+
+export interface RankedRoomItem {
+  rank: number;
+  spaceId: string;
+  name: string;
+  category: string;
+  backgroundCode: string;
+  ownerUsername: string;
+  ownerDisplayName: string;
+  ownerAvatarId: AvatarId;
+  score: number;
+  giftDiamonds: number;
+  memberCount: number;
+  hasActiveSession: boolean;
+  activeSessionId: string | null;
+  activeParticipantCount: number;
+}
+
+export interface FriendsActiveRoomItem {
+  spaceId: string;
+  sessionId: string;
+  name: string;
+  category: string;
+  language: string | null;
+  coverImageId: CoverImageId | null;
+  backgroundCode: string;
+  spaceType: SpaceType;
+  visibility: SpaceVisibility;
+  status: string;
+  participantCount: number;
+  memberCount: number;
+  activeFriendName: string;
+  owner: UserMiniProfile;
+  lastActivityAt: string;
+}
+
+export interface HomeFeedResponse {
+  games: GameCatalogItem[];
+  closeFriends: CloseFriendRelationshipItem[];
+  recommended: SpaceSummary[];
+  popular: SpaceSummary[];
+  trending: SpaceSummary[];
+  friendsRooms: FriendsActiveRoomItem[];
+  recentRooms: SpaceSummary[];
 }
 
 export interface DiamondPackage {
@@ -706,10 +971,13 @@ export interface WalletTransaction {
     | 'diamond_purchase'
     | 'recharge_bonus'
     | 'task_reward'
+    | 'milestone_reward'
     | 'daily_reward'
     | 'referral_reward'
+    | 'gift_purchase'
     | 'gift_sent'
     | 'gift_received'
+    | 'background_purchase'
     | 'refund'
     | 'legacy_diamond_credit'
     | 'admin_adjustment';
@@ -864,6 +1132,7 @@ export interface SpaceSummary {
   language: string | null;
   coverImageId: CoverImageId | null;
   coverImageUrl: string | null;
+  backgroundCode?: string;
   spaceType: SpaceType;
   visibility: SpaceVisibility;
   status: SpaceStatus;
@@ -956,6 +1225,7 @@ export interface VoiceSessionSummary {
   hostLeavePolicy: HostLeavePolicy;
   participantCount: number;
   speakerCount: number;
+  backgroundCode?: string;
   version: number;
   startedAt: string | null;
   liveAt: string | null;

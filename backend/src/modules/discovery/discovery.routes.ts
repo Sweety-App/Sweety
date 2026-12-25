@@ -10,13 +10,15 @@ import { SPACE_TYPES } from '../room2/room2.types.js';
 import type { SessionsService } from '../sessions/sessions.service.js';
 import type { SpacesService } from '../spaces/spaces.service.js';
 import type { RedisProvider } from '../../providers/redis.provider.js';
-
-interface UserRoutesDeps {
-  pool: Pool;
-  env: AppEnv;
-  redis: RedisProvider;
-  verifyFirebaseToken?: FirebaseTokenVerifier;
-}
+import { listGamesCatalog } from '../games/games.queries.js';
+import { listMyCloseFriends } from '../social/close-friends.service.js';
+import {
+  listFriendsActiveRooms,
+  listPopularRooms,
+  listRecentlyActiveRooms,
+  listRoomRankings,
+  listUserRankings,
+} from './home-rankings.queries.js';
 
 const discoveryQuerySchema = z.object({
   category: z.string().trim().max(32).optional(),
@@ -39,6 +41,11 @@ const peopleDiscoveryQuerySchema = z.object({
   tab: z.enum(['for_you', 'online', 'following', 'new', 'suggested']).optional().default('for_you'),
   cursor: z.string().trim().min(1).max(512).optional(),
   limit: z.coerce.number().int().min(1).max(30).optional().default(15),
+});
+
+const rankingsQuerySchema = z.object({
+  period: z.enum(['weekly', 'monthly', 'all_time']).optional().default('weekly'),
+  limit: z.coerce.number().int().min(1).max(50).optional().default(25),
 });
 
 export function registerDiscoveryRoutes(
@@ -119,5 +126,57 @@ export function registerDiscoveryRoutes(
     const q = peopleDiscoveryQuerySchema.parse(request.query);
     const data = await listDiscoveryPeople(pool, request.authUser!.userId, q);
     return okResponse('Discovery people fetched.', data);
+  });
+
+  app.get('/api/v1/discovery/popular', { preHandler: requireUserAuth }, async (request) => {
+    const q = discoveryQuerySchema.parse(request.query);
+    const data = await listPopularRooms(pool, request.authUser!.userId, q);
+    return okResponse('Popular rooms fetched.', data);
+  });
+
+  app.get('/api/v1/discovery/friends-rooms', { preHandler: requireUserAuth }, async (request) => {
+    const q = historyQuerySchema.parse(request.query);
+    const data = await listFriendsActiveRooms(pool, request.authUser!.userId, q);
+    return okResponse('Friends active rooms fetched.', data);
+  });
+
+  app.get('/api/v1/discovery/recent-rooms', { preHandler: requireUserAuth }, async (request) => {
+    const q = historyQuerySchema.parse(request.query);
+    const data = await listRecentlyActiveRooms(pool, request.authUser!.userId, q);
+    return okResponse('Recently active rooms fetched.', data);
+  });
+
+  app.get('/api/v1/rankings/users', { preHandler: requireUserAuth }, async (request) => {
+    const q = rankingsQuerySchema.parse(request.query);
+    return listUserRankings(pool, request.authUser!.userId, q.period, q.limit, deps.redis);
+  });
+
+  app.get('/api/v1/rankings/rooms', { preHandler: requireUserAuth }, async (request) => {
+    const q = rankingsQuerySchema.parse(request.query);
+    return listRoomRankings(pool, request.authUser!.userId, q.period, q.limit, deps.redis);
+  });
+
+  app.get('/api/v1/home/feed', { preHandler: requireUserAuth }, async (request) => {
+    const userId = request.authUser!.userId;
+    const [recommended, popular, trending, friendsRooms, recentRooms, gamesCatalog, closeFriends] =
+      await Promise.all([
+        spacesService.listSpaces(userId, { sort: 'recommended', limit: 8 }),
+        listPopularRooms(pool, userId, { hasActiveSession: true, limit: 8 }),
+        spacesService.listSpaces(userId, { sort: 'trending', hasActiveSession: true, limit: 8 }),
+        listFriendsActiveRooms(pool, userId, { limit: 8 }),
+        listRecentlyActiveRooms(pool, userId, { limit: 8 }),
+        listGamesCatalog(pool, userId),
+        listMyCloseFriends(pool, userId, { limit: 6 }),
+      ]);
+
+    return {
+      games: gamesCatalog.games,
+      closeFriends: closeFriends.closeFriends,
+      recommended: recommended.spaces,
+      popular: popular.spaces,
+      trending: trending.spaces,
+      friendsRooms: friendsRooms.rooms,
+      recentRooms: recentRooms.spaces,
+    };
   });
 }

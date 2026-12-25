@@ -1,4 +1,4 @@
-# Sweety — Social Voice & Community Platform
+# Tweo — Social Voice & Community Platform
 
 Original Android-first social voice platform featuring live audio rooms, real-time chat, friendships, and virtual demo gifting, organized into **three completely independent applications** communicating strictly through documented HTTP and WebSocket APIs.
 

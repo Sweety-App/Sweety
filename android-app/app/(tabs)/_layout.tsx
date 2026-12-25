@@ -11,7 +11,7 @@ import {
 import { Redirect, Tabs, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ChevronRight, Mic, Radio, Sparkles, Users, X } from 'lucide-react-native';
+import { ChevronRight, Gamepad2, Mic, Radio, Sparkles, Users, X } from 'lucide-react-native';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioTabBar, STUDIO_TAB_BAR_HEIGHT } from '@/screens/tabs-shell/StudioTabBar';
 import { VinylMiniBar } from '@/screens/tabs-shell/VinylMiniBar';
@@ -201,9 +201,9 @@ export default function TabsLayout() {
           }}
         />
         <Tabs.Screen
-          name="mine"
+          name="profile"
           options={{
-            title: 'Mine',
+            title: 'Profile',
             tabBarBadge: unreadCount > 0 ? unreadCount : undefined,
           }}
         />
@@ -297,6 +297,25 @@ export default function TabsLayout() {
                     <Text style={styles.optionTitle}>Start Voice Session</Text>
                     <Text style={styles.optionDesc}>
                       Open a temporary audio stage inside one of your existing Spaces
+                    </Text>
+                  </View>
+                  <ChevronRight size={18} color={colors.text.muted} />
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    setCreateSheetOpen(false);
+                    router.push({ pathname: '/games', params: { create: '1' } });
+                  }}
+                  style={({ pressed }) => [styles.optionCard, pressed && styles.optionPressed]}
+                >
+                  <View style={[styles.optionIcon, { backgroundColor: '#F3E8FF' }]}>
+                    <Gamepad2 size={20} color="#7C3AED" />
+                  </View>
+                  <View style={styles.optionCopy}>
+                    <Text style={styles.optionTitle}>Create Game Session</Text>
+                    <Text style={styles.optionDesc}>
+                      Start a live match of Ludo, Carrom, Dominoes, Snakes & Ladders, or Truth or Dare
                     </Text>
                   </View>
                   <ChevronRight size={18} color={colors.text.muted} />

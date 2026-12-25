@@ -41,5 +41,5 @@ export const mobileNavigation = [
   { key: 'party', label: 'Party', route: '/(tabs)/party', icon: 'sparkles' },
   { key: 'create', label: 'Create', route: 'create', icon: 'mic' },
   { key: 'chat', label: 'Chat', route: '/(tabs)/chat', icon: 'message-circle' },
-  { key: 'mine', label: 'Mine', route: '/(tabs)/mine', icon: 'user' },
+  { key: 'profile', label: 'Profile', route: '/(tabs)/profile', icon: 'user' },
 ] as const;

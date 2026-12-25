@@ -25,6 +25,22 @@ import {
   sendFriendRequest,
 } from '../../database/queries/social.queries.js';
 import { blockUser, listBlockedUsers, unblockUser } from '../../database/queries/users.queries.js';
+import {
+  getCloseFriendRelationship,
+  listCloseFriendLevels,
+  listMyCloseFriends,
+} from './close-friends.service.js';
+import {
+  createMoment,
+  followUser,
+  likeMoment,
+  listFollowers,
+  listFollowing,
+  listMoments,
+  recordValidatedShare,
+  unfollowUser,
+  unlikeMoment,
+} from './moments-follows.queries.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
 import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import { submitReportSchema } from '../../types/contracts.js';
@@ -65,6 +81,34 @@ const friendRequestBodySchema = z
 const blockUserBodySchema = z
   .object({
     targetUserId: z.string().uuid('Invalid target user ID.'),
+  })
+  .strict();
+
+const momentIdParamSchema = z.object({ momentId: z.string().uuid('Invalid moment ID.') });
+
+const momentsListQuerySchema = z.object({
+  feed: z.enum(['all', 'following', 'mine']).optional().default('all'),
+  authorId: z.string().uuid().optional(),
+  cursor: z.string().trim().min(1).max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(50).optional().default(20),
+});
+
+const createMomentSchema = z
+  .object({
+    body: z.string().trim().min(1).max(500),
+    category: z.string().trim().min(1).max(32).optional(),
+    visibility: z.enum(['PUBLIC', 'FRIENDS']).optional().default('PUBLIC'),
+    spaceId: z.string().uuid().optional(),
+  })
+  .strict();
+
+const shareBodySchema = z
+  .object({
+    targetType: z.enum(['space', 'session', 'game', 'profile', 'app']),
+    targetId: z.string().trim().min(1).max(128).optional(),
+    recipientUserId: z.string().uuid().optional(),
+    channel: z.string().trim().min(1).max(32).optional(),
+    idempotencyKey: z.string().trim().min(8).max(128),
   })
   .strict();
 
@@ -301,5 +345,73 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRoutesDep
       alsoBlockUser: body.alsoBlockUser,
     });
     return reply.code(201).send(result);
+  });
+
+  // Close Friends progression endpoints
+  app.get('/api/v1/close-friends', { preHandler: requireUserAuth }, async (request) => {
+    const query = paginationQuerySchema.parse(request.query);
+    return listMyCloseFriends(pool, request.authUser!.userId, query);
+  });
+
+  app.get('/api/v1/close-friends/levels', { preHandler: requireUserAuth }, async () => {
+    const levels = await listCloseFriendLevels(pool);
+    return { levels };
+  });
+
+  app.get('/api/v1/close-friends/:userId', { preHandler: requireUserAuth }, async (request) => {
+    const { userId } = userIdParamSchema.parse(request.params);
+    return getCloseFriendRelationship(pool, request.authUser!.userId, userId);
+  });
+
+  // One-way Follows endpoints
+  app.post('/api/v1/follows', { preHandler: requireUserAuth, config: friendWriteRateLimit }, async (request, reply) => {
+    const { targetUserId } = friendRequestBodySchema.parse(request.body);
+    const result = await followUser(pool, request.authUser!.userId, targetUserId);
+    return reply.code(result.alreadyFollowing ? 200 : 201).send(result);
+  });
+
+  app.delete('/api/v1/follows/:targetUserId', { preHandler: requireUserAuth, config: friendWriteRateLimit }, async (request, reply) => {
+    const { targetUserId } = targetUserParamSchema.parse(request.params);
+    await unfollowUser(pool, request.authUser!.userId, targetUserId);
+    return reply.code(204).send();
+  });
+
+  app.get('/api/v1/follows/following', { preHandler: requireUserAuth }, async (request) => {
+    const query = paginationQuerySchema.parse(request.query);
+    return listFollowing(pool, request.authUser!.userId, request.authUser!.userId, query);
+  });
+
+  app.get('/api/v1/follows/followers', { preHandler: requireUserAuth }, async (request) => {
+    const query = paginationQuerySchema.parse(request.query);
+    return listFollowers(pool, request.authUser!.userId, request.authUser!.userId, query);
+  });
+
+  // Community Moments endpoints
+  app.get('/api/v1/moments', { preHandler: requireUserAuth }, async (request) => {
+    const query = momentsListQuerySchema.parse(request.query);
+    return listMoments(pool, request.authUser!.userId, query);
+  });
+
+  app.post('/api/v1/moments', { preHandler: requireUserAuth }, async (request, reply) => {
+    const body = createMomentSchema.parse(request.body);
+    const moment = await createMoment(pool, { ...body, authorUserId: request.authUser!.userId });
+    return reply.code(201).send({ moment });
+  });
+
+  app.post('/api/v1/moments/:momentId/like', { preHandler: requireUserAuth }, async (request) => {
+    const { momentId } = momentIdParamSchema.parse(request.params);
+    return likeMoment(pool, momentId, request.authUser!.userId);
+  });
+
+  app.delete('/api/v1/moments/:momentId/like', { preHandler: requireUserAuth }, async (request) => {
+    const { momentId } = momentIdParamSchema.parse(request.params);
+    return unlikeMoment(pool, momentId, request.authUser!.userId);
+  });
+
+  // Validated share tracking
+  app.post('/api/v1/social/shares', { preHandler: requireUserAuth }, async (request, reply) => {
+    const body = shareBodySchema.parse(request.body);
+    const result = await recordValidatedShare(pool, { ...body, userId: request.authUser!.userId });
+    return reply.code(result.idempotentReplay ? 200 : 201).send(result);
   });
 }

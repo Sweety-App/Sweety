@@ -26,6 +26,8 @@ import {
 } from '../connection/pool.js';
 import { enqueueOutboxEventTx, isUserBannedFromRoom } from './room-helpers.js';
 import { bumpSessionVersionTx, enqueueRoom2OutboxTx, recordSessionEventTx } from '../../modules/room2/outbox.service.js';
+import { recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries.js';
+import { recordCloseFriendSignalTx } from '../../modules/social/close-friends.service.js';
 
 const GIFT_CATEGORY_META: Record<GiftCategory, { label: string; order: number }> = {
   appreciation: { label: 'Appreciation', order: 1 },
@@ -638,9 +640,14 @@ export async function sendRoomGift(
       const senderDisplayName = flags.sender_display_name ?? 'Member';
 
       await client.query(
-        `UPDATE wallet_accounts SET coin_balance = $1, earned_diamonds = earned_diamonds - $2,
-           purchased_diamonds = purchased_diamonds - $3, updated_at = now() WHERE user_id = $4`,
-        [nextBalance, earnedSpent, purchasedSpent, input.senderUserId],
+        `UPDATE wallet_accounts
+         SET coin_balance = $1,
+             earned_diamonds = earned_diamonds - $2,
+             purchased_diamonds = purchased_diamonds - $3,
+             total_spent_diamonds = total_spent_diamonds + $4,
+             updated_at = now()
+         WHERE user_id = $5`,
+        [nextBalance, earnedSpent, purchasedSpent, totalCost, input.senderUserId],
       );
 
       const walletTxRes = await client.query<{ id: string }>(
@@ -719,6 +726,42 @@ export async function sendRoomGift(
           `/room/${input.roomId}`,
         ],
       );
+
+      await client.query(
+        `INSERT INTO user_gift_inventory (user_id, gift_id, received_quantity)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, gift_id) DO UPDATE SET
+           received_quantity = user_gift_inventory.received_quantity + EXCLUDED.received_quantity,
+           updated_at = now()`,
+        [input.recipientUserId, gift.id, input.quantity],
+      );
+
+      await recordVerifiedActivityEventTx(client, {
+        userId: input.senderUserId,
+        eventType: 'GIFT_SENT',
+        idempotencyKey: `gift_sent:${giftTxRow.id}`,
+        payload: { contextType: 'room', roomId: input.roomId, recipientUserId: input.recipientUserId, totalCoinCost: totalCost },
+      });
+      await recordVerifiedActivityEventTx(client, {
+        userId: input.recipientUserId,
+        eventType: 'GIFT_RECEIVED',
+        idempotencyKey: `gift_received:${giftTxRow.id}`,
+        payload: { contextType: 'room', roomId: input.roomId, senderUserId: input.senderUserId, totalCoinCost: totalCost },
+      });
+      await recordVerifiedActivityEventTx(client, {
+        userId: input.senderUserId,
+        eventType: 'FIRST_DAY_COMPLETED',
+        idempotencyKey: `first_day:${input.senderUserId}`,
+        payload: { source: 'room_gift_sent' },
+      });
+      await recordCloseFriendSignalTx(client, {
+        actorUserId: input.senderUserId,
+        targetUserId: input.recipientUserId,
+        signalType: 'gift_sent',
+        dedupKey: `gift:${giftTxRow.id}`,
+        points: Math.min(40, Math.max(5, Math.floor(totalCost / 10))),
+        metadata: { roomId: input.roomId, giftId: gift.id, totalCost },
+      });
 
       const chatRow = msgRes.rows[0]!;
       const chatMessage: RoomChatMessage = {
@@ -1421,14 +1464,16 @@ export async function sendSessionGift(
     giftId: string;
     quantity: number;
     idempotencyKey: string;
+    paymentSource?: 'diamonds' | 'inventory';
   },
-): Promise<SendRoomGiftResult & { spaceId: string; sessionVersion: number }> {
+): Promise<Omit<SendRoomGiftResult, 'walletTransactionId'> & { walletTransactionId: string | null; spaceId: string; sessionVersion: number }> {
   if (input.senderUserId === input.recipientUserId) {
     throw new AppError(400, 'SELF_GIFT', 'You cannot send a gift to yourself.');
   }
   if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 99) {
     throw new AppError(400, 'INVALID_QUANTITY', 'Gift quantity must be an integer between 1 and 99.');
   }
+  const paymentSource = input.paymentSource ?? 'diamonds';
 
   const payloadDigest = computeGiftRequestDigest({
     roomId: input.sessionId,
@@ -1466,14 +1511,14 @@ export async function sendSessionGift(
         quantity: number;
         unit_coin_cost: number;
         total_coin_cost: number;
-        wallet_transaction_id: string;
+        wallet_transaction_id: string | null;
         delivery_status: GiftDeliveryStatus;
         request_payload_hash: string | null;
         gift_name: string;
         icon_key: string;
         category: GiftCategory;
-        balance_before: number;
-        balance_after: number;
+        balance_before: number | null;
+        balance_after: number | null;
       }>(
         `SELECT gt.id, gt.session_id, gt.recipient_user_id, gt.gift_id, gt.quantity,
                 gt.unit_coin_cost, gt.total_coin_cost, gt.wallet_transaction_id, gt.delivery_status,
@@ -1481,7 +1526,7 @@ export async function sendSessionGift(
                 wt.balance_before, wt.balance_after
          FROM gift_transactions gt
          JOIN gifts g ON g.id = gt.gift_id
-         JOIN wallet_transactions wt ON wt.id = gt.wallet_transaction_id
+         LEFT JOIN wallet_transactions wt ON wt.id = gt.wallet_transaction_id
          WHERE gt.sender_user_id = $1 AND gt.idempotency_key = $2`,
         [input.senderUserId, input.idempotencyKey],
       );
@@ -1501,7 +1546,7 @@ export async function sendSessionGift(
         return {
           giftTransactionId: prev.id,
           walletTransactionId: prev.wallet_transaction_id,
-          balanceBefore: prev.balance_before,
+          balanceBefore: prev.balance_before ?? currentBalance,
           newBalance: currentBalance,
           giftName: prev.gift_name,
           iconKey: prev.icon_key,
@@ -1592,55 +1637,83 @@ export async function sendSessionGift(
       if (!Number.isSafeInteger(totalCost) || totalCost <= 0) {
         throw new AppError(400, 'INVALID_TOTAL_COST', 'Calculated coin cost is invalid.');
       }
-      if (currentBalance < totalCost) {
-        throw new AppError(409, 'INSUFFICIENT_DIAMONDS', 'Insufficient diamond balance.');
-      }
-      if (walletRes.rows[0]!.wallet_debt > 0) throw new AppError(409, 'WALLET_REVIEW_REQUIRED', 'Gift sending is unavailable while a purchase reversal is reconciled.');
 
-      const nextBalance = currentBalance - totalCost;
-      const earnedSpent = Math.min(walletRes.rows[0]!.earned_diamonds, totalCost);
-      const purchasedSpent = totalCost - earnedSpent;
       const recipientDisplayName = flags.recipient_display_name ?? flags.recipient_username ?? 'Member';
       const senderDisplayName = flags.sender_display_name ?? flags.sender_username ?? 'Member';
+      let nextBalance = currentBalance;
+      let walletTransactionId: string | null = null;
 
-      await client.query(`UPDATE wallet_accounts SET coin_balance = $1, earned_diamonds = earned_diamonds - $2,
-        purchased_diamonds = purchased_diamonds - $3, updated_at = now() WHERE user_id = $4`,
-        [nextBalance, earnedSpent, purchasedSpent, input.senderUserId]);
+      if (paymentSource === 'inventory') {
+        const invRes = await client.query<{ id: string; owned_quantity: number }>(
+          `SELECT id, owned_quantity FROM user_gift_inventory
+           WHERE user_id = $1 AND gift_id = $2 FOR UPDATE`,
+          [input.senderUserId, gift.id],
+        );
+        const owned = invRes.rows[0]?.owned_quantity ?? 0;
+        if (owned < input.quantity) {
+          throw new AppError(409, 'INSUFFICIENT_GIFT_INVENTORY', 'You do not own enough copies of this gift.');
+        }
+        await client.query(
+          `UPDATE user_gift_inventory SET owned_quantity = owned_quantity - $1, updated_at = now()
+           WHERE id = $2`,
+          [input.quantity, invRes.rows[0]!.id],
+        );
+      } else {
+        if (currentBalance < totalCost) {
+          throw new AppError(409, 'INSUFFICIENT_DIAMONDS', 'Insufficient diamond balance.');
+        }
+        if (walletRes.rows[0]!.wallet_debt > 0) throw new AppError(409, 'WALLET_REVIEW_REQUIRED', 'Gift sending is unavailable while a purchase reversal is reconciled.');
 
-      const walletTxRes = await client.query<{ id: string }>(
-        `INSERT INTO wallet_transactions
-           (user_id, entry_type, status, delta, balance_before, balance_after, purchased_delta, earned_delta, description, reference_id, idempotency_key, actor_user_id, request_payload_hash, metadata)
-         VALUES ($1, 'gift_sent', 'completed', $2, $3, $4, $5, $6, $7, $8, $9, $1, $10, $11::jsonb)
-         RETURNING id`,
-        [
-          input.senderUserId,
-          -totalCost,
-          currentBalance,
-          nextBalance,
-          -purchasedSpent,
-          -earnedSpent,
-          `Sent ${input.quantity}x ${gift.name} to ${recipientDisplayName}`,
-          input.sessionId,
-          input.idempotencyKey,
-          payloadDigest,
-          JSON.stringify({
-            sessionId: input.sessionId,
-            spaceId: session.space_id,
-            recipientUserId: input.recipientUserId,
-            giftId: gift.id,
-            giftName: gift.name,
-            quantity: input.quantity,
-            unitCoinCost: gift.coin_cost,
-            totalCoinCost: totalCost,
-          }),
-        ],
-      );
-      const walletTransactionId = walletTxRes.rows[0]!.id;
+        nextBalance = currentBalance - totalCost;
+        const earnedSpent = Math.min(walletRes.rows[0]!.earned_diamonds, totalCost);
+        const purchasedSpent = totalCost - earnedSpent;
+
+        await client.query(
+          `UPDATE wallet_accounts
+           SET coin_balance = $1,
+               earned_diamonds = earned_diamonds - $2,
+               purchased_diamonds = purchased_diamonds - $3,
+               total_spent_diamonds = total_spent_diamonds + $4,
+               updated_at = now()
+           WHERE user_id = $5`,
+          [nextBalance, earnedSpent, purchasedSpent, totalCost, input.senderUserId],
+        );
+
+        const walletTxRes = await client.query<{ id: string }>(
+          `INSERT INTO wallet_transactions
+             (user_id, entry_type, status, delta, balance_before, balance_after, purchased_delta, earned_delta, description, reference_id, idempotency_key, actor_user_id, request_payload_hash, metadata)
+           VALUES ($1, 'gift_sent', 'completed', $2, $3, $4, $5, $6, $7, $8, $9, $1, $10, $11::jsonb)
+           RETURNING id`,
+          [
+            input.senderUserId,
+            -totalCost,
+            currentBalance,
+            nextBalance,
+            -purchasedSpent,
+            -earnedSpent,
+            `Sent ${input.quantity}x ${gift.name} to ${recipientDisplayName}`,
+            input.sessionId,
+            input.idempotencyKey,
+            payloadDigest,
+            JSON.stringify({
+              sessionId: input.sessionId,
+              spaceId: session.space_id,
+              recipientUserId: input.recipientUserId,
+              giftId: gift.id,
+              giftName: gift.name,
+              quantity: input.quantity,
+              unitCoinCost: gift.coin_cost,
+              totalCoinCost: totalCost,
+            }),
+          ],
+        );
+        walletTransactionId = walletTxRes.rows[0]!.id;
+      }
 
       const giftTxRes = await client.query<{ id: string; created_at: Date }>(
         `INSERT INTO gift_transactions
-           (room_id, space_id, session_id, sender_user_id, recipient_user_id, gift_id, quantity, unit_coin_cost, total_coin_cost, wallet_transaction_id, idempotency_key, delivery_status, request_payload_hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'delivered', $12)
+           (room_id, space_id, session_id, context_type, context_id, sender_user_id, recipient_user_id, gift_id, quantity, unit_coin_cost, total_coin_cost, wallet_transaction_id, payment_source, idempotency_key, delivery_status, request_payload_hash)
+         VALUES ($1, $2, $3, 'session', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'delivered', $13)
          RETURNING id, created_at`,
         [
           session.legacy_room_id,
@@ -1653,16 +1726,87 @@ export async function sendSessionGift(
           gift.coin_cost,
           totalCost,
           walletTransactionId,
+          paymentSource,
           input.idempotencyKey,
           payloadDigest,
         ],
       );
       const giftTxRow = giftTxRes.rows[0]!;
 
-      await client.query(`UPDATE wallet_transactions SET gift_transaction_id = $1 WHERE id = $2`, [
-        giftTxRow.id,
-        walletTransactionId,
-      ]);
+      if (walletTransactionId) {
+        await client.query(`UPDATE wallet_transactions SET gift_transaction_id = $1 WHERE id = $2`, [
+          giftTxRow.id,
+          walletTransactionId,
+        ]);
+      }
+
+      await client.query(
+        `INSERT INTO user_gift_inventory (user_id, gift_id, received_quantity)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, gift_id) DO UPDATE SET
+           received_quantity = user_gift_inventory.received_quantity + EXCLUDED.received_quantity,
+           updated_at = now()`,
+        [input.recipientUserId, gift.id, input.quantity],
+      );
+
+      const commissionRes = await client.query<{ bps: number }>(
+        `SELECT gift_recipient_diamond_commission_bps AS bps FROM platform_settings WHERE id = 1`,
+      );
+      const commissionBps = commissionRes.rows[0]?.bps ?? 0;
+      const recipientDiamonds = paymentSource === 'diamonds' && commissionBps > 0
+        ? Math.floor((totalCost * commissionBps) / 10000)
+        : 0;
+      if (recipientDiamonds > 0) {
+        const rwRes = await client.query<{ coin_balance: number }>(
+          `SELECT coin_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE`,
+          [input.recipientUserId],
+        );
+        const rw = rwRes.rows[0];
+        if (rw) {
+          const rwNext = rw.coin_balance + recipientDiamonds;
+          await client.query(
+            `INSERT INTO wallet_transactions
+               (user_id, entry_type, status, delta, balance_before, balance_after, earned_delta,
+                description, gift_transaction_id, idempotency_key, metadata)
+             VALUES ($1, 'gift_received', 'completed', $2, $3, $4, $2, $5, $6, $7, $8::jsonb)`,
+            [input.recipientUserId, recipientDiamonds, rw.coin_balance, rwNext,
+             `Creator reward from ${gift.name}`, giftTxRow.id, `gift-rcpt:${giftTxRow.id}`,
+             JSON.stringify({ sessionId: input.sessionId, commissionBps })],
+          );
+          await client.query(
+            `UPDATE wallet_accounts SET coin_balance = $1, earned_diamonds = earned_diamonds + $2,
+               total_earned_diamonds = total_earned_diamonds + $2, updated_at = now() WHERE user_id = $3`,
+            [rwNext, recipientDiamonds, input.recipientUserId],
+          );
+        }
+      }
+
+      await recordVerifiedActivityEventTx(client, {
+        userId: input.senderUserId,
+        eventType: 'GIFT_SENT',
+        idempotencyKey: `gift_sent:${giftTxRow.id}`,
+        payload: { contextType: 'session', sessionId: input.sessionId, recipientUserId: input.recipientUserId, totalCoinCost: totalCost },
+      });
+      await recordVerifiedActivityEventTx(client, {
+        userId: input.recipientUserId,
+        eventType: 'GIFT_RECEIVED',
+        idempotencyKey: `gift_received:${giftTxRow.id}`,
+        payload: { contextType: 'session', sessionId: input.sessionId, senderUserId: input.senderUserId, totalCoinCost: totalCost },
+      });
+      await recordVerifiedActivityEventTx(client, {
+        userId: input.senderUserId,
+        eventType: 'FIRST_DAY_COMPLETED',
+        idempotencyKey: `first_day:${input.senderUserId}`,
+        payload: { source: 'session_gift_sent' },
+      });
+      await recordCloseFriendSignalTx(client, {
+        actorUserId: input.senderUserId,
+        targetUserId: input.recipientUserId,
+        signalType: 'gift_sent',
+        dedupKey: `gift:${giftTxRow.id}`,
+        points: Math.min(40, Math.max(5, Math.floor(totalCost / 10))),
+        metadata: { sessionId: input.sessionId, giftId: gift.id, totalCost },
+      });
 
       const chatBody = `sent ${input.quantity}x ${gift.name} to ${recipientDisplayName}`;
       const msgRes = await client.query<{ id: string; created_at: Date }>(

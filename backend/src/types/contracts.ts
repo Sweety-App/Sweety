@@ -368,6 +368,7 @@ export const sendGiftSchema = z
     giftId: z.string().uuid('Invalid gift ID.'),
     quantity: z.number().int().min(1).max(99),
     idempotencyKey: z.string().trim().min(8).max(128),
+    paymentSource: z.enum(['diamonds', 'inventory']).optional().default('diamonds'),
   })
   .strict();
 
@@ -405,6 +406,8 @@ export interface UserMe extends UserSummary {
   role: PlatformRole;
   status: 'active' | 'suspended' | 'banned';
   coinBalance: number;
+  followersCount?: number;
+  followingCount?: number;
   profileCompleted: boolean;
   createdAt: string;
 }
@@ -412,6 +415,15 @@ export interface UserMe extends UserSummary {
 export interface PublicProfile extends UserSummary {
   createdAt: string;
   friendCount: number;
+  followersCount?: number;
+  followingCount?: number;
+  isFollowing?: boolean;
+  closeFriend?: {
+    score: number;
+    level: number;
+    levelName: string;
+    badgeColor: string;
+  };
   relationship: 'self' | 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending' | 'blocked';
   friendRequestId?: string | null;
   blockedByViewer?: boolean;
@@ -771,10 +783,13 @@ export interface WalletTransaction {
     | 'diamond_purchase'
     | 'recharge_bonus'
     | 'task_reward'
+    | 'milestone_reward'
     | 'daily_reward'
     | 'referral_reward'
+    | 'gift_purchase'
     | 'gift_sent'
     | 'gift_received'
+    | 'background_purchase'
     | 'refund'
     | 'legacy_diamond_credit'
     | 'admin_adjustment';
@@ -801,7 +816,16 @@ export interface NotificationItem {
   | 'gift_received'
   | 'speaker_approved'
   | 'room_invitation'
-  | 'moderation_notice';
+  | 'space_invitation'
+  | 'space_join_approved'
+  | 'space_join_rejected'
+  | 'family_invitation'
+  | 'moderation_notice'
+  | 'game_invitation'
+  | 'close_friend_level_up'
+  | 'task_reward_ready'
+  | 'moment_like'
+  | 'new_follower';
   title: string;
   body: string;
   readAt: string | null;

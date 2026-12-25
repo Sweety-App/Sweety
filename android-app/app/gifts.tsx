@@ -26,6 +26,7 @@ import {
 } from 'lucide-react-native';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
+import { GiftBagAndSendModal } from '@/components/wallet/GiftBagAndSendModal';
 import { getPresetAvatar } from '@/constants/avatars';
 import { useSession } from '@/context/session';
 import { GiftArtwork } from '@/components/tweo/GiftArtwork';
@@ -212,7 +213,7 @@ export default function GiftCatalogueAndHistoryScreen() {
       <View style={styles.header}>
         <Pressable
           onPress={() =>
-            router.canGoBack() ? router.back() : router.replace('/(tabs)/mine')
+            router.canGoBack() ? router.back() : router.replace('/(tabs)/profile')
           }
           accessibilityRole="button"
           accessibilityLabel="Back"
@@ -263,6 +264,8 @@ export default function GiftCatalogueAndHistoryScreen() {
           );
         })}
       </View>
+
+      <GiftBagAndSendModal />
 
       {activeTab === 'catalogue' ? (
         <>

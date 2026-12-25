@@ -9,6 +9,8 @@ import {
   Check,
   Clock,
   Flag,
+  Gift,
+  Heart,
   MessageSquare,
   MoreVertical,
   Radio,
@@ -145,6 +147,22 @@ export default function UserProfileScreen() {
     onError: (e) => setActionError(getErrorMessage(e)),
   });
 
+  const followMutation = useMutation({
+    mutationFn: async (currentlyFollowing: boolean) => {
+      if (currentlyFollowing) await api.unfollowUser(id);
+      else await api.followUser(id);
+      return !currentlyFollowing;
+    },
+    onSuccess: (nowFollowing) => {
+      setActionError(null);
+      setActionSuccess(nowFollowing ? 'Following user.' : 'Unfollowed user.');
+      invalidate();
+      void queryClient.invalidateQueries({ queryKey: ['me'] });
+      void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+    },
+    onError: (e) => setActionError(getErrorMessage(e)),
+  });
+
   const confirmMutation = useMutation({
     mutationFn: async () => {
       if (confirmKind === 'block') await api.blockUser(id);
@@ -278,8 +296,32 @@ export default function UserProfileScreen() {
 
             <Text style={[styles.statsLine, tabularNums]}>
               {profile.friendCount} {profile.friendCount === 1 ? 'Friend' : 'Friends'}
+              {' · '}
+              {profile.followersCount ?? 0} Followers
+              {' · '}
+              {profile.followingCount ?? 0} Following
               {profile.isOnline ? ' · Online now' : ''}
             </Text>
+
+            {profile.closeFriend && profile.closeFriend.score > 0 ? (
+              <Pressable
+                onPress={() => router.push('/close-friends')}
+                style={[
+                  styles.closeFriendBadge,
+                  { borderColor: profile.closeFriend.badgeColor || '#EC4899' },
+                ]}
+              >
+                <Heart size={12} color={profile.closeFriend.badgeColor || '#EC4899'} />
+                <Text
+                  style={[
+                    styles.closeFriendText,
+                    { color: profile.closeFriend.badgeColor || '#EC4899' },
+                  ]}
+                >
+                  {profile.closeFriend.levelName} · {profile.closeFriend.score} pts
+                </Text>
+              </Pressable>
+            ) : null}
 
             {profile.relationship === 'friends' ? (
               <View style={styles.statusChipLive}>
@@ -450,6 +492,28 @@ export default function UserProfileScreen() {
                     style={styles.flexBtn}
                   />
                 )}
+              </View>
+
+              <View style={styles.primaryPair}>
+                <SecondaryButton
+                  label={profile.isFollowing ? 'Following' : 'Follow'}
+                  size="md"
+                  loading={followMutation.isPending}
+                  onPress={() => followMutation.mutate(Boolean(profile.isFollowing))}
+                  style={styles.flexBtn}
+                />
+                <SecondaryButton
+                  label="Send Gift"
+                  size="md"
+                  icon={<Gift size={16} strokeWidth={iconTokens.strokeWidth} color={brandColors.secondaryText} />}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/gifts',
+                      params: { recipientId: profile.id, recipientName: profile.displayName },
+                    })
+                  }
+                  style={styles.flexBtn}
+                />
               </View>
 
               {!profile.canMessage ? (
@@ -757,5 +821,20 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: motion.pressFeedback.opacity,
+  },
+  closeFriendBadge: {
+    marginTop: spacing.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFF1F5',
+    borderWidth: 1,
+    borderRadius: radii.full,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+  },
+  closeFriendText: {
+    fontSize: 12,
+    fontWeight: fontWeights.extrabold,
   },
 });
