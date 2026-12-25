@@ -1,4 +1,4 @@
-import { getApiBaseUrl } from '@/services/api';
+import { getApiBaseUrl, isAccessTokenExpiringSoon } from '@/services/api';
 import type {
   DmMessage,
   DmThreadSummary,
@@ -94,6 +94,7 @@ export type MessagingServerEvent =
       idempotencyKey?: string;
       message: RoomChatMessage | DmMessage;
     }
+  | { type: 'session.revoked'; reason: string; sessionId?: string }
   | {
       type: 'error';
       code: string;
@@ -115,11 +116,13 @@ export interface WebSocketLike {
 export interface MessagingSocketClientOptions {
   getAccessToken: () => string | null;
   refreshAccessToken?: () => Promise<string | null>;
+  onSessionRevoked?: (reason: string) => void;
   getWsUrl?: () => string | null;
   webSocketFactory?: (url: string) => WebSocketLike;
   heartbeatIntervalMs?: number;
   baseReconnectDelayMs?: number;
   maxReconnectDelayMs?: number;
+  maxReconnectAttempts?: number;
 }
 
 const WS_OPEN_STATE = 1;
@@ -390,7 +393,7 @@ export class MessagingSocketClient {
 
     try {
       let token = this.options.getAccessToken();
-      if (!token && this.options.refreshAccessToken) {
+      if ((!token || isAccessTokenExpiringSoon(token, 60)) && this.options.refreshAccessToken) {
         token = await this.options.refreshAccessToken().catch(() => null);
       }
 
@@ -458,6 +461,23 @@ export class MessagingSocketClient {
           return;
         }
 
+        if (parsed.type === 'session.revoked') {
+          this.shouldBeConnected = false;
+          this.clearReconnectTimer();
+          this.clearHeartbeat();
+          this.setState('disconnected');
+          this.options.onSessionRevoked?.(parsed.reason);
+          for (const listener of this.eventListeners) {
+            listener(parsed);
+          }
+          try {
+            ws.close(4001, parsed.reason);
+          } catch {
+            // Ignore close errors on terminating socket
+          }
+          return;
+        }
+
         if (parsed.type === 'room.subscribed' || parsed.type === 'room.sync') {
           if (parsed.syncCursor) {
             this.roomSubscriptions.set(parsed.roomId, parsed.syncCursor);
@@ -493,7 +513,7 @@ export class MessagingSocketClient {
         // Error handler is followed by onclose in WebSocket implementations
       };
 
-      ws.onclose = () => {
+      ws.onclose = (evt) => {
         if (this.socket !== ws) return;
         this.socket = null;
         this.connectInFlight = false;
@@ -504,14 +524,37 @@ export class MessagingSocketClient {
           return;
         }
 
+        if (evt?.code === 4001 || evt?.code === 4401 || evt?.code === 4403) {
+          this.shouldBeConnected = false;
+          this.clearReconnectTimer();
+          this.setState('disconnected');
+          if (evt.code === 4001) {
+            this.options.onSessionRevoked?.(evt.reason || 'session_revoked');
+          }
+          return;
+        }
+
         const closedBeforeOpen = !this.hasOpenedCurrentSocket;
+        const maxAttempts = this.options.maxReconnectAttempts ?? 12;
+        if (this.reconnectAttempts >= maxAttempts) {
+          this.setState('disconnected');
+          return;
+        }
+
         this.setState('reconnecting');
 
         if (closedBeforeOpen && this.options.refreshAccessToken) {
           void this.options
             .refreshAccessToken()
-            .catch(() => null)
-            .finally(() => {
+            .then((refreshedToken) => {
+              if (!this.shouldBeConnected) return;
+              if (!refreshedToken && !this.options.getAccessToken()) {
+                this.setState('disconnected');
+                return;
+              }
+              this.scheduleReconnect();
+            })
+            .catch(() => {
               if (this.shouldBeConnected) this.scheduleReconnect();
             });
           return;

@@ -3,17 +3,15 @@ import { Animated, Easing, Image, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useQuery } from '@tanstack/react-query';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { PrimaryButton, SecondaryButton, StateView } from '@/components/tweo';
 import { TWEO_BRAND, TWEO_LOGO_SOURCE } from '@/constants/brand';
-import { ApiError, api, getErrorMessage } from '@/services/api';
 import { useSession } from '@/context/session';
 import { brandColors, colors, fontWeights, radii, shadows, spacing, typography } from '@/theme';
 
 export default function SplashRoute() {
   const router = useRouter();
-  const { isHydrated, hasStoredCredentials, setUser, signOut } = useSession();
+  const { authState, authError, isHydrated, retrySessionRestore, signOut } = useSession();
 
   const scaleAnim = useRef(new Animated.Value(0.9)).current;
   const opacityAnim = useRef(new Animated.Value(0)).current;
@@ -55,50 +53,22 @@ export default function SplashRoute() {
     return () => loop.stop();
   }, [opacityAnim, progressPulse, scaleAnim]);
 
-  const meQuery = useQuery({
-    queryKey: ['me', 'bootstrap'],
-    queryFn: api.getMe,
-    enabled: isHydrated && hasStoredCredentials,
-    retry: false,
-  });
-
   useEffect(() => {
-    if (!isHydrated) return;
+    if (!isHydrated || authState === 'INITIALIZING' || authState === 'RESTORING_SESSION') {
+      return;
+    }
     void SplashScreen.hideAsync();
 
-    if (!hasStoredCredentials) {
+    if (authState === 'UNAUTHENTICATED') {
       router.replace('/(auth)');
-    }
-  }, [isHydrated, hasStoredCredentials, router]);
-
-  useEffect(() => {
-    if (!meQuery.data) return;
-    setUser(meQuery.data);
-    if (!meQuery.data.profileCompleted) {
+    } else if (authState === 'ONBOARDING_REQUIRED') {
       router.replace('/(auth)/profile-setup');
-    } else {
+    } else if (authState === 'AUTHENTICATED') {
       router.replace('/(tabs)');
     }
-  }, [meQuery.data, router, setUser]);
+  }, [authState, isHydrated, router]);
 
-  useEffect(() => {
-    if (
-      meQuery.error instanceof ApiError &&
-      (meQuery.error.status === 401 || meQuery.error.status === 403)
-    ) {
-      void signOut().then(() => {
-        router.replace('/(auth)');
-      });
-    }
-  }, [meQuery.error, router, signOut]);
-
-  if (
-    meQuery.isError &&
-    !(
-      meQuery.error instanceof ApiError &&
-      (meQuery.error.status === 401 || meQuery.error.status === 403)
-    )
-  ) {
+  if (authState === 'TEMPORARY_ERROR') {
     return (
       <StudioBackdrop style={styles.errorCenter}>
         <StatusBar style="dark" />
@@ -106,9 +76,9 @@ export default function SplashRoute() {
           <StateView
             kind="error"
             title="Could not connect to Tweo"
-            body={getErrorMessage(meQuery.error)}
+            body={authError ?? 'The server is temporarily unavailable. Your session is preserved.'}
             actionLabel="Retry Connection"
-            onAction={() => void meQuery.refetch()}
+            onAction={() => void retrySessionRestore()}
           />
           <PrimaryButton
             label="Switch Account"

@@ -11,7 +11,23 @@ import type { User } from '@react-native-firebase/auth';
 import * as SecureStore from 'expo-secure-store';
 import { useQueryClient } from '@tanstack/react-query';
 import { type AuthTokens, type RoomRole, type UserMe } from '@/types/api';
-import { api, configureApiAuth } from '@/services/api';
+import {
+  api,
+  configureApiAuth,
+  getErrorMessage,
+  isAccessTokenExpiringSoon,
+  restoreSessionWithRefreshToken,
+} from '@/services/api';
+import {
+  type SecureDeviceMetadata,
+  clearCredentials,
+  getCachedRefreshToken,
+  getDeviceMetadata,
+  getMemoryAccessToken,
+  hydrateAuthStorage,
+  saveRefreshToken,
+  setMemorySessionTokens,
+} from '@/services/auth/tokenStorage';
 import {
   type EmailRegisterOutcome,
   type EmailSignInOutcome,
@@ -20,7 +36,6 @@ import {
   clearPendingAccountLink,
   confirmPasswordResetWithCode,
   deleteFirebaseUserAccount,
-  getFreshFirebaseIdToken,
   getPendingAccountLink,
   isFirebaseSessionRecent,
   linkPendingCredentialToCurrentUser,
@@ -35,11 +50,15 @@ import {
 } from '@/services/firebaseAuth';
 import { leaveActiveVoiceSession } from '@/voice';
 
-const STORAGE_KEYS = {
-  accessToken: 'tweo_access_token',
-  refreshToken: 'tweo_refresh_token',
-  recentSearches: 'tweo_recent_searches',
-} as const;
+const RECENT_SEARCHES_KEY = 'tweo_recent_searches';
+
+export type AuthSessionState =
+  | 'INITIALIZING'
+  | 'RESTORING_SESSION'
+  | 'AUTHENTICATED'
+  | 'UNAUTHENTICATED'
+  | 'ONBOARDING_REQUIRED'
+  | 'TEMPORARY_ERROR';
 
 export interface ActiveRoomSession {
   id: string;
@@ -64,6 +83,9 @@ export type EmailSignInContextOutcome =
   | EmailSignInOutcome;
 
 interface SessionContextValue {
+  authState: AuthSessionState;
+  authError: string | null;
+  sessionId: string | null;
   isHydrated: boolean;
   isLoading: boolean;
   hasStoredCredentials: boolean;
@@ -75,8 +97,11 @@ interface SessionContextValue {
   activeRoom: ActiveRoomSession | null;
   recentSearches: string[];
   pendingAccountLink: PendingAccountLink | null;
-  setAuthenticatedSession: (tokens: AuthTokens, firebaseIdToken?: string) => Promise<void>;
+  setAuthenticatedSession: (tokens: AuthTokens) => Promise<void>;
   setUser: (user: UserMe | null) => void;
+  retrySessionRestore: () => Promise<void>;
+  refreshSessionNow: () => Promise<boolean>;
+  invalidateSessionFromRealtime: () => Promise<void>;
   signUpWithEmail: (email: string, password: string) => Promise<EmailRegisterOutcome>;
   signInWithEmail: (email: string, password: string) => Promise<EmailSignInContextOutcome>;
   signInWithGoogle: () => Promise<SocialAuthContextOutcome>;
@@ -116,87 +141,106 @@ async function writeStorage(key: string, value: string | null): Promise<void> {
 
 export function SessionProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
+  const [authState, setAuthState] = useState<AuthSessionState>('INITIALIZING');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
   const [isAuthBusy, setIsAuthBusy] = useState(false);
   const [hasStoredCredentials, setHasStoredCredentials] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [user, setUser] = useState<UserMe | null>(null);
+  const [user, setUserState] = useState<UserMe | null>(null);
   const [activeRoom, setActiveRoom] = useState<ActiveRoomSession | null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [pendingAccountLink, setPendingAccountLink] = useState<PendingAccountLink | null>(null);
 
   const accessTokenRef = useRef<string | null>(null);
   const refreshTokenRef = useRef<string | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const deviceMetaRef = useRef<SecureDeviceMetadata | null>(null);
   const firebaseUserRef = useRef<User | null>(null);
+  const restoreInFlightRef = useRef<Promise<void> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const clearSessionState = useCallback(async () => {
     accessTokenRef.current = null;
     refreshTokenRef.current = null;
+    sessionIdRef.current = null;
     firebaseUserRef.current = null;
-    setHasStoredCredentials(false);
-    setFirebaseUser(null);
-    setUser(null);
-    setActiveRoom(null);
-    setPendingAccountLink(null);
+    setMemorySessionTokens({ accessToken: null, sessionId: null });
+    if (mountedRef.current) {
+      setSessionId(null);
+      setHasStoredCredentials(false);
+      setFirebaseUser(null);
+      setUserState(null);
+      setActiveRoom(null);
+      setPendingAccountLink(null);
+      setAuthError(null);
+      setAuthState('UNAUTHENTICATED');
+    }
     await Promise.all([
       leaveActiveVoiceSession({ skipBackendReport: true }).catch(() => { }),
       signOutFirebase().catch(() => { }),
     ]);
-    await Promise.all([
-      writeStorage(STORAGE_KEYS.accessToken, null),
-      writeStorage(STORAGE_KEYS.refreshToken, null),
-    ]);
+    await clearCredentials();
     queryClient.clear();
   }, [queryClient]);
 
   useEffect(() => {
     configureApiAuth({
-      getAccessToken: () => accessTokenRef.current,
-      getFreshAccessToken: async () => {
-        if (firebaseUserRef.current) {
-          const fresh = await getFreshFirebaseIdToken(false);
-          if (fresh) {
-            accessTokenRef.current = fresh;
-            return fresh;
-          }
-        }
-        return accessTokenRef.current;
-      },
-      getRefreshToken: () => refreshTokenRef.current,
-      refreshAuthToken: async () => {
-        if (!firebaseUserRef.current) return null;
-        const fresh = await getFreshFirebaseIdToken(true);
-        if (fresh) {
-          accessTokenRef.current = fresh;
-          await writeStorage(STORAGE_KEYS.accessToken, fresh).catch(() => { });
-        }
-        return fresh;
-      },
-      onTokensRefreshed: async ({ accessToken, refreshToken }) => {
+      getAccessToken: () => accessTokenRef.current ?? getMemoryAccessToken(),
+      getRefreshToken: () => refreshTokenRef.current ?? getCachedRefreshToken(),
+      getDeviceInfo: () => deviceMetaRef.current,
+      onTokensRefreshed: async ({ accessToken, refreshToken, expiresInSeconds, sessionId: nextSessionId }) => {
         accessTokenRef.current = accessToken;
         refreshTokenRef.current = refreshToken;
-        await Promise.all([
-          writeStorage(STORAGE_KEYS.accessToken, accessToken),
-          writeStorage(STORAGE_KEYS.refreshToken, refreshToken),
-        ]);
+        if (nextSessionId) {
+          sessionIdRef.current = nextSessionId;
+          if (mountedRef.current) setSessionId(nextSessionId);
+        }
+        setMemorySessionTokens({
+          accessToken,
+          sessionId: nextSessionId ?? sessionIdRef.current,
+          expiresInSeconds,
+        });
+        if (mountedRef.current) {
+          setHasStoredCredentials(true);
+        }
+        await saveRefreshToken(refreshToken);
       },
       onAuthInvalidated: clearSessionState,
     });
   }, [clearSessionState]);
 
-  useEffect(() => {
-    let active = true;
-    (async () => {
+  const setUser = useCallback((nextUser: UserMe | null) => {
+    setUserState(nextUser);
+    if (!nextUser) return;
+    setAuthError(null);
+    setAuthState(nextUser.profileCompleted ? 'AUTHENTICATED' : 'ONBOARDING_REQUIRED');
+  }, []);
+
+  const restoreSession = useCallback(async () => {
+    if (restoreInFlightRef.current) {
+      return restoreInFlightRef.current;
+    }
+
+    const promise = (async () => {
       try {
-        const [access, refresh, searchesRaw] = await Promise.all([
-          readStorage(STORAGE_KEYS.accessToken),
-          readStorage(STORAGE_KEYS.refreshToken),
-          readStorage(STORAGE_KEYS.recentSearches),
+        const [{ refreshToken, deviceMetadata }, searchesRaw] = await Promise.all([
+          hydrateAuthStorage(),
+          readStorage(RECENT_SEARCHES_KEY).catch(() => null),
         ]);
-        if (!active) return;
-        accessTokenRef.current = access;
-        refreshTokenRef.current = refresh;
-        setHasStoredCredentials(Boolean(access || refresh || firebaseUserRef.current));
+        if (!mountedRef.current) return;
+
+        deviceMetaRef.current = deviceMetadata;
+        refreshTokenRef.current = refreshToken;
+
         if (searchesRaw) {
           try {
             const parsed = JSON.parse(searchesRaw);
@@ -209,52 +253,91 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
             // Ignore malformed local search history
           }
         }
+
+        if (!refreshToken) {
+          accessTokenRef.current = null;
+          setMemorySessionTokens({ accessToken: null, sessionId: null });
+          setHasStoredCredentials(false);
+          setSessionId(null);
+          setUserState(null);
+          setAuthError(null);
+          setAuthState('UNAUTHENTICATED');
+          return;
+        }
+
+        setHasStoredCredentials(true);
+        setAuthError(null);
+        setAuthState('RESTORING_SESSION');
+
+        // Refresh only if access token is missing or near expiry; on cold start it is always missing in memory
+        const existingAccess = accessTokenRef.current;
+        if (!existingAccess || isAccessTokenExpiringSoon(existingAccess, 60)) {
+          const outcome = await restoreSessionWithRefreshToken();
+          if (!mountedRef.current) return;
+
+          if (outcome.status === 'invalidated' || outcome.status === 'no_token') {
+            setAuthState('UNAUTHENTICATED');
+            return;
+          }
+          if (outcome.status === 'transient_error') {
+            setAuthError(
+              getErrorMessage(
+                outcome.error ?? new Error('Unable to reach Tweo servers. Please try again.'),
+              ),
+            );
+            setAuthState('TEMPORARY_ERROR');
+            return;
+          }
+        }
+
+        try {
+          const me = await api.getMe();
+          if (!mountedRef.current) return;
+          setUserState(me);
+          setAuthError(null);
+          setAuthState(me.profileCompleted ? 'AUTHENTICATED' : 'ONBOARDING_REQUIRED');
+        } catch (err) {
+          if (!mountedRef.current) return;
+          const isAuthFailure =
+            err &&
+            typeof err === 'object' &&
+            'status' in err &&
+            ((err as { status: unknown }).status === 401 ||
+              (err as { status: unknown }).status === 403);
+          if (isAuthFailure) {
+            await clearSessionState();
+            return;
+          }
+          // Preserve valid refreshToken on temporary server/network errors
+          setAuthError(getErrorMessage(err));
+          setAuthState('TEMPORARY_ERROR');
+        }
       } finally {
-        if (active) setIsHydrated(true);
+        if (mountedRef.current) {
+          setIsHydrated(true);
+        }
+        restoreInFlightRef.current = null;
       }
     })();
 
-    return () => {
-      active = false;
-    };
-  }, []);
+    restoreInFlightRef.current = promise;
+    return promise;
+  }, [clearSessionState]);
+
+  useEffect(() => {
+    void restoreSession();
+  }, [restoreSession]);
 
   useEffect(() => {
     const unsubAuth = subscribeFirebaseAuthState((nextFbUser) => {
       firebaseUserRef.current = nextFbUser;
       setFirebaseUser(nextFbUser);
-      if (!nextFbUser) {
-        if (!refreshTokenRef.current) {
-          accessTokenRef.current = null;
-          setHasStoredCredentials(false);
-          setUser(null);
-        }
-        return;
-      }
-
-      const isPasswordOnlyUnverified =
-        !nextFbUser.emailVerified &&
-        nextFbUser.providerData?.every((item) => item?.providerId === 'password');
-      if (isPasswordOnlyUnverified) {
-        return;
-      }
-
-      void getFreshFirebaseIdToken(false).then((fresh) => {
-        if (fresh && firebaseUserRef.current?.uid === nextFbUser.uid) {
-          accessTokenRef.current = fresh;
-          setHasStoredCredentials(true);
-          void writeStorage(STORAGE_KEYS.accessToken, fresh).catch(() => { });
-        }
-      });
+      // Backend Tweo JWT + rotating refresh session owns API auth state.
+      // Firebase state does not override a missing/revoked Tweo refresh session.
     });
 
     const unsubToken = subscribeFirebaseIdToken((nextFbUser) => {
-      if (!nextFbUser) return;
-      void getFreshFirebaseIdToken(false).then((fresh) => {
-        if (fresh) {
-          accessTokenRef.current = fresh;
-        }
-      });
+      firebaseUserRef.current = nextFbUser;
     });
 
     return () => {
@@ -263,31 +346,53 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const setAuthenticatedSession = useCallback(
-    async (tokens: AuthTokens, firebaseIdToken?: string) => {
-      const bearerToken =
-        firebaseIdToken ?? (await getFreshFirebaseIdToken(false)) ?? tokens.accessToken;
-      accessTokenRef.current = bearerToken;
-      refreshTokenRef.current = tokens.refreshToken;
-      setHasStoredCredentials(true);
-      setUser(tokens.user);
-      await Promise.all([
-        writeStorage(STORAGE_KEYS.accessToken, bearerToken),
-        writeStorage(STORAGE_KEYS.refreshToken, tokens.refreshToken),
-      ]);
-    },
-    [],
-  );
+  const setAuthenticatedSession = useCallback(async (tokens: AuthTokens) => {
+    const nextSessionId = tokens.sessionId ?? null;
+    accessTokenRef.current = tokens.accessToken;
+    refreshTokenRef.current = tokens.refreshToken;
+    sessionIdRef.current = nextSessionId;
+    setMemorySessionTokens({
+      accessToken: tokens.accessToken,
+      sessionId: nextSessionId,
+      expiresInSeconds: tokens.expiresInSeconds,
+    });
+    setSessionId(nextSessionId);
+    setHasStoredCredentials(true);
+    setUserState(tokens.user);
+    setAuthError(null);
+    setAuthState(tokens.user.profileCompleted ? 'AUTHENTICATED' : 'ONBOARDING_REQUIRED');
+    await saveRefreshToken(tokens.refreshToken);
+  }, []);
 
   const exchangeFirebaseTokenWithBackend = useCallback(
     async (idToken: string): Promise<AuthTokens> => {
-      const deviceLabel = `${Platform.OS} app`;
-      const tokens = await api.verifyFirebaseToken(idToken, deviceLabel);
-      await setAuthenticatedSession(tokens, idToken);
+      const device = deviceMetaRef.current ?? (await getDeviceMetadata());
+      deviceMetaRef.current = device;
+      const tokens = await api.createFirebaseSession(idToken, {
+        deviceLabel: device.deviceLabel,
+        deviceId: device.deviceId,
+        deviceName: device.deviceName,
+        platform: device.platform,
+        installId: device.installId,
+      });
+      await setAuthenticatedSession(tokens);
       return tokens;
     },
     [setAuthenticatedSession],
   );
+
+  const retrySessionRestore = useCallback(async () => {
+    await restoreSession();
+  }, [restoreSession]);
+
+  const refreshSessionNow = useCallback(async (): Promise<boolean> => {
+    const outcome = await restoreSessionWithRefreshToken();
+    return outcome.status === 'ok';
+  }, []);
+
+  const invalidateSessionFromRealtime = useCallback(async () => {
+    await clearSessionState();
+  }, [clearSessionState]);
 
   const signUpWithEmail = useCallback(async (email: string, password: string) => {
     setIsAuthBusy(true);
@@ -412,13 +517,14 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
-    const refresh = refreshTokenRef.current;
+    const refresh = refreshTokenRef.current ?? getCachedRefreshToken();
+    const hadAccess = Boolean(accessTokenRef.current);
     try {
-      if (accessTokenRef.current || refresh) {
+      if (hadAccess || refresh) {
         await api.logout(refresh);
       }
     } catch {
-      // Clear local session even if server logout fails
+      // Clear local session cleanly even if backend or network fails
     } finally {
       await clearSessionState();
     }
@@ -426,7 +532,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   const signOutAllDevices = useCallback(async () => {
     try {
-      await api.revokeAllSessions();
+      await api.logoutAll();
+    } catch {
+      // Clear local session cleanly even if backend or network fails
     } finally {
       await clearSessionState();
     }
@@ -463,14 +571,14 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         clean,
         ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase()),
       ].slice(0, 8);
-      void writeStorage(STORAGE_KEYS.recentSearches, JSON.stringify(next));
+      void writeStorage(RECENT_SEARCHES_KEY, JSON.stringify(next));
       return next;
     });
   }, []);
 
   const clearRecentSearches = useCallback(async () => {
     setRecentSearches([]);
-    await writeStorage(STORAGE_KEYS.recentSearches, null);
+    await writeStorage(RECENT_SEARCHES_KEY, null);
   }, []);
 
   const resolvedUid = firebaseUser?.uid ?? user?.firebaseUid ?? null;
@@ -479,10 +587,13 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   return (
     <SessionContext.Provider
       value={{
+        authState,
+        authError,
+        sessionId,
         isHydrated,
-        isLoading: !isHydrated || isAuthBusy,
+        isLoading: !isHydrated || authState === 'INITIALIZING' || authState === 'RESTORING_SESSION' || isAuthBusy,
         hasStoredCredentials,
-        isAuthenticated: Boolean(hasStoredCredentials && user),
+        isAuthenticated: authState === 'AUTHENTICATED' || authState === 'ONBOARDING_REQUIRED',
         isEmailVerified: resolvedEmailVerified,
         firebaseUser,
         firebaseUid: resolvedUid,
@@ -492,6 +603,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         pendingAccountLink,
         setAuthenticatedSession,
         setUser,
+        retrySessionRestore,
+        refreshSessionNow,
+        invalidateSessionFromRealtime,
         signUpWithEmail,
         signInWithEmail,
         signInWithGoogle,

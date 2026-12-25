@@ -338,11 +338,15 @@ export class VoiceController {
     let credentials: VoiceCredentials;
     try {
       const provided = params.initialCredentials;
+      const providedExpiryMs = provided?.expiresAt ? Date.parse(provided.expiresAt) : Number.NaN;
+      const providedStillFresh =
+        !Number.isFinite(providedExpiryMs) || providedExpiryMs - Date.now() > 60_000;
       if (
         provided &&
         provided.sessionId === params.sessionId &&
         provided.rtcToken &&
         provided.rtcUrl &&
+        providedStillFresh &&
         this.cachedCredentials !== provided
       ) {
         credentials = provided;
@@ -785,6 +789,7 @@ export class VoiceController {
       const credentials = await this.tokenClient.refreshToken(sessionId, { mode: this.mode });
       if (this.isStale(generation)) return false;
 
+      this.cachedCredentials = credentials;
       const nextRole = normalizeVoiceRole(credentials.role) ?? this.state.role;
       this.updateState({ role: nextRole });
       this.scheduleTokenRefresh(credentials, generation, connectionId);

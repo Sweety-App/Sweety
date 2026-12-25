@@ -39,7 +39,7 @@ export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   const {
     activeRoom,
-    hasStoredCredentials,
+    authState,
     isAuthenticated,
     isHydrated,
     setActiveRoom,
@@ -106,8 +106,11 @@ export default function TabsLayout() {
   );
   const bottomOffset = STUDIO_TAB_BAR_HEIGHT + Math.max(insets.bottom, spacing[1]) + spacing[1];
 
-  if (isHydrated && !hasStoredCredentials) {
+  if (isHydrated && authState === 'UNAUTHENTICATED') {
     return <Redirect href="/(auth)" />;
+  }
+  if (isHydrated && authState === 'ONBOARDING_REQUIRED') {
+    return <Redirect href="/(auth)/profile-setup" />;
   }
 
   const hostableSpaces = (mySpacesQuery.data?.spaces ?? []).filter(

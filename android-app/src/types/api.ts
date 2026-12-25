@@ -1030,15 +1030,22 @@ export interface BlockedUserItem extends UserSummary {
 export interface AuthTokens {
   accessToken: string;
   refreshToken: string;
+  expiresInSeconds?: number;
+  sessionId?: string;
   isNewUser: boolean;
   user: UserMe;
 }
 
 export interface AuthSessionItem {
   id: string;
+  deviceId?: string;
+  deviceName?: string | null;
   deviceLabel: string | null;
+  platform?: 'android' | 'ios' | 'web' | 'unknown';
   createdAt: string;
   lastUsedAt: string | null;
+  lastActivityAt?: string;
+  lastRotatedAt?: string | null;
   expiresAt: string;
   isCurrent: boolean;
 }

@@ -13,7 +13,7 @@ import { type AvatarId, isValidAvatarId, updateProfileSchema } from '@/types/api
 export default function ProfileSetupScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { isHydrated, hasStoredCredentials, user, setUser, signOut } = useSession();
+  const { authState, isHydrated, user, setUser, signOut } = useSession();
 
   const [username, setUsername] = useState(user?.username ?? '');
   const [displayName, setDisplayName] = useState(
@@ -101,8 +101,11 @@ export default function ProfileSetupScreen() {
   const apiFieldErrors =
     saveMutation.error instanceof ApiError ? saveMutation.error.fieldErrors : undefined;
 
-  if (isHydrated && !hasStoredCredentials) {
+  if (isHydrated && authState === 'UNAUTHENTICATED') {
     return <Redirect href="/(auth)" />;
+  }
+  if (isHydrated && authState === 'AUTHENTICATED' && user?.profileCompleted) {
+    return <Redirect href="/(tabs)" />;
   }
 
   return (

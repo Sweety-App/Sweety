@@ -143,7 +143,18 @@ interface TokenBridge {
   getFreshAccessToken?: () => Promise<string | null>;
   getRefreshToken: () => string | null;
   refreshAuthToken?: () => Promise<string | null>;
-  onTokensRefreshed: (tokens: { accessToken: string; refreshToken: string }) => Promise<void>;
+  getDeviceInfo?: () => {
+    deviceId?: string;
+    deviceName?: string;
+    platform?: 'android' | 'ios' | 'web' | 'unknown';
+    installId?: string;
+  } | null;
+  onTokensRefreshed: (tokens: {
+    accessToken: string;
+    refreshToken: string;
+    expiresInSeconds?: number;
+    sessionId?: string;
+  }) => Promise<void>;
   onAuthInvalidated: () => Promise<void>;
 }
 
@@ -154,7 +165,16 @@ let tokenBridge: TokenBridge = {
   onAuthInvalidated: async () => { },
 };
 
-let refreshPromise: Promise<string | null> | null = null;
+let refreshPromise: Promise<RefreshAttemptResult> | null = null;
+
+export interface RefreshAttemptResult {
+  status: 'ok' | 'no_token' | 'invalidated' | 'transient_error';
+  accessToken: string | null;
+  refreshToken?: string;
+  expiresInSeconds?: number;
+  sessionId?: string;
+  error?: ApiError;
+}
 
 export function configureApiAuth(bridge: TokenBridge): void {
   tokenBridge = bridge;
@@ -164,8 +184,55 @@ export function getCurrentAccessToken(): string | null {
   return tokenBridge.getAccessToken();
 }
 
+function parseJwtExpMsSafe(token: string): number | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const base64 = parts[1]!.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    let json: string;
+    if (typeof globalThis.atob === 'function') {
+      json = globalThis.atob(padded);
+    } else if (typeof Buffer !== 'undefined') {
+      json = Buffer.from(padded, 'base64').toString('utf8');
+    } else {
+      return null;
+    }
+    const payload = JSON.parse(json) as { exp?: unknown };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp)
+      ? payload.exp * 1000
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isAccessTokenExpiringSoon(
+  token: string | null,
+  thresholdSeconds = 60,
+): boolean {
+  if (!token) return false;
+  const expMs = parseJwtExpMsSafe(token);
+  if (expMs === null) return false;
+  return expMs <= Date.now() + thresholdSeconds * 1000;
+}
+
+function isAuthLifecyclePath(path: string): boolean {
+  return (
+    path === '/api/v1/auth/refresh' ||
+    path === '/api/v1/auth/session' ||
+    path === '/api/v1/auth/firebase' ||
+    path === '/api/v1/auth/logout'
+  );
+}
+
 export async function refreshAuthTokenForRealtime(): Promise<string | null> {
-  return refreshAccessToken();
+  const outcome = await refreshAccessTokenDetailed();
+  return outcome.accessToken;
+}
+
+export async function restoreSessionWithRefreshToken(): Promise<RefreshAttemptResult> {
+  return refreshAccessTokenDetailed();
 }
 
 function buildErrorFromResponse(status: number, headers: Headers, rawText: string): ApiError {
@@ -371,20 +438,24 @@ function getValidatedBaseUrlForRequest(method: string, path: string): string {
   return validation.normalizedUrl;
 }
 
-async function refreshAccessToken(): Promise<string | null> {
+async function refreshAccessTokenDetailed(): Promise<RefreshAttemptResult> {
   if (refreshPromise) return refreshPromise;
 
   if (tokenBridge.refreshAuthToken) {
-    refreshPromise = (async () => {
+    refreshPromise = (async (): Promise<RefreshAttemptResult> => {
       try {
         const nextToken = await tokenBridge.refreshAuthToken!();
         if (!nextToken) {
           await tokenBridge.onAuthInvalidated();
-          return null;
+          return { status: 'invalidated', accessToken: null };
         }
-        return nextToken;
-      } catch {
-        return null;
+        return { status: 'ok', accessToken: nextToken };
+      } catch (err) {
+        return {
+          status: 'transient_error',
+          accessToken: null,
+          error: err instanceof ApiError ? err : undefined,
+        };
       } finally {
         refreshPromise = null;
       }
@@ -393,41 +464,70 @@ async function refreshAccessToken(): Promise<string | null> {
   }
 
   const refreshToken = tokenBridge.getRefreshToken();
-  if (!refreshToken) return null;
+  if (!refreshToken) {
+    return { status: 'no_token', accessToken: null };
+  }
 
-  refreshPromise = (async () => {
+  refreshPromise = (async (): Promise<RefreshAttemptResult> => {
     try {
       const baseUrl = getValidatedBaseUrlForRequest('POST', '/api/v1/auth/refresh');
+      const deviceInfo = tokenBridge.getDeviceInfo?.() ?? null;
       const res = await performInstrumentedFetch({
         method: 'POST',
         url: `${baseUrl}/api/v1/auth/refresh`,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken }),
+        body: JSON.stringify({
+          refreshToken,
+          ...(deviceInfo?.deviceId ? { deviceId: deviceInfo.deviceId } : {}),
+          ...(deviceInfo?.deviceName ? { deviceName: deviceInfo.deviceName } : {}),
+          ...(deviceInfo?.platform ? { platform: deviceInfo.platform } : {}),
+        }),
         hasAuthToken: false,
         timeoutMs: DEFAULT_TIMEOUT_MS,
       });
 
       if (!res.ok) {
+        const err = buildErrorFromResponse(res.status, res.headers, res.rawText);
         if (res.status === 401 || res.status === 403) {
           await tokenBridge.onAuthInvalidated();
+          return { status: 'invalidated', accessToken: null, error: err };
         }
-        return null;
+        // Preserve refreshToken intact on 5xx, 429, and transient backend outages
+        return { status: 'transient_error', accessToken: null, error: err };
       }
 
       const data = JSON.parse(res.rawText) as {
         accessToken: string;
         refreshToken: string;
+        expiresInSeconds?: number;
+        sessionId?: string;
       };
       await tokenBridge.onTokensRefreshed(data);
-      return data.accessToken;
-    } catch {
-      return null;
+      return {
+        status: 'ok',
+        accessToken: data.accessToken,
+        refreshToken: data.refreshToken,
+        expiresInSeconds: data.expiresInSeconds,
+        sessionId: data.sessionId,
+      };
+    } catch (err) {
+      // Preserve refreshToken intact on network/timeout errors
+      return {
+        status: 'transient_error',
+        accessToken: null,
+        error: err instanceof ApiError ? err : undefined,
+      };
     } finally {
       refreshPromise = null;
     }
   })();
 
   return refreshPromise;
+}
+
+async function refreshAccessToken(): Promise<string | null> {
+  const outcome = await refreshAccessTokenDetailed();
+  return outcome.accessToken;
 }
 
 export async function apiRequest<T>(
@@ -464,9 +564,25 @@ export async function apiRequest<T>(
   const requestBody: BodyInit | undefined =
     body === undefined ? undefined : JSON.stringify(body);
 
-  const initialToken = auth
+  const authLoopSkip = isAuthLifecyclePath(path);
+  let initialToken = auth
     ? ((await tokenBridge.getFreshAccessToken?.()) ?? tokenBridge.getAccessToken())
     : null;
+
+  // Proactively refresh Tweo JWT before expiry or when memory access token is cleared
+  if (
+    auth &&
+    !authLoopSkip &&
+    !tokenBridge.refreshAuthToken &&
+    tokenBridge.getRefreshToken() &&
+    (!initialToken || isAccessTokenExpiringSoon(initialToken, 60))
+  ) {
+    const refreshed = await refreshAccessToken();
+    if (refreshed) {
+      initialToken = refreshed;
+    }
+  }
+
   let res = await performInstrumentedFetch({
     method,
     url,
@@ -476,17 +592,22 @@ export async function apiRequest<T>(
     timeoutMs,
   });
 
-  if (res.status === 401 && auth) {
-    const nextToken = await refreshAccessToken();
-    if (nextToken) {
-      res = await performInstrumentedFetch({
-        method,
-        url,
-        headers: makeHeaders(nextToken),
-        body: requestBody,
-        hasAuthToken: true,
-        timeoutMs,
-      });
+  if (res.status === 401 && auth && !authLoopSkip) {
+    const hasRefreshMechanism = Boolean(tokenBridge.refreshAuthToken || tokenBridge.getRefreshToken());
+    if (hasRefreshMechanism) {
+      const nextToken = await refreshAccessToken();
+      if (nextToken) {
+        res = await performInstrumentedFetch({
+          method,
+          url,
+          headers: makeHeaders(nextToken),
+          body: requestBody,
+          hasAuthToken: true,
+          timeoutMs,
+        });
+      }
+    } else {
+      await tokenBridge.onAuthInvalidated();
     }
   }
 
@@ -655,13 +776,47 @@ function buildSearchPath(
   return `/api/v1/search?${query.toString()}`;
 }
 
+export interface AuthDeviceMetadataPayload {
+  deviceLabel?: string;
+  deviceId?: string;
+  deviceName?: string;
+  platform?: 'android' | 'ios' | 'web' | 'unknown';
+  installId?: string;
+}
+
 export const api = {
-  // Authentication (Firebase ID token Authorization bearer sync)
-  verifyFirebaseToken: (idToken: string, deviceLabel?: string) =>
+  // Authentication (Firebase ID token exchanged for Tweo 15m JWT + opaque rotating refresh session)
+  createFirebaseSession: (idToken: string, deviceInfo?: AuthDeviceMetadataPayload) =>
+    apiRequest<AuthTokens>('/api/v1/auth/session', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}` },
+      body: deviceInfo ?? {},
+      auth: false,
+    }),
+
+  verifyFirebaseToken: (idToken: string, deviceInfo?: string | AuthDeviceMetadataPayload) =>
     apiRequest<AuthTokens>('/api/v1/auth/firebase', {
       method: 'POST',
       headers: { Authorization: `Bearer ${idToken}` },
-      body: deviceLabel ? { deviceLabel } : {},
+      body:
+        typeof deviceInfo === 'string'
+          ? { deviceLabel: deviceInfo }
+          : (deviceInfo ?? {}),
+      auth: false,
+    }),
+
+  refreshSession: (
+    refreshToken: string,
+    deviceInfo?: Pick<AuthDeviceMetadataPayload, 'deviceId' | 'deviceName' | 'platform'>,
+  ) =>
+    apiRequest<{
+      accessToken: string;
+      refreshToken: string;
+      expiresInSeconds?: number;
+      sessionId?: string;
+    }>('/api/v1/auth/refresh', {
+      method: 'POST',
+      body: { refreshToken, ...(deviceInfo ?? {}) },
       auth: false,
     }),
 
@@ -669,6 +824,12 @@ export const api = {
     apiRequest<void>('/api/v1/auth/logout', {
       method: 'POST',
       body: refreshToken ? { refreshToken } : {},
+    }),
+
+  logoutAll: () =>
+    apiRequest<{ revokedCount: number }>('/api/v1/auth/logout-all', {
+      method: 'POST',
+      body: {},
     }),
 
   listAuthSessions: () => apiRequest<{ sessions: AuthSessionItem[] }>('/api/v1/auth/sessions'),

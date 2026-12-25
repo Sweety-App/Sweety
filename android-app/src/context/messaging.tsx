@@ -128,7 +128,9 @@ function isRetryableNetworkFailure(error: unknown): boolean {
 
 export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
-  const { isHydrated, isAuthenticated, user } = useSession();
+  const { isHydrated, isAuthenticated, user, invalidateSessionFromRealtime } = useSession();
+  const invalidateRef = useRef(invalidateSessionFromRealtime);
+  invalidateRef.current = invalidateSessionFromRealtime;
 
   const [connectionState, setConnectionState] =
     useState<MessagingSocketConnectionState>('disconnected');
@@ -153,6 +155,9 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     socketRef.current = new MessagingSocketClient({
       getAccessToken: getCurrentAccessToken,
       refreshAccessToken: refreshAuthTokenForRealtime,
+      onSessionRevoked: () => {
+        void invalidateRef.current();
+      },
     });
   }
 

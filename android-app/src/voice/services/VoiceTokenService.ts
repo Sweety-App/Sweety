@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { api } from '@/services/api';
 import { normalizeVoiceRole } from '../core/VoiceState';
 import type { VoiceCredentials, VoiceTokenClient } from '../core/VoiceTypes';
@@ -37,7 +38,12 @@ export function createVoiceTokenService(): VoiceTokenClient {
 
       const joined = await api.joinSession(sessionId, {
         connectionId: options?.connectionId,
-        deviceLabel: 'Android Mobile',
+        deviceLabel:
+          Platform.OS === 'ios'
+            ? 'iOS Mobile'
+            : Platform.OS === 'android'
+              ? 'Android Mobile'
+              : 'Tweo App',
       });
       const role = normalizeVoiceRole(joined.role ?? joined.session.myRole ?? 'LISTENER') ?? 'LISTENER';
       const ttl = joined.expiresInSeconds ?? DEFAULT_TOKEN_TTL_SECONDS;

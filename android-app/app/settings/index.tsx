@@ -12,6 +12,7 @@ import {
   Lock,
   LogOut,
   ShieldAlert,
+  Smartphone,
   Trash2,
   UserCheck,
 } from 'lucide-react-native';
@@ -98,6 +99,13 @@ export default function SettingsScreen() {
           route: '/settings/privacy' as const,
         },
         {
+          label: 'Active Devices',
+          icon: Smartphone,
+          orbBg: brandColors.secondaryBg,
+          orbColor: brandColors.primary,
+          route: '/settings/sessions' as const,
+        },
+        {
           label: 'Blocked Users',
           icon: Ban,
           orbBg: colors.status.dangerBg,
@@ -149,7 +157,7 @@ export default function SettingsScreen() {
                 return (
                   <Pressable
                     key={item.route}
-                    onPress={() => router.push(item.route)}
+                    onPress={() => router.push(item.route as never)}
                     accessibilityRole="button"
                     style={({ pressed }) => [
                       styles.row,
