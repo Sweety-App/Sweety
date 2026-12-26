@@ -17,6 +17,7 @@ import {
   listPopularRooms,
   listRecentlyActiveRooms,
   listRoomRankings,
+  listUnifiedLiveRooms,
   listUserRankings,
 } from './home-rankings.queries.js';
 
@@ -46,6 +47,14 @@ const peopleDiscoveryQuerySchema = z.object({
 const rankingsQuerySchema = z.object({
   period: z.enum(['weekly', 'monthly', 'all_time']).optional().default('weekly'),
   limit: z.coerce.number().int().min(1).max(50).optional().default(25),
+});
+
+const liveRoomsQuerySchema = z.object({
+  activityType: z.enum(['all', 'voice', 'game', 'music', 'chill', 'community']).optional(),
+  category: z.string().trim().max(32).optional(),
+  q: z.string().trim().max(64).optional(),
+  cursor: z.string().trim().min(1).max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(30).optional().default(20),
 });
 
 export function registerDiscoveryRoutes(
@@ -156,15 +165,22 @@ export function registerDiscoveryRoutes(
     return listRoomRankings(pool, request.authUser!.userId, q.period, q.limit, deps.redis);
   });
 
+  app.get('/api/v1/rooms/live', { preHandler: requireUserAuth }, async (request) => {
+    const q = liveRoomsQuerySchema.parse(request.query);
+    const data = await listUnifiedLiveRooms(pool, request.authUser!.userId, q);
+    return okResponse('Live voice and activity rooms fetched.', data);
+  });
+
   app.get('/api/v1/home/feed', { preHandler: requireUserAuth }, async (request) => {
     const userId = request.authUser!.userId;
-    const [recommended, popular, trending, friendsRooms, recentRooms, gamesCatalog, closeFriends] =
+    const [recommended, popular, trending, friendsRooms, recentRooms, liveRooms, gamesCatalog, closeFriends] =
       await Promise.all([
-        spacesService.listSpaces(userId, { sort: 'recommended', limit: 8 }),
+        spacesService.listSpaces(userId, { sort: 'recommended', hasActiveSession: true, limit: 8 }),
         listPopularRooms(pool, userId, { hasActiveSession: true, limit: 8 }),
         spacesService.listSpaces(userId, { sort: 'trending', hasActiveSession: true, limit: 8 }),
         listFriendsActiveRooms(pool, userId, { limit: 8 }),
         listRecentlyActiveRooms(pool, userId, { limit: 8 }),
+        listUnifiedLiveRooms(pool, userId, { limit: 12 }),
         listGamesCatalog(pool, userId),
         listMyCloseFriends(pool, userId, { limit: 6 }),
       ]);
@@ -172,6 +188,7 @@ export function registerDiscoveryRoutes(
     return {
       games: gamesCatalog.games,
       closeFriends: closeFriends.closeFriends,
+      liveRooms: liveRooms.rooms,
       recommended: recommended.spaces,
       popular: popular.spaces,
       trending: trending.spaces,

@@ -27,6 +27,51 @@ export function isPgError(error: unknown, pgCode?: string): error is DatabaseErr
   return pgCode ? error.code === pgCode : true;
 }
 
+const PG_UNAVAILABLE_SQLSTATES = new Set([
+  '08000',
+  '08001',
+  '08003',
+  '08004',
+  '08006',
+  '53300',
+  '57P01',
+  '57P02',
+  '57P03',
+]);
+
+const PG_UNAVAILABLE_NODE_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ETIMEDOUT',
+  'EPIPE',
+]);
+
+export function isPgUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errObj = error as { code?: unknown; message?: unknown; cause?: unknown };
+  const code = typeof errObj.code === 'string' ? errObj.code.toUpperCase() : '';
+  if (PG_UNAVAILABLE_SQLSTATES.has(code) || PG_UNAVAILABLE_NODE_CODES.has(code)) {
+    return true;
+  }
+  const msg = typeof errObj.message === 'string' ? errObj.message.toLowerCase() : '';
+  if (
+    msg.includes('connection terminated') ||
+    msg.includes('timeout exceeded') ||
+    msg.includes('cannot use a pool after calling end') ||
+    msg.includes('the database system is starting up') ||
+    msg.includes('too many clients already')
+  ) {
+    return true;
+  }
+  if (errObj.cause && errObj.cause !== error) {
+    return isPgUnavailableError(errObj.cause);
+  }
+  return false;
+}
+
 export function mapPgError(
   error: unknown,
   uniqueConstraintMap: Record<
@@ -36,6 +81,14 @@ export function mapPgError(
 ): never {
   if (error instanceof AppError) {
     throw error;
+  }
+
+  if (isPgUnavailableError(error)) {
+    throw new AppError(
+      503,
+      'DATABASE_UNAVAILABLE',
+      'Database service is temporarily unavailable.',
+    );
   }
 
   if (error instanceof DatabaseError) {

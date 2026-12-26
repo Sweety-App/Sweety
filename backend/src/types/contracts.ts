@@ -406,6 +406,9 @@ export interface UserMe extends UserSummary {
   role: PlatformRole;
   status: 'active' | 'suspended' | 'banned';
   coinBalance: number;
+  xpTotal?: number;
+  xpLevel?: number;
+  newTagMicBonusClaimed?: boolean;
   followersCount?: number;
   followingCount?: number;
   profileCompleted: boolean;
@@ -414,6 +417,8 @@ export interface UserMe extends UserSummary {
 
 export interface PublicProfile extends UserSummary {
   createdAt: string;
+  xpTotal?: number;
+  xpLevel?: number;
   friendCount: number;
   followersCount?: number;
   followingCount?: number;
@@ -619,7 +624,14 @@ export type GiftCategory = (typeof GIFT_CATEGORIES)[number];
 export const WALLET_TX_STATUSES = ['pending', 'completed', 'failed', 'reversed'] as const;
 export type WalletTransactionStatus = (typeof WALLET_TX_STATUSES)[number];
 
-export const GIFT_DELIVERY_STATUSES = ['pending', 'committed', 'delivered', 'failed'] as const;
+export const GIFT_DELIVERY_STATUSES = [
+  'pending',
+  'committed',
+  'delivered',
+  'failed',
+  'refunded',
+  'reversed',
+] as const;
 export type GiftDeliveryStatus = (typeof GIFT_DELIVERY_STATUSES)[number];
 
 export interface GiftCategoryItem {

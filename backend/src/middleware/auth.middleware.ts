@@ -1,9 +1,9 @@
 
-import type { FastifyRequest } from 'fastify';
+import type { FastifyBaseLogger, FastifyRequest } from 'fastify';
 import { decodeProtectedHeader } from 'jose';
 import type { Pool } from 'pg';
 import type { AppEnv } from '../config/env.js';
-import { AppError } from '../utils/errors.js';
+import { AppError, isPgUnavailableError } from '../utils/errors.js';
 import {
   type FirebaseTokenVerifier,
   getSessionActiveCacheKey,
@@ -68,6 +68,7 @@ async function authenticateApplicationToken(
   env: AppEnv,
   redis?: RedisProvider,
   requestUrl?: string,
+  diag?: { requestId?: string; log?: FastifyBaseLogger },
 ): Promise<AuthenticatedUser> {
   // 1. Verify JWT signature, issuer, audience and expiry.
   const claims = await verifyAccessToken(token, env);
@@ -81,13 +82,17 @@ async function authenticateApplicationToken(
     );
   }
 
-  // 3. Enforce strict Redis readiness only when configured as required.
+  // 3. Best-effort Redis fast-path; PostgreSQL auth_sessions remains authoritative when Redis is degraded or offline.
   let redisReady = Boolean(redis && redis.enabled && redis.isReady());
-  if (env.REDIS_REQUIRED && !redisReady) {
-    throw new AppError(
-      503,
-      'AUTH_REVOCATION_UNAVAILABLE',
-      'Authentication service is temporarily unavailable.',
+  if (!redisReady && redis && redis.enabled) {
+    diag?.log?.warn(
+      {
+        requestId: diag.requestId,
+        stage: 'redis_fallback',
+        redisRequired: env.REDIS_REQUIRED,
+        sessionId: claims.sessionId,
+      },
+      'Redis unavailable during access token verification; falling back to PostgreSQL session validation',
     );
   }
 
@@ -133,25 +138,48 @@ async function authenticateApplicationToken(
       if (error instanceof AppError) {
         throw error;
       }
-      if (env.REDIS_REQUIRED) {
-        throw new AppError(
-          503,
-          'AUTH_REVOCATION_UNAVAILABLE',
-          'Authentication service is temporarily unavailable.',
-        );
-      }
       redisReady = false;
+      diag?.log?.warn(
+        {
+          requestId: diag.requestId,
+          stage: 'redis_error_fallback',
+          redisRequired: env.REDIS_REQUIRED,
+          sessionId: claims.sessionId,
+          errorName: error instanceof Error ? error.name : 'RedisError',
+        },
+        'Redis fast-path lookup failed; falling back to PostgreSQL session validation',
+      );
     }
   }
 
   // 5. Validate authoritative PostgreSQL device session & 30-day inactivity state on cache miss / fallback.
   if (!role) {
-    const verified = await validateActiveAccessSession(
-      pool,
-      claims.userId,
-      claims.sessionId,
-      env.JWT_REFRESH_TTL_DAYS,
-    );
+    let verified: { role: 'user' | 'moderator' | 'admin'; expiresAtMs: number };
+    try {
+      verified = await validateActiveAccessSession(
+        pool,
+        claims.userId,
+        claims.sessionId,
+        env.JWT_REFRESH_TTL_DAYS,
+      );
+    } catch (error) {
+      if (isPgUnavailableError(error)) {
+        diag?.log?.error(
+          {
+            requestId: diag.requestId,
+            stage: 'pg_session_validate_unavailable',
+            sessionId: claims.sessionId,
+          },
+          'PostgreSQL unavailable while validating active session',
+        );
+        throw new AppError(
+          503,
+          'DATABASE_UNAVAILABLE',
+          'Database service is temporarily unavailable.',
+        );
+      }
+      throw error;
+    }
     role = verified.role;
 
     if (redisReady && redis) {
@@ -178,7 +206,7 @@ async function authenticateApplicationToken(
       userId: claims.userId,
       sessionId: claims.sessionId,
       refreshTtlDays: env.JWT_REFRESH_TTL_DAYS,
-    });
+    }).catch(() => { });
   }
 
   // 7. Return authenticated identity.
@@ -196,11 +224,12 @@ export async function authenticateBearerToken(
   token: string,
   verifyFirebaseToken?: FirebaseTokenVerifier,
   requestUrl?: string,
+  diag?: { requestId?: string; log?: FastifyBaseLogger },
 ): Promise<AuthenticatedUser> {
   const alg = tryReadJwtAlg(token);
 
   if (alg === 'HS256') {
-    return authenticateApplicationToken(pool, token, env, redis, requestUrl);
+    return authenticateApplicationToken(pool, token, env, redis, requestUrl, diag);
   }
 
   const verifier: FirebaseTokenVerifier =
@@ -228,10 +257,13 @@ export function createRequireUserAuth(
     request: FastifyRequest,
   ): Promise<void> {
     const start = performance.now();
+    let stage = 'extract_token';
+    let outcome = 'success';
+    let errorCode: string | undefined;
 
     try {
       const token = extractBearerToken(request);
-
+      stage = 'verify_bearer_token';
       request.authUser = await authenticateBearerToken(
         pool,
         env,
@@ -239,12 +271,29 @@ export function createRequireUserAuth(
         token,
         verifyFirebaseToken,
         request.url,
+        { requestId: request.id, log: request.log },
       );
+      stage = 'authenticated';
+    } catch (error) {
+      outcome = 'failed';
+      errorCode =
+        error instanceof AppError
+          ? error.code
+          : isPgUnavailableError(error)
+            ? 'DATABASE_UNAVAILABLE'
+            : error instanceof Error
+              ? error.name
+              : 'AUTH_ERROR';
+      throw error;
     } finally {
       request.log.info(
         {
+          requestId: request.id,
           method: request.method,
           url: request.url,
+          stage,
+          outcome,
+          ...(errorCode ? { errorCode } : {}),
           authDurationMs: Number((performance.now() - start).toFixed(2)),
         },
         'AUTH PERFORMANCE',

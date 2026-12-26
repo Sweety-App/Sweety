@@ -28,6 +28,7 @@ import { enqueueOutboxEventTx, isUserBannedFromRoom } from './room-helpers.js';
 import { bumpSessionVersionTx, enqueueRoom2OutboxTx, recordSessionEventTx } from '../../modules/room2/outbox.service.js';
 import { recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries.js';
 import { recordCloseFriendSignalTx } from '../../modules/social/close-friends.service.js';
+import { awardGiftXpTx } from '../../modules/xp/xp.service.js';
 
 const GIFT_CATEGORY_META: Record<GiftCategory, { label: string; order: number }> = {
   appreciation: { label: 'Appreciation', order: 1 },
@@ -761,6 +762,25 @@ export async function sendRoomGift(
         dedupKey: `gift:${giftTxRow.id}`,
         points: Math.min(40, Math.max(5, Math.floor(totalCost / 10))),
         metadata: { roomId: input.roomId, giftId: gift.id, totalCost },
+      });
+
+      const linkedSpaceRes = await client.query<{ space_id: string | null; session_id: string | null }>(
+        `SELECT s.id AS space_id, vs.id AS session_id
+         FROM spaces s
+         LEFT JOIN voice_sessions vs ON vs.space_id = s.id AND vs.status <> 'CLOSED'
+         WHERE s.legacy_room_id = $1
+         LIMIT 1`,
+        [input.roomId],
+      );
+      await awardGiftXpTx(client, {
+        giftTransactionId: giftTxRow.id,
+        senderUserId: input.senderUserId,
+        recipientUserId: input.recipientUserId,
+        spaceId: linkedSpaceRes.rows[0]?.space_id ?? null,
+        sessionId: linkedSpaceRes.rows[0]?.session_id ?? null,
+        giftDiamondValue: totalCost,
+        paymentSource: 'diamonds',
+        deliveryStatus: 'delivered',
       });
 
       const chatRow = msgRes.rows[0]!;
@@ -1806,6 +1826,17 @@ export async function sendSessionGift(
         dedupKey: `gift:${giftTxRow.id}`,
         points: Math.min(40, Math.max(5, Math.floor(totalCost / 10))),
         metadata: { sessionId: input.sessionId, giftId: gift.id, totalCost },
+      });
+
+      await awardGiftXpTx(client, {
+        giftTransactionId: giftTxRow.id,
+        senderUserId: input.senderUserId,
+        recipientUserId: input.recipientUserId,
+        spaceId: session.space_id,
+        sessionId: input.sessionId,
+        giftDiamondValue: totalCost,
+        paymentSource,
+        deliveryStatus: 'delivered',
       });
 
       const chatBody = `sent ${input.quantity}x ${gift.name} to ${recipientDisplayName}`;

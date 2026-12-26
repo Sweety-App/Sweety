@@ -10,7 +10,8 @@ import WebSocket from 'ws';
 import { buildApp } from '../src/app.js';
 import { parseEnv } from '../src/config/env.js';
 import { runMigrations } from '../src/database/connection/migrator.js';
-import { checkDbHealth } from '../src/database/connection/pool.js';
+import { checkDbHealth, withTransaction } from '../src/database/connection/pool.js';
+import { creditSpaceXpTx } from '../src/modules/xp/xp.service.js';
 import { creditVerifiedPlayPurchase } from '../src/database/queries/diamond-wallet.queries.js';
 import {
   finalizeSessionGraceExpired,
@@ -288,7 +289,7 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       const spaceId = createBody.data.space.id;
       expect(createBody.data.space.myRole).toBe('OWNER');
       expect(createBody.data.space.status).toBe('ACTIVE');
-      expect(createBody.data.space.defaultMaxSpeakers).toBe(10);
+      expect(createBody.data.space.defaultMaxSpeakers).toBe(5);
 
       // Discovery shows the newly created public Space
       const discRes = await app.inject({
@@ -344,9 +345,11 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       const session1 = (startRes.json() as { data: { session: VoiceSessionDetail } }).data.session;
       expect(session1.status).toBe('OPEN');
       expect(session1.myRole).toBe('HOST');
-      expect(session1.maxSpeakers).toBe(10);
+      expect(session1.maxSpeakers).toBe(5);
       expect(session1.maxParticipants).toBe(500);
       expect(session1.seats).toHaveLength(10);
+      expect(session1.seats.filter((s) => !s.isLocked)).toHaveLength(5);
+      expect(session1.seats.filter((s) => s.isLocked)).toHaveLength(5);
       expect(session1.seats[0]?.occupantUserId).toBe(userA.userId);
       const participantsCheck: SessionParticipantItem[] = session1.participants;
       expect(participantsCheck.some((p) => p.userId === userA.userId && p.role === 'HOST')).toBe(
@@ -486,6 +489,17 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       });
       expect(appDFail.statusCode, appDFail.body).toBe(200);
       expect((appDFail.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(3);
+
+      // Unlock all 10 seats on this test Space (Level 1 -> Level 12) before racing extra speakers 5..11.
+      await withTransaction(pool, async (client) => {
+        await creditSpaceXpTx(client, {
+          spaceId,
+          eventType: 'ADMIN_ADJUSTMENT',
+          xpDelta: 100_000,
+          idempotencyKey: `r2_e2e_unlock_10:${spaceId}`,
+          sessionId: session1.id,
+        });
+      });
 
       const extraSpeakers = await Promise.all(
         ['E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M'].map((suffix) =>

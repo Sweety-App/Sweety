@@ -51,6 +51,7 @@ export const refreshSessionSchema = z
     deviceId: z.string().trim().min(2).max(128).optional(),
     deviceName: z.string().trim().min(1).max(80).optional(),
     platform: z.enum(DEVICE_PLATFORMS).optional(),
+    installId: z.string().trim().min(2).max(128).optional(),
   })
   .strict();
 
@@ -58,6 +59,7 @@ export const logoutSchema = z
   .object({
     refreshToken: z.string().min(16).optional(),
     deviceId: z.string().trim().min(2).max(128).optional(),
+    installId: z.string().trim().min(2).max(128).optional(),
   })
   .strict();
 
@@ -274,6 +276,20 @@ export async function verifyFirebaseIdTokenWithAdmin(
         401,
         'INVALID_FIREBASE_TOKEN',
         'Firebase ID token is malformed.',
+      );
+    }
+
+    if (
+      errCode === 'app/network-error' ||
+      errCode === 'auth/internal-error' ||
+      errMessage.toLowerCase().includes('econnrefused') ||
+      errMessage.toLowerCase().includes('etimedout') ||
+      errMessage.toLowerCase().includes('network')
+    ) {
+      throw new AppError(
+        503,
+        'FIREBASE_UNAVAILABLE',
+        'Authentication verification service is temporarily unavailable.',
       );
     }
 
@@ -721,7 +737,9 @@ export function getSessionActivityTouchKey(redis: RedisProvider, sessionId: stri
 }
 
 /**
- * Propagates revocation for one or more session IDs into Redis using the active access-token TTL.
+ * Best-effort propagation of session revocation into Redis using the active access-token TTL.
+ * PostgreSQL `auth_sessions` is always updated first as the authoritative store, so Redis outages
+ * degrade to a logged warning instead of causing 503 on logout or revocation.
  */
 export async function revokeAccessSessionsInRedis(
   redis: RedisProvider | undefined,
@@ -733,13 +751,12 @@ export async function revokeAccessSessionsInRedis(
   if (validIds.length === 0) return;
 
   if (!redis || !redis.enabled || !redis.isReady()) {
-    if (options.failOnUnavailable && env.REDIS_REQUIRED) {
-      throw new AppError(
-        503,
-        'AUTH_REVOCATION_UNAVAILABLE',
-        'Authentication service is temporarily unavailable.',
-      );
-    }
+    console.warn('[AUTH REVOCATION FALLBACK]', {
+      stage: 'redis_revocation_unavailable',
+      sessionCount: validIds.length,
+      redisRequired: env.REDIS_REQUIRED,
+      failOnUnavailableRequested: Boolean(options.failOnUnavailable),
+    });
     return;
   }
 
@@ -751,14 +768,12 @@ export async function revokeAccessSessionsInRedis(
         await redis.del(getSessionActiveCacheKey(redis, sessionId)).catch(() => { });
       }),
     );
-  } catch {
-    if (options.failOnUnavailable) {
-      throw new AppError(
-        503,
-        'AUTH_REVOCATION_UNAVAILABLE',
-        'Unable to revoke the active access session.',
-      );
-    }
+  } catch (error) {
+    console.warn('[AUTH REVOCATION FALLBACK]', {
+      stage: 'redis_revocation_write_failed',
+      sessionCount: validIds.length,
+      errorName: error instanceof Error ? error.name : 'RedisError',
+    });
   }
 }
 

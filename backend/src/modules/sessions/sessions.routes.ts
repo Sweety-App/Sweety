@@ -71,6 +71,21 @@ const addCoHostBodySchema = z
   })
   .strict();
 
+const sessionHeartbeatBodySchema = z
+  .object({
+    connectionId: z.string().trim().min(4).max(128).optional(),
+    isBackgrounded: z.boolean().optional(),
+  })
+  .strict()
+  .default({});
+
+const sessionPresenceStateBodySchema = z
+  .object({
+    connectionId: z.string().trim().min(4).max(128).optional(),
+    isBackgrounded: z.boolean(),
+  })
+  .strict();
+
 const removeParticipantBodySchema = z
   .object({
     reason: z.string().trim().max(300).optional(),
@@ -458,6 +473,22 @@ export function registerSessionRoutes(
   );
 
   app.post(
+    '/api/v1/sessions/:sessionId/transfer-primary-host',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId } = sessionIdParamSchema.parse(request.params);
+      const body = transferHostBodySchema.parse(request.body);
+      const updated = await sessionsService.changeParticipantRole({
+        sessionId,
+        actorUserId: request.authUser!.userId,
+        targetUserId: body.targetUserId,
+        nextRole: 'HOST',
+      });
+      return okResponse('Primary host transferred successfully.', updated);
+    },
+  );
+
+  app.post(
     '/api/v1/sessions/:sessionId/co-hosts',
     { preHandler: requireUserAuth },
     async (request) => {
@@ -473,6 +504,22 @@ export function registerSessionRoutes(
     },
   );
 
+  app.post(
+    '/api/v1/sessions/:sessionId/hosts',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId } = sessionIdParamSchema.parse(request.params);
+      const body = addCoHostBodySchema.parse(request.body);
+      const updated = await sessionsService.changeParticipantRole({
+        sessionId,
+        actorUserId: request.authUser!.userId,
+        targetUserId: body.userId,
+        nextRole: 'CO_HOST',
+      });
+      return okResponse('Host assigned successfully.', updated);
+    },
+  );
+
   app.delete(
     '/api/v1/sessions/:sessionId/co-hosts/:userId',
     { preHandler: requireUserAuth },
@@ -485,6 +532,53 @@ export function registerSessionRoutes(
         nextRole: 'LISTENER',
       });
       return okResponse('Co-host removed successfully.', updated);
+    },
+  );
+
+  app.delete(
+    '/api/v1/sessions/:sessionId/hosts/:userId',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId, userId } = sessionUserParamSchema.parse(request.params);
+      const updated = await sessionsService.changeParticipantRole({
+        sessionId,
+        actorUserId: request.authUser!.userId,
+        targetUserId: userId,
+        nextRole: 'LISTENER',
+      });
+      return okResponse('Co-host removed successfully.', updated);
+    },
+  );
+
+  app.post(
+    '/api/v1/sessions/:sessionId/heartbeat',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId } = sessionIdParamSchema.parse(request.params);
+      const body = sessionHeartbeatBodySchema.parse(request.body ?? {});
+      const res = await sessionsService.heartbeat({
+        sessionId,
+        userId: request.authUser!.userId,
+        connectionId: body.connectionId,
+        isBackgrounded: body.isBackgrounded,
+      });
+      return okResponse('Session heartbeat recorded.', res);
+    },
+  );
+
+  app.post(
+    '/api/v1/sessions/:sessionId/presence/state',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId } = sessionIdParamSchema.parse(request.params);
+      const body = sessionPresenceStateBodySchema.parse(request.body);
+      const res = await sessionsService.heartbeat({
+        sessionId,
+        userId: request.authUser!.userId,
+        connectionId: body.connectionId,
+        isBackgrounded: body.isBackgrounded,
+      });
+      return okResponse('Session background state updated.', res);
     },
   );
 

@@ -10,6 +10,7 @@ import { generateRefreshToken, signAccessToken } from '../../utils/tokens.js';
 import {
   type FirebaseTokenVerifier,
   firebaseAuthSchema,
+  getSessionActiveCacheKey,
   isUuid,
   listActiveSessions,
   logoutSchema,
@@ -218,6 +219,10 @@ export function registerAuthRoutes(
         throw error;
       }
 
+      if (redis.enabled && redis.isReady()) {
+        await redis.del(getSessionActiveCacheKey(redis, rotated.sessionId)).catch(() => { });
+      }
+
       const accessToken = await signAccessToken(
         {
           userId: rotated.userId,
@@ -270,12 +275,7 @@ export function registerAuthRoutes(
               'logout',
             );
 
-            await revokeAccessSessionsInRedis(
-              redis,
-              env,
-              [auth.sessionId],
-              { failOnUnavailable: true },
-            );
+            await revokeAccessSessionsInRedis(redis, env, [auth.sessionId]);
             onSessionsRevoked?.(auth.userId, [auth.sessionId], 'logout');
           }
         } catch (error) {
@@ -343,12 +343,7 @@ export function registerAuthRoutes(
         );
       }
 
-      await revokeAccessSessionsInRedis(
-        redis,
-        env,
-        [sessionId],
-        { failOnUnavailable: true },
-      );
+      await revokeAccessSessionsInRedis(redis, env, [sessionId]);
       onSessionsRevoked?.(auth.userId, [sessionId], 'device_revoked');
 
       return reply.code(204).send();
@@ -366,12 +361,7 @@ export function registerAuthRoutes(
       auth.userId,
     );
 
-    await revokeAccessSessionsInRedis(
-      redis,
-      env,
-      revokedSessionIds,
-      { failOnUnavailable: true },
-    );
+    await revokeAccessSessionsInRedis(redis, env, revokedSessionIds);
 
     if (revokedSessionIds.length > 0) {
       onSessionsRevoked?.(auth.userId, revokedSessionIds, 'logout_all');

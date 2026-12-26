@@ -38,6 +38,8 @@ export function sendCreated<TData>(
 export function isRoom2ApiUrl(rawUrl: string): boolean {
   const path = rawUrl.split('?')[0] ?? '';
   return (
+    path === '/api/v1/rooms/live' ||
+    path === '/api/v1/users/me/xp' ||
     path.startsWith('/api/v1/spaces') ||
     path.startsWith('/api/v1/sessions') ||
     path.startsWith('/api/v1/join-requests') ||

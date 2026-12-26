@@ -39,6 +39,7 @@ import { getRoomDetail } from '../../database/queries/room-helpers.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
 import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import { okResponse, sendCreated } from '../room2/response.js';
+import { processRoom2OutboxEvents } from '../room2/outbox.service.js';
 import type { RealtimeEventPublisher } from '../room2/redis.services.js';
 import { GIFT_CATEGORIES, sendGiftSchema } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
@@ -504,6 +505,7 @@ export function registerEconomyRoutes(app: FastifyInstance, deps: EconomyRoutesD
             })
             .catch(() => { });
         }
+        await processRoom2OutboxEvents(pool, { publisher: room2Events }).catch(() => { });
       }
 
       return sendCreated(reply, 'Virtual gift sent successfully.', {

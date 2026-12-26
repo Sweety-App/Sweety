@@ -90,6 +90,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0019_social_platform_transformation.sql',
       '0020_hybrid_auth_and_device_sessions.sql',
       '0021_auth_session_event_types.sql',
+      '0022_tweo_unified_hosts_xp_and_seats.sql',
     ]);
     expect(firstRun.alreadyApplied).toEqual([]);
 
@@ -117,6 +118,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0019_social_platform_transformation.sql',
       '0020_hybrid_auth_and_device_sessions.sql',
       '0021_auth_session_event_types.sql',
+      '0022_tweo_unified_hosts_xp_and_seats.sql',
     ]);
 
     const tablesRes = await testPool.query<{ table_name: string }>(
@@ -211,6 +213,10 @@ describe('PostgreSQL migrations and schema integrity', () => {
         'game_results',
         'game_achievements',
         'user_game_achievements',
+        'profile_xp_ledger',
+        'space_xp_ledger',
+        'session_listener_milestones',
+        'session_mic_activation_awards',
         'schema_migrations',
       ]),
     );

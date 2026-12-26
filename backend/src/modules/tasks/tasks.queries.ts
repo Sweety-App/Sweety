@@ -609,9 +609,12 @@ export async function recordSessionSpeakerHeartbeat(
       role: string;
       status: string;
       is_muted: boolean;
+      is_backgrounded: boolean;
       session_status: string;
+      space_id: string;
     }>(
-      `SELECT sp.role, sp.status, sp.is_muted, vs.status AS session_status
+      `SELECT sp.role, sp.status, sp.is_muted, COALESCE(sp.is_backgrounded, FALSE) AS is_backgrounded,
+              vs.status AS session_status, vs.space_id
        FROM session_participants sp
        JOIN voice_sessions vs ON vs.id = sp.session_id
        WHERE sp.session_id = $1 AND sp.user_id = $2
@@ -624,7 +627,7 @@ export async function recordSessionSpeakerHeartbeat(
     }
     const isSpeakerRole =
       part.role === 'HOST' || part.role === 'CO_HOST' || part.role === 'MODERATOR' || part.role === 'SPEAKER';
-    const shouldCount = isSpeakerRole && !part.is_muted;
+    const shouldCount = isSpeakerRole && !part.is_muted && !part.is_backgrounded;
 
     const { recordedDeltaSeconds } = await syncSpeakerSegmentStateTx(client, {
       sessionId,

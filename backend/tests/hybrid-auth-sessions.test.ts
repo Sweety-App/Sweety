@@ -609,4 +609,164 @@ describe('Hybrid Auth & Multi-Device Sessions Architecture', () => {
       await app.close();
     }
   });
+
+  it('falls back to authoritative PostgreSQL when REDIS_REQUIRED=true and Redis is down/failing, invalidates cache on refresh, and returns 503 only on genuine PG outage', async () => {
+    const env = makeTestEnv({ REDIS_REQUIRED: 'true', REDIS_URL: 'redis://127.0.0.1:6379' });
+    const { provider: baseRedis, store: redisStore } = createInMemoryRedis(env.REDIS_KEY_PREFIX);
+    let redisOnline = true;
+    let redisShouldThrow = false;
+
+    const flakyRedis: RedisProvider = {
+      ...baseRedis,
+      isReady: () => redisOnline,
+      get: async (key: string) => {
+        if (redisShouldThrow) throw new Error('ECONNRESET');
+        return baseRedis.get(key);
+      },
+      setEx: async (key: string, value: string, ttlSeconds: number) => {
+        if (redisShouldThrow) throw new Error('ECONNRESET');
+        return baseRedis.setEx(key, value, ttlSeconds);
+      },
+    };
+
+    const app = buildApp({
+      env,
+      pool,
+      redisProvider: flakyRedis,
+      checkReadiness: () => checkDbHealth(pool),
+    });
+
+    try {
+      mockAdminVerifyIdToken.mockResolvedValue({
+        uid: 'fb_redis_fallback_user',
+        email: 'fallback@tweo.app',
+        email_verified: true,
+        name: 'Fallback Tester',
+        firebase: { sign_in_provider: 'google.com' },
+      });
+
+      const sessionRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/session',
+        payload: {
+          idToken: 'fb-fallback-token-0001',
+          deviceId: 'android-fallback-1',
+          deviceName: 'Pixel 9',
+          platform: 'android',
+          installId: 'inst-fallback-1',
+        },
+      });
+      expect(sessionRes.statusCode).toBe(200);
+      const created = sessionRes.json() as {
+        accessToken: string;
+        refreshToken: string;
+        sessionId: string;
+      };
+
+      // Warm Redis active-session cache
+      const warmMe = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users/me',
+        headers: { authorization: `Bearer ${created.accessToken}` },
+      });
+      expect(warmMe.statusCode).toBe(200);
+      const activeCacheKey = `${env.REDIS_KEY_PREFIX}:auth:session-active:${created.sessionId}`;
+      expect(redisStore.has(activeCacheKey)).toBe(true);
+
+      // Rotate refresh token -> clears stale active-session cache entry in Redis
+      const refreshRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: {
+          refreshToken: created.refreshToken,
+          deviceId: 'android-fallback-1',
+          deviceName: 'Pixel 9 Pro',
+          platform: 'android',
+          installId: 'inst-fallback-1',
+        },
+      });
+      expect(refreshRes.statusCode).toBe(200);
+      expect(redisStore.has(activeCacheKey)).toBe(false);
+      const refreshed = refreshRes.json() as { accessToken: string; refreshToken: string };
+
+      // 1. Redis offline even with REDIS_REQUIRED=true -> PG fallback keeps GET/PATCH /users/me working (never 503!)
+      redisOnline = false;
+      const meWhileRedisOffline = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users/me',
+        headers: { authorization: `Bearer ${refreshed.accessToken}` },
+      });
+      expect(meWhileRedisOffline.statusCode).toBe(200);
+
+      const patchWhileRedisOffline = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/users/me',
+        headers: { authorization: `Bearer ${refreshed.accessToken}` },
+        payload: {
+          username: 'fallback_user',
+          displayName: 'Fallback User',
+          bio: 'Testing PG fallback',
+          avatarId: 'avatar_01',
+        },
+      });
+      expect(patchWhileRedisOffline.statusCode).toBe(200);
+
+      // 2. Redis online but throwing network errors -> still falls back to PG cleanly (never 503!)
+      redisOnline = true;
+      redisShouldThrow = true;
+      const meWhileRedisThrows = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users/me',
+        headers: { authorization: `Bearer ${refreshed.accessToken}` },
+      });
+      expect(meWhileRedisThrows.statusCode).toBe(200);
+
+      // 3. Logout while Redis is offline still revokes authoritatively in PG and returns 204
+      redisOnline = false;
+      redisShouldThrow = false;
+      const logoutRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/logout',
+        headers: { authorization: `Bearer ${refreshed.accessToken}` },
+        payload: { refreshToken: refreshed.refreshToken, deviceId: 'android-fallback-1' },
+      });
+      expect(logoutRes.statusCode).toBe(204);
+
+      // Revoked session is rejected with 401 even when Redis is completely offline
+      const afterLogoutMe = await app.inject({
+        method: 'GET',
+        url: '/api/v1/users/me',
+        headers: { authorization: `Bearer ${refreshed.accessToken}` },
+      });
+      expect(afterLogoutMe.statusCode).toBe(401);
+
+      // 4. Genuine PostgreSQL outage maps to 503 DATABASE_UNAVAILABLE
+      const brokenPool = {
+        query: async () => {
+          const err = new Error('Connection terminated unexpectedly') as Error & { code?: string };
+          err.code = '57P01';
+          throw err;
+        },
+      } as unknown as Pool;
+      const pgDownApp = buildApp({
+        env,
+        pool: brokenPool,
+        redisProvider: { ...flakyRedis, isReady: () => false },
+        checkReadiness: () => checkDbHealth(brokenPool),
+      });
+      try {
+        const pgDownRes = await pgDownApp.inject({
+          method: 'GET',
+          url: '/api/v1/users/me',
+          headers: { authorization: `Bearer ${refreshed.accessToken}` },
+        });
+        expect(pgDownRes.statusCode).toBe(503);
+        expect(pgDownRes.json()).toMatchObject({ code: 'DATABASE_UNAVAILABLE' });
+      } finally {
+        await pgDownApp.close();
+      }
+    } finally {
+      await app.close();
+    }
+  });
 });

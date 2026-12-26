@@ -96,6 +96,10 @@ export const ROOM2_EVENT_NAMES = [
   'space.created',
   'space.updated',
   'space.archived',
+  'space.xp.updated',
+  'space.level.up',
+  'space.seats.unlocked',
+  'profile.xp.updated',
   'space.member.joined',
   'space.member.left',
   'space.member.removed',
@@ -122,6 +126,10 @@ export const ROOM2_EVENT_NAMES = [
   'session.speaker.seat_assigned',
   'session.speaker.seat_released',
   'session.host.changed',
+  'session.host.co_host_added',
+  'session.host.co_host_removed',
+  'session.listener_milestone.awarded',
+  'session.participant.backgrounded',
   'session.participant.muted',
   'session.participant.unmuted',
   'session.participant.removed',
@@ -177,6 +185,10 @@ export interface SpaceSummary {
   activeSessionId: string | null;
   activeSessionParticipantCount: number;
   myRole: SpaceRole | null;
+  defaultMaxSpeakers?: number;
+  xpTotal?: number;
+  level?: number;
+  unlockedSeats?: number;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -184,8 +196,8 @@ export interface SpaceSummary {
 
 export interface SpaceDetail extends SpaceSummary {
   allowMultipleActiveSessions: boolean;
-  // defaultMaxSpeakers: number;
-  // defaultMaxParticipants: number;
+  defaultMaxSpeakers: number;
+  defaultMaxParticipants: number;
   defaultHostLeavePolicy: HostLeavePolicy;
   settings: SpaceSettings;
   permissions: Room2Permission[];
@@ -241,6 +253,8 @@ export interface VoiceSessionSummary {
   legacyRoomId: string | null;
   title: string | null;
   status: VoiceSessionStatus;
+  activityType?: string;
+  spaceLevel?: number;
   livekitRoomName: string;
   hostUserId: string;
   startedByUserId: string;
@@ -268,6 +282,7 @@ export interface SessionSeatItem {
   assignedAt: string | null;
   occupant?: UserMiniProfile & {
     role: VoiceSessionRole;
+    hostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
     isMuted: boolean;
   };
 }
@@ -281,12 +296,15 @@ export interface SessionParticipantItem {
   displayName: string;
   avatarId: AvatarId;
   role: VoiceSessionRole;
+  hostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
+  isHost?: boolean;
   spaceRole: SpaceRole | null;
   status: SessionParticipantStatus;
   connectionState: SessionConnectionState;
   livekitIdentity: string;
   seatNumber: number | null;
   isMuted: boolean;
+  isBackgrounded?: boolean;
   isOnline: boolean;
   lastSeenAt: string | null;
   disconnectedAt: string | null;
@@ -298,8 +316,11 @@ export interface VoiceSessionDetail extends VoiceSessionSummary {
   spaceName: string;
   spaceType: SpaceType;
   spaceVisibility: SpaceVisibility;
+  spaceLevel?: number;
+  spaceXpTotal?: number;
   host: UserMiniProfile;
   myRole: VoiceSessionRole | null;
+  myHostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
   mySpaceRole: SpaceRole | null;
   mySeatNumber: number | null;
   myMuted: boolean;

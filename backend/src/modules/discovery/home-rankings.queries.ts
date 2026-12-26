@@ -1,7 +1,264 @@
 import { resolveAvatarId } from '../../types/contracts.js';
-import { type SqlExecutor, decodeCursor, encodeCursor, query } from '../../database/connection/pool.js';
+import {
+  type SqlExecutor,
+  decodeCursor,
+  encodeCursor,
+  escapeLikePattern,
+  query,
+} from '../../database/connection/pool.js';
 import { listSpacesForDiscovery } from '../../database/queries/spaces.queries.js';
 import type { RedisProvider } from '../../providers/redis.provider.js';
+import { unlockedSeatsForLevel } from '../room2/capacity.js';
+
+export interface UnifiedLiveRoomItem {
+  sessionId: string;
+  spaceId: string;
+  legacyRoomId: string | null;
+  title: string;
+  spaceName: string;
+  category: string;
+  activityType: string;
+  language: string | null;
+  coverImageId: string | null;
+  backgroundCode: string;
+  spaceType: string;
+  visibility: string;
+  status: string;
+  participantCount: number;
+  maxParticipants: number;
+  speakerCount: number;
+  maxSpeakers: number;
+  spaceLevel: number;
+  unlockedSeats: number;
+  owner: {
+    id: string;
+    username: string;
+    displayName: string;
+    avatarId: string;
+  };
+  host: {
+    id: string;
+    username: string;
+    displayName: string;
+    avatarId: string;
+  };
+  gameSession: {
+    id: string;
+    gameCode: string;
+    gameName: string;
+    status: string;
+  } | null;
+  startedAt: string | null;
+  lastActivityAt: string;
+}
+
+/**
+ * Shared live-session discovery query for Home, Discover, Party, Search & Activity screens.
+ * Strictly returns active, joinable voice_sessions inside ACTIVE non-archived Spaces,
+ * eliminating N+1 queries and hiding offline/ended/suspended/archived rooms consistently.
+ */
+export async function listUnifiedLiveRooms(
+  db: SqlExecutor,
+  viewerUserId: string,
+  options: {
+    activityType?: string;
+    category?: string;
+    q?: string;
+    cursor?: string | null;
+    limit?: number;
+  } = {},
+): Promise<{ rooms: UnifiedLiveRoomItem[]; nextCursor: string | null }> {
+  const limit = Math.min(Math.max(options.limit ?? 20, 1), 30);
+  const cursor = decodeCursor(options.cursor);
+  const params: unknown[] = [viewerUserId, limit + 1];
+  const conditions: string[] = [
+    `s.status = 'ACTIVE'`,
+    `vs.status IN ('CREATED', 'OPEN', 'LIVE', 'EMPTY')`,
+    `ou.status = 'active'`,
+    `hu.status = 'active'`,
+    `(
+       (s.visibility = 'PUBLIC' AND COALESCE((s.settings->>'discoverable')::boolean, TRUE) = TRUE)
+       OR s.owner_user_id = $1
+       OR EXISTS (
+         SELECT 1 FROM space_members sm
+         WHERE sm.space_id = s.id AND sm.user_id = $1 AND sm.status = 'ACTIVE'
+       )
+     )`,
+    `NOT EXISTS (
+       SELECT 1 FROM space_members sm_ban
+       WHERE sm_ban.space_id = s.id AND sm_ban.user_id = $1 AND sm_ban.status = 'BANNED'
+         AND (sm_ban.ban_expires_at IS NULL OR sm_ban.ban_expires_at > now())
+     )`,
+    `NOT EXISTS (
+       SELECT 1 FROM user_blocks b
+       WHERE (b.blocker_user_id = $1 AND b.blocked_user_id IN (s.owner_user_id, vs.host_user_id))
+          OR (b.blocker_user_id IN (s.owner_user_id, vs.host_user_id) AND b.blocked_user_id = $1)
+     )`,
+  ];
+
+  if (options.activityType && options.activityType !== 'all') {
+    params.push(options.activityType.trim().toLowerCase());
+    const idx = params.length;
+    conditions.push(`(CASE WHEN gs.id IS NOT NULL THEN 'game' ELSE vs.activity_type END) = $${idx}`);
+  }
+  if (options.category && options.category !== 'all') {
+    params.push(options.category.trim().toLowerCase());
+    conditions.push(`s.category = $${params.length}`);
+  }
+  if (options.q?.trim()) {
+    params.push(`%${escapeLikePattern(options.q.trim())}%`);
+    const idx = params.length;
+    conditions.push(
+      `(COALESCE(vs.title, s.name) ILIKE $${idx} ESCAPE '\\' OR s.name ILIKE $${idx} ESCAPE '\\' OR COALESCE(s.description, '') ILIKE $${idx} ESCAPE '\\' OR COALESCE(s.language, '') ILIKE $${idx} ESCAPE '\\')`,
+    );
+  }
+  if (cursor) {
+    params.push(new Date(cursor.ts), cursor.id);
+    conditions.push(`(vs.last_activity_at, vs.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`);
+  }
+
+  const res = await query<{
+    session_id: string;
+    space_id: string;
+    legacy_room_id: string | null;
+    session_title: string | null;
+    space_name: string;
+    category: string;
+    activity_type: string;
+    language: string | null;
+    cover_image_id: string | null;
+    background_code: string;
+    space_type: string;
+    visibility: string;
+    session_status: string;
+    participant_count: number;
+    max_participants: number;
+    max_speakers: number;
+    space_level: number;
+    speaker_count: number;
+    owner_id: string;
+    owner_username: string | null;
+    owner_display_name: string;
+    owner_avatar_id: string | null;
+    host_id: string;
+    host_username: string | null;
+    host_display_name: string;
+    host_avatar_id: string | null;
+    game_session_id: string | null;
+    game_code: string | null;
+    game_name: string | null;
+    game_status: string | null;
+    started_at: Date | null;
+    last_activity_at: Date;
+  }>(
+    db,
+    `SELECT
+       vs.id AS session_id,
+       vs.space_id,
+       vs.legacy_room_id,
+       vs.title AS session_title,
+       s.name AS space_name,
+       s.category,
+       CASE WHEN gs.id IS NOT NULL THEN 'game' ELSE vs.activity_type END AS activity_type,
+       s.language,
+       s.cover_image_id,
+       COALESCE(vs.background_code, s.background_code, 'bg_free_01') AS background_code,
+       s.space_type,
+       s.visibility,
+       vs.status AS session_status,
+       vs.participant_count,
+       vs.max_participants,
+       vs.max_speakers,
+       s.level AS space_level,
+       (SELECT COUNT(*)::INT FROM session_seats ss WHERE ss.session_id = vs.id AND ss.occupant_user_id IS NOT NULL) AS speaker_count,
+       ou.id AS owner_id,
+       ou.username AS owner_username,
+       COALESCE(oup.display_name, ou.username, 'Host') AS owner_display_name,
+       oup.avatar_id AS owner_avatar_id,
+       hu.id AS host_id,
+       hu.username AS host_username,
+       COALESCE(hup.display_name, hu.username, 'Host') AS host_display_name,
+       hup.avatar_id AS host_avatar_id,
+       gs.id AS game_session_id,
+       gs.game_code,
+       gm.name AS game_name,
+       gs.status AS game_status,
+       vs.started_at,
+       vs.last_activity_at
+     FROM voice_sessions vs
+     JOIN spaces s ON s.id = vs.space_id
+     JOIN users ou ON ou.id = s.owner_user_id
+     LEFT JOIN user_profiles oup ON oup.user_id = ou.id
+     JOIN users hu ON hu.id = vs.host_user_id
+     LEFT JOIN user_profiles hup ON hup.user_id = hu.id
+     LEFT JOIN LATERAL (
+       SELECT gsi.id, gsi.game_code, gsi.status
+       FROM game_sessions gsi
+       WHERE gsi.voice_session_id = vs.id AND gsi.status IN ('WAITING', 'ACTIVE')
+       ORDER BY gsi.created_at DESC
+       LIMIT 1
+     ) gs ON TRUE
+     LEFT JOIN games gm ON gm.code = gs.game_code
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY vs.participant_count DESC, vs.last_activity_at DESC, vs.id DESC
+     LIMIT $2`,
+    params,
+  );
+
+  const hasMore = res.rows.length > limit;
+  const slice = hasMore ? res.rows.slice(0, limit) : res.rows;
+  const last = slice.at(-1);
+
+  return {
+    rooms: slice.map((r) => ({
+      sessionId: r.session_id,
+      spaceId: r.space_id,
+      legacyRoomId: r.legacy_room_id,
+      title: r.session_title || r.space_name,
+      spaceName: r.space_name,
+      category: r.category,
+      activityType: r.activity_type,
+      language: r.language,
+      coverImageId: r.cover_image_id,
+      backgroundCode: r.background_code,
+      spaceType: r.space_type,
+      visibility: r.visibility,
+      status: r.session_status,
+      participantCount: r.participant_count,
+      maxParticipants: r.max_participants,
+      speakerCount: r.speaker_count,
+      maxSpeakers: r.max_speakers,
+      spaceLevel: r.space_level ?? 1,
+      unlockedSeats: unlockedSeatsForLevel(r.space_level ?? 1),
+      owner: {
+        id: r.owner_id,
+        username: r.owner_username ?? '',
+        displayName: r.owner_display_name,
+        avatarId: resolveAvatarId(r.owner_avatar_id),
+      },
+      host: {
+        id: r.host_id,
+        username: r.host_username ?? '',
+        displayName: r.host_display_name,
+        avatarId: resolveAvatarId(r.host_avatar_id),
+      },
+      gameSession: r.game_session_id
+        ? {
+            id: r.game_session_id,
+            gameCode: r.game_code!,
+            gameName: r.game_name ?? r.game_code!,
+            status: r.game_status ?? 'ACTIVE',
+          }
+        : null,
+      startedAt: r.started_at ? r.started_at.toISOString() : null,
+      lastActivityAt: r.last_activity_at.toISOString(),
+    })),
+    nextCursor:
+      hasMore && last
+        ? encodeCursor({ ts: last.last_activity_at.toISOString(), id: last.session_id })
+        : null,
+  };
+}
 
 export type RankingPeriod = 'weekly' | 'monthly' | 'all_time';
 
@@ -376,6 +633,7 @@ export async function listRecentlyActiveRooms(
   options: { cursor?: string | null; limit?: number } = {},
 ) {
   return listSpacesForDiscovery(db, viewerUserId, {
+    hasActiveSession: true,
     sort: 'recent',
     cursor: options.cursor ?? undefined,
     limit: options.limit ?? 15,
@@ -390,7 +648,7 @@ export async function listPopularRooms(
   return listSpacesForDiscovery(db, viewerUserId, {
     category: options.category,
     q: options.q,
-    hasActiveSession: options.hasActiveSession,
+    hasActiveSession: options.hasActiveSession ?? true,
     sort: 'active',
     cursor: options.cursor ?? undefined,
     limit: options.limit ?? 15,

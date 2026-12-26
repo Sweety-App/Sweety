@@ -14,6 +14,7 @@ import {
   upsertAdminGift,
 } from '../../database/queries/admin.queries.js';
 import { sha256Hex } from '../../database/queries/auth.queries.js';
+import { reverseGiftTransaction } from '../xp/xp.service.js';
 import {
   type AdminSessionUser,
   adminGiftUpsertSchema,
@@ -118,6 +119,10 @@ const adminWalletGrantSchema = z
     idempotencyKey: z.string().trim().min(8).max(128).optional(),
   })
   .strict();
+
+const giftTransactionIdParamSchema = z.object({
+  giftTransactionId: z.string().uuid('Invalid gift transaction ID.'),
+});
 
 const adminGiftQuerySchema = z.object({
   status: z.enum(['all', 'active', 'inactive']).optional().default('all'),
@@ -302,6 +307,17 @@ export function registerAdminEconomyRoutes(
         ...body,
       });
       return { gift };
+    },
+  );
+
+  app.post(
+    '/api/v1/admin/gifts/:giftTransactionId/refund',
+    { preHandler: requireAdminPermission('users.wallet.adjust', true) },
+    async (request) => {
+      const { giftTransactionId } = giftTransactionIdParamSchema.parse(request.params);
+      const body = adminReasonSchema.safeParse((request.body as Record<string, unknown> | undefined)?.reason ?? 'Admin gift refund');
+      const reason = body.success ? body.data : 'Admin gift refund';
+      return reverseGiftTransaction(pool, giftTransactionId, reason);
     },
   );
 }

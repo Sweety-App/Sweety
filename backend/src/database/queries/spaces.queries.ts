@@ -44,7 +44,7 @@ import type {
   SpaceVisibility,
   VoiceSessionSummary,
 } from '../../modules/room2/room2.types.js';
-import { SESSION_MAX_PARTICIPANTS, SESSION_MICROPHONE_SEAT_COUNT } from '../../modules/room2/capacity.js';
+import { SESSION_MAX_PARTICIPANTS, unlockedSeatsForLevel } from '../../modules/room2/capacity.js';
 
 export interface CreateSpaceInput {
   ownerUserId: string;
@@ -108,6 +108,8 @@ interface SpaceRow {
   default_host_leave_policy: HostLeavePolicy;
   settings: unknown;
   member_count: number;
+  xp_total?: string | number;
+  level?: number;
   version: string | number;
   created_at: Date;
   updated_at: Date;
@@ -142,6 +144,10 @@ function toSpaceSummary(row: SpaceRow): SpaceSummary {
     activeSessionId: row.active_session_id,
     activeSessionParticipantCount: Number(row.active_session_participant_count ?? 0),
     myRole: row.my_role,
+    defaultMaxSpeakers: Number(row.default_max_speakers ?? unlockedSeatsForLevel(Number(row.level ?? 1))),
+    xpTotal: Number(row.xp_total ?? 0),
+    level: Number(row.level ?? 1),
+    unlockedSeats: unlockedSeatsForLevel(Number(row.level ?? 1)),
     version: Number(row.version ?? 1),
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -211,7 +217,7 @@ export async function getSpaceDetail(
        up.avatar_id AS owner_avatar_id,
        s.allow_multiple_active_sessions,
        s.default_max_speakers, s.default_max_participants, s.default_host_leave_policy,
-       s.settings, s.member_count, s.version, s.created_at, s.updated_at,
+       s.settings, s.member_count, s.xp_total, s.level, s.version, s.created_at, s.updated_at,
        vs.id AS active_session_id,
        COALESCE(vs.participant_count, 0) AS active_session_participant_count,
        sm.role AS my_role,
@@ -325,8 +331,8 @@ export async function getSpaceDetail(
   return {
     ...toSpaceSummary(row),
     allowMultipleActiveSessions: row.allow_multiple_active_sessions,
-    // defaultMaxSpeakers: row.default_max_speakers,
-    // defaultMaxParticipants: row.default_max_participants,
+    defaultMaxSpeakers: row.default_max_speakers,
+    defaultMaxParticipants: row.default_max_participants,
     defaultHostLeavePolicy: row.default_host_leave_policy,
     settings,
     permissions: resolveSpacePermissions(row.my_role, {
@@ -343,7 +349,7 @@ export async function createSpace(pool: Pool, input: CreateSpaceInput): Promise<
   const spaceType: SpaceType = input.spaceType ?? 'PUBLIC_PARTY';
   const visibility: SpaceVisibility =
     input.visibility ?? (spaceType === 'PUBLIC_PARTY' ? 'PUBLIC' : 'PRIVATE');
-  const maxSpeakers = SESSION_MICROPHONE_SEAT_COUNT;
+  const maxSpeakers = unlockedSeatsForLevel(1);
   const maxParticipants = SESSION_MAX_PARTICIPANTS;
   const settings = normalizeSettings(input.settings, spaceType, visibility);
 
@@ -489,11 +495,12 @@ export async function updateSpace(
         status: SpaceStatus;
         space_type: SpaceType;
         visibility: SpaceVisibility;
+        level: number;
         default_max_speakers: number;
         default_max_participants: number;
         settings: unknown;
       }>(
-        `SELECT id, status, space_type, visibility, default_max_speakers, default_max_participants, settings
+        `SELECT id, status, space_type, visibility, level, default_max_speakers, default_max_participants, settings
          FROM spaces WHERE id = $1 FOR UPDATE`,
         [input.spaceId],
       );
@@ -512,7 +519,7 @@ export async function updateSpace(
       );
 
       const nextVisibility = input.visibility ?? space.visibility;
-      const nextSpeakers = SESSION_MICROPHONE_SEAT_COUNT;
+      const nextSpeakers = unlockedSeatsForLevel(space.level ?? 1);
       const nextMaxParticipants = SESSION_MAX_PARTICIPANTS;
       if (nextMaxParticipants < nextSpeakers) {
         throw new AppError(
@@ -2162,7 +2169,7 @@ export async function listSpacesForDiscovery(
        up.avatar_id AS owner_avatar_id,
        s.allow_multiple_active_sessions,
        s.default_max_speakers, s.default_max_participants, s.default_host_leave_policy,
-       s.settings, s.member_count, s.version, s.created_at, s.updated_at,
+       s.settings, s.member_count, s.xp_total, s.level, s.version, s.created_at, s.updated_at,
        vs.id AS active_session_id,
        COALESCE(vs.participant_count, 0) AS active_session_participant_count,
        sm.role AS my_role,

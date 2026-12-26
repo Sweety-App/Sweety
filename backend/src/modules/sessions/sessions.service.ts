@@ -4,11 +4,13 @@ import type { LiveKitAdapter } from '../../providers/livekit.provider.js';
 import type { HostLeavePolicy } from '../../types/contracts.js';
 import {
   authorizeSessionLiveKitMember,
+  confirmMicActivationXp,
   createSessionSpeakerRequest,
   deleteSessionMessage,
   endVoiceSession,
   getActiveSessionForSpace,
   getSessionDetail,
+  hostDesignationForRole,
   joinVoiceSession,
   leaveVoiceSession,
   listSessionMessages,
@@ -17,6 +19,8 @@ import {
   listUserActiveAndHistoricalSessions,
   mutateSessionParticipantRoleTx,
   postSessionMessage,
+  reconcileSessionListenerMilestones,
+  recordSessionParticipantHeartbeat,
   removeSessionParticipant,
   revertSessionRoleAfterLiveKitFailure,
   reviewSessionSpeakerRequest,
@@ -267,6 +271,18 @@ export class SessionsService {
         this.issueToken(joined.session.id, input.userId)
       );
 
+      // 8b. Evaluate listener milestones once Redis presence has been updated
+      if (joined.role === 'LISTENER') {
+        const rawOnlineIds = this.deps.redisLayer.connection.isAvailable()
+          ? await this.deps.redisLayer.sessionPresence.getSessionOnlineUserIds(joined.session.id)
+          : null;
+        await reconcileSessionListenerMilestones(this.deps.pool, {
+          sessionId: joined.session.id,
+          spaceId: joined.session.spaceId,
+          onlinePresenceUserIds: rawOnlineIds && rawOnlineIds.size > 0 ? rawOnlineIds : null,
+        }).catch(() => { });
+      }
+
       // 9. Process outbox events
       await measure('FLUSH_OUTBOX', () =>
         this.flushOutbox()
@@ -450,6 +466,17 @@ export class SessionsService {
       return updated;
     });
 
+    if (
+      res.previousRole === 'LISTENER' &&
+      res.nextRole === 'SPEAKER' &&
+      res.seatNumber !== null
+    ) {
+      await confirmMicActivationXp(this.deps.pool, {
+        sessionId: input.sessionId,
+        userId: input.targetUserId,
+      }).catch(() => { });
+    }
+
     await this.deps.redisLayer.sessionStateCache.invalidate(input.sessionId);
     await this.flushOutbox();
     return {
@@ -458,9 +485,47 @@ export class SessionsService {
       userId: input.targetUserId,
       previousRole: res.previousRole,
       role: res.nextRole,
+      hostDesignation: hostDesignationForRole(res.nextRole),
       seatNumber: res.seatNumber,
       version: res.version,
     };
+  }
+
+  async heartbeat(input: {
+    sessionId: string;
+    userId: string;
+    connectionId?: string;
+    isBackgrounded?: boolean;
+  }) {
+    const rawOnlineIds = this.deps.redisLayer.connection.isAvailable()
+      ? await this.deps.redisLayer.sessionPresence.getSessionOnlineUserIds(input.sessionId)
+      : null;
+
+    const onlineIds = rawOnlineIds && rawOnlineIds.size > 0 ? rawOnlineIds : null;
+    if (onlineIds) {
+      onlineIds.add(input.userId);
+    }
+
+    const res = await recordSessionParticipantHeartbeat(this.deps.pool, {
+      sessionId: input.sessionId,
+      userId: input.userId,
+      isBackgrounded: input.isBackgrounded,
+      onlinePresenceUserIds: onlineIds,
+    });
+
+    await this.deps.redisLayer.presence.markUserOnline(input.userId, input.connectionId);
+    await this.deps.redisLayer.presence.touchSpacePresence(res.spaceId, input.userId);
+    await this.deps.redisLayer.sessionPresence.touchSessionParticipant({
+      sessionId: input.sessionId,
+      spaceId: res.spaceId,
+      userId: input.userId,
+      role: res.role,
+      connectionId: input.connectionId,
+      isMuted: res.isMuted,
+    });
+    await this.deps.redisLayer.sessionStateCache.invalidate(input.sessionId);
+    await this.flushOutbox();
+    return res;
   }
 
   async setMuted(input: {
@@ -585,6 +650,13 @@ export class SessionsService {
       }
       return reviewed;
     });
+
+    if (res.approved && res.seatNumber !== null) {
+      await confirmMicActivationXp(this.deps.pool, {
+        sessionId: input.sessionId,
+        userId: res.targetUserId,
+      }).catch(() => { });
+    }
 
     await this.deps.redisLayer.sessionStateCache.invalidate(input.sessionId);
     await this.flushOutbox();

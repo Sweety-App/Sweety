@@ -42,6 +42,9 @@ interface UserMeRow {
   profile_photo_url: string | null;
   role: 'user' | 'moderator' | 'admin';
   coin_balance: number;
+  xp_total?: string | number;
+  xp_level?: number;
+  new_tag_mic_bonus_claimed?: boolean;
   followers_count?: number;
   following_count?: number;
 }
@@ -62,6 +65,11 @@ export function toUserMeDto(row: UserMeRow): UserMe {
     role: row.role ?? 'user',
     status: row.status,
     coinBalance: row.coin_balance,
+    ...(row.xp_total !== undefined ? { xpTotal: Number(row.xp_total) } : {}),
+    ...(row.xp_level !== undefined ? { xpLevel: row.xp_level } : {}),
+    ...(row.new_tag_mic_bonus_claimed !== undefined
+      ? { newTagMicBonusClaimed: Boolean(row.new_tag_mic_bonus_claimed) }
+      : {}),
     followersCount: row.followers_count ?? 0,
     followingCount: row.following_count ?? 0,
     profileCompleted: row.profile_completed,
@@ -137,6 +145,9 @@ export async function getUserMe(db: SqlExecutor, userId: string): Promise<UserMe
        up.avatar_id,
        up.profile_photo_url,
        wa.coin_balance,
+       u.xp_total,
+       u.xp_level,
+       (u.new_tag_mic_bonus_claimed_at IS NOT NULL) AS new_tag_mic_bonus_claimed,
        (SELECT COUNT(*)::INT FROM user_follows WHERE followed_user_id = u.id) AS followers_count,
        (SELECT COUNT(*)::INT FROM user_follows WHERE follower_user_id = u.id) AS following_count
      FROM users u
@@ -277,6 +288,8 @@ interface PublicProfileRow {
   dm_policy: PrivacySettings['dmPolicy'];
   room_invite_policy: PrivacySettings['roomInvitePolicy'];
   show_active_status: boolean;
+  xp_total?: string | number;
+  xp_level?: number;
   friend_count: number;
   followers_count?: number;
   following_count?: number;
@@ -310,6 +323,8 @@ export async function getPublicUserProfile(
        up.dm_policy,
        up.room_invite_policy,
        up.show_active_status,
+       u.xp_total,
+       u.xp_level,
        (
          SELECT COUNT(*)::INT
          FROM friendships f
@@ -435,6 +450,8 @@ export async function getPublicUserProfile(
     bio: isBlocked ? '' : row.bio,
     avatarId: isBlocked ? DEFAULT_AVATAR_ID : resolveAvatarId(row.avatar_id),
     createdAt: row.created_at.toISOString(),
+    ...(row.xp_total !== undefined ? { xpTotal: Number(row.xp_total) } : {}),
+    ...(row.xp_level !== undefined ? { xpLevel: row.xp_level } : {}),
     friendCount: isBlocked ? 0 : row.friend_count,
     followersCount: isBlocked ? 0 : (row.followers_count ?? 0),
     followingCount: isBlocked ? 0 : (row.following_count ?? 0),

@@ -5,7 +5,7 @@ import type { Pool } from 'pg';
 import { DatabaseError } from 'pg';
 import { ZodError } from 'zod';
 import { type AppEnv, getAllowedCorsOrigins } from './config/env.js';
-import { AppError } from './utils/errors.js';
+import { AppError, isPgUnavailableError } from './utils/errors.js';
 import type { DbHealthResult } from './database/connection/pool.js';
 import {
   expireAbandonedRooms,
@@ -38,6 +38,7 @@ import { registerUserRoutes } from './modules/users/users.routes.js';
 import { registerTaskRoutes } from './modules/tasks/tasks.routes.js';
 import { registerBackgroundRoutes } from './modules/backgrounds/backgrounds.routes.js';
 import { registerGameRoutes } from './modules/games/games.routes.js';
+import { registerXpRoutes } from './modules/xp/xp.routes.js';
 import { SpacesService } from './modules/spaces/spaces.service.js';
 import { registerSpaceRoutes } from './modules/spaces/spaces.routes.js';
 import { SessionsService } from './modules/sessions/sessions.service.js';
@@ -241,6 +242,14 @@ export function buildApp({
         ...(error.retryAfterSeconds !== undefined
           ? { retryAfterSeconds: error.retryAfterSeconds }
           : {}),
+      });
+    }
+
+    if (isPgUnavailableError(error)) {
+      request.log.error({ err: error, requestId: request.id }, 'PostgreSQL service unavailable');
+      return sendError(503, {
+        code: 'DATABASE_UNAVAILABLE',
+        message: 'Database service is temporarily unavailable.',
       });
     }
 
@@ -535,6 +544,7 @@ export function buildApp({
         verifyFirebaseToken,
       });
       registerGameRoutes(app, { pool, env, redis: resolvedRedis, verifyFirebaseToken });
+      registerXpRoutes(app, { pool, env, redis: resolvedRedis, verifyFirebaseToken });
 
       if (env.NODE_ENV !== 'test' && env.ROOM_SWEEP_INTERVAL_MS > 0) {
         roomSweepActive = true;

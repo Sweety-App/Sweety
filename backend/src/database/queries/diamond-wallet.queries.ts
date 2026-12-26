@@ -4,6 +4,7 @@ import { AppError } from '../../utils/errors.js';
 import { decodeCursor, encodeCursor, query, withTransaction, type SqlExecutor } from '../connection/pool.js';
 import { recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries.js';
 import { recordCloseFriendSignalTx } from '../../modules/social/close-friends.service.js';
+import { awardGiftXpTx } from '../../modules/xp/xp.service.js';
 
 export interface DiamondWalletSummary {
   walletId: string;
@@ -606,6 +607,17 @@ export async function sendProfileGift(pool: Pool, input: {
       dedupKey: `gift:${giftTxId}`,
       points: Math.min(40, Math.max(5, Math.floor(cost / 10))),
       metadata: { giftId: input.giftId, cost },
+    });
+
+    await awardGiftXpTx(client, {
+      giftTransactionId: giftTxId,
+      senderUserId: input.senderUserId,
+      recipientUserId: input.recipientUserId,
+      spaceId: null,
+      sessionId: null,
+      giftDiamondValue: cost,
+      paymentSource,
+      deliveryStatus: 'delivered',
     });
 
     return { giftTransactionId: giftTxId, newBalance: nextBalance, giftName: gift.name, totalCost: cost, idempotentReplay: false };
