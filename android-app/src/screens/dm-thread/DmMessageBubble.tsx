@@ -1,3 +1,4 @@
+
 import React from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { AlertCircle, Check, MoreHorizontal, RotateCcw, X } from 'lucide-react-native';
@@ -13,6 +14,8 @@ import {
   typography,
 } from '@/theme';
 import type { DmMessage, UserSummary } from '@/types/api';
+import { RoomInvitationCard } from '@/screens/dm-thread/RoomInvitationCard';
+import { parseRoomInvitation } from '@/utils/roomInvitation';
 
 function formatMessageTime(iso: string): string {
   const date = new Date(iso);
@@ -28,6 +31,7 @@ export const DmMessageBubble = React.memo(function DmMessageBubble({
   onPressMessageMenu,
   onPressRetry,
   onPressDismiss,
+  onPressJoinRoom,
 }: {
   item: DmMessage;
   isSelf: boolean;
@@ -36,11 +40,13 @@ export const DmMessageBubble = React.memo(function DmMessageBubble({
   onPressMessageMenu: (message: DmMessage) => void;
   onPressRetry: (message: DmMessage) => void;
   onPressDismiss: (message: DmMessage) => void;
+  onPressJoinRoom: (sessionId: string) => void;
 }) {
   const deliveryStatus = item.clientStatus ?? 'sent';
   const timeText = formatMessageTime(item.createdAt);
   const avatar = getPresetAvatar(peer?.avatarId);
   const isBerryBubble = isSelf && deliveryStatus !== 'failed';
+
 
   return (
     <View style={[styles.rowOuter, isSelf && styles.rowOuterSelf]}>
@@ -88,7 +94,16 @@ export const DmMessageBubble = React.memo(function DmMessageBubble({
           </View>
         </View>
 
-        <Text style={[styles.body, isBerryBubble && styles.berryTextPrimary]}>{item.body}</Text>
+        {parseRoomInvitation(item.body) ? (
+          <RoomInvitationCard
+            body={item.body}
+            onJoin={onPressJoinRoom}
+          />
+        ) : (
+          <Text style={[styles.body, isBerryBubble && styles.berryTextPrimary]}>
+            {item.body}
+          </Text>
+        )}
 
         {isSelf && deliveryStatus === 'sending' ? (
           <View style={styles.statusRow}>

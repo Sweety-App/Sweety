@@ -68,6 +68,8 @@ export default function DirectConversationScreen() {
   const listRef = useRef<FlatList<DmMessage> | null>(null);
   const lastMarkedMsgIdRef = useRef<string | null>(null);
 
+
+
   const threadQuery = useQuery({
     queryKey: ['dm', 'thread', threadId],
     queryFn: () => api.listDmMessages(threadId),
@@ -268,6 +270,12 @@ export default function DirectConversationScreen() {
                 item={item}
                 isSelf={item.senderId === user?.id}
                 peer={thread?.peer}
+                onPressJoinRoom={(sessionId) => {
+                  router.push({
+                    pathname: '/room/[sessionId]',
+                    params: { sessionId },
+                  });
+                }}
                 onPressAvatar={() =>
                   thread?.peer.id
                     ? router.push({ pathname: '/users/[id]', params: { id: thread.peer.id } })

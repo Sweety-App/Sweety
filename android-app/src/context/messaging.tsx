@@ -34,6 +34,8 @@ import type {
   RoomChatMessage,
   RoomGiftDeliveredEvent,
   RoomGiftFeedItem,
+  SessionSeatItem,
+  SessionSeatsSnapshotResponse,
   VoiceSessionDetail,
 } from '@/types/api';
 
@@ -158,6 +160,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
   const seenGiftIdsRef = useRef<Set<string>>(new Set());
   const seenRoomEventIdsRef = useRef<Set<string>>(new Set());
   const lastRoomVersionRef = useRef<Map<string, number>>(new Map());
+  const lastSessionSeatVersionRef = useRef<Map<string, number>>(new Map());
 
   const socketRef = useRef<MessagingSocketClient | null>(null);
   if (!socketRef.current) {
@@ -463,6 +466,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
 
       if (event.type === 'session.subscribed' && event.sessionId) {
         setSubscribedSessionIds((prev) => new Set(prev).add(event.sessionId));
+        void queryClient.invalidateQueries({ queryKey: ['session', event.sessionId] });
         return;
       }
 
@@ -621,6 +625,166 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
               void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'xp-history'] });
             }
           }
+          if (envEvt.event === 'seats.snapshot') {
+            const sessId = envEvt.sessionId;
+            const incomingVer = typeof envEvt.version === 'number' ? envEvt.version : undefined;
+            if (typeof incomingVer === 'number') {
+              const prevVer = lastSessionSeatVersionRef.current.get(sessId) ?? -1;
+              if (incomingVer < prevVer) return;
+              lastSessionSeatVersionRef.current.set(sessId, incomingVer);
+            }
+            const incomingSeats = Array.isArray(envEvt.payload.seats)
+              ? (envEvt.payload.seats as SessionSeatItem[])
+              : null;
+            if (incomingSeats) {
+              const myUid = userRef.current?.id;
+              const seatNumByUser = new Map<string, number>();
+              for (const s of incomingSeats) {
+                if (s.occupantUserId) seatNumByUser.set(s.occupantUserId, s.seatNumber);
+              }
+              queryClient.setQueryData<{ session: VoiceSessionDetail }>(
+                ['session', sessId],
+                (old) => {
+                  if (!old?.session) return old;
+                  return {
+                    session: {
+                      ...old.session,
+                      seats: incomingSeats,
+                      ...(myUid ? { mySeatNumber: seatNumByUser.get(myUid) ?? null } : {}),
+                      participants: old.session.participants.map((p) => ({
+                        ...p,
+                        seatNumber: seatNumByUser.get(p.userId) ?? null,
+                      })),
+                    },
+                  };
+                },
+              );
+              queryClient.setQueryData<SessionSeatsSnapshotResponse>(
+                ['session', sessId, 'seats'],
+                (old) => ({
+                  seats: incomingSeats,
+                  maxSpeakers:
+                    typeof envEvt.payload.maxSpeakers === 'number'
+                      ? envEvt.payload.maxSpeakers
+                      : (old?.maxSpeakers ?? 10),
+                  speakerCount:
+                    typeof envEvt.payload.speakerCount === 'number'
+                      ? envEvt.payload.speakerCount
+                      : (old?.speakerCount ?? 0),
+                  occupiedSeatCount:
+                    typeof envEvt.payload.occupiedSeatCount === 'number'
+                      ? envEvt.payload.occupiedSeatCount
+                      : incomingSeats.filter((s) => s.occupantUserId !== null).length,
+                  ...(typeof incomingVer === 'number' ? { version: incomingVer } : {}),
+                }),
+              );
+            }
+            return;
+          }
+
+          if (
+            envEvt.event === 'seat.occupied' ||
+            envEvt.event === 'seat.changed' ||
+            envEvt.event === 'seat.released' ||
+            envEvt.event === 'seat.removed'
+          ) {
+            const sessId = envEvt.sessionId;
+            const incomingVer = typeof envEvt.version === 'number' ? envEvt.version : undefined;
+            if (typeof incomingVer === 'number') {
+              const prevVer = lastSessionSeatVersionRef.current.get(sessId) ?? -1;
+              if (incomingVer <= prevVer) return;
+              lastSessionSeatVersionRef.current.set(sessId, incomingVer);
+            }
+
+            const p = envEvt.payload;
+            const seatId = typeof p.seatId === 'string' ? p.seatId : null;
+            const seatNumber = typeof p.seatNumber === 'number' ? p.seatNumber : null;
+            const targetUserId = typeof p.userId === 'string' ? p.userId : null;
+            const occupied =
+              envEvt.event === 'seat.occupied' || envEvt.event === 'seat.changed'
+                ? true
+                : false;
+            const occupant =
+              occupied && p.occupant && typeof p.occupant === 'object'
+                ? (p.occupant as NonNullable<SessionSeatItem['occupant']>)
+                : undefined;
+            const assignedAt =
+              occupied && typeof p.timestamp === 'string'
+                ? p.timestamp
+                : new Date().toISOString();
+            const myUid = userRef.current?.id;
+
+            const patchSeats = (prevSeats: SessionSeatItem[]): SessionSeatItem[] =>
+              prevSeats.map((s) => {
+                const isTarget =
+                  (seatId !== null && s.id === seatId) ||
+                  (seatNumber !== null && s.seatNumber === seatNumber);
+                if (occupied && isTarget && targetUserId) {
+                  return {
+                    ...s,
+                    occupantUserId: targetUserId,
+                    assignedAt,
+                    ...(occupant ? { occupant } : {}),
+                  };
+                }
+                const wasPrevOfUser =
+                  (targetUserId !== null && s.occupantUserId === targetUserId) ||
+                  (!occupied && isTarget && (!targetUserId || s.occupantUserId === targetUserId));
+                if (wasPrevOfUser) {
+                  return {
+                    ...s,
+                    occupantUserId: null,
+                    occupantParticipantId: null,
+                    assignedAt: null,
+                    occupant: undefined,
+                  };
+                }
+                return s;
+              });
+
+            let matchedSessionCache = false;
+            queryClient.setQueryData<{ session: VoiceSessionDetail }>(
+              ['session', sessId],
+              (old) => {
+                if (!old?.session) return old;
+                matchedSessionCache = true;
+                const nextSeats = patchSeats(old.session.seats);
+                return {
+                  session: {
+                    ...old.session,
+                    seats: nextSeats,
+                    ...(myUid && targetUserId === myUid
+                      ? { mySeatNumber: occupied ? seatNumber : null }
+                      : {}),
+                    participants: old.session.participants.map((part) => {
+                      if (targetUserId && part.userId === targetUserId) {
+                        return { ...part, seatNumber: occupied ? seatNumber : null };
+                      }
+                      return part;
+                    }),
+                  },
+                };
+              },
+            );
+            queryClient.setQueryData<SessionSeatsSnapshotResponse>(
+              ['session', sessId, 'seats'],
+              (old) => {
+                if (!old) return old;
+                const nextSeats = patchSeats(old.seats);
+                return {
+                  ...old,
+                  seats: nextSeats,
+                  occupiedSeatCount: nextSeats.filter((s) => s.occupantUserId !== null).length,
+                  ...(typeof incomingVer === 'number' ? { version: incomingVer } : {}),
+                };
+              },
+            );
+            if (!matchedSessionCache || (occupied && !occupant)) {
+              void queryClient.invalidateQueries({ queryKey: ['session', sessId] });
+            }
+            return;
+          }
+
           if (envEvt.event === 'session.background_changed') {
             const nextBg = typeof envEvt.payload.backgroundCode === 'string' ? envEvt.payload.backgroundCode : undefined;
             if (nextBg) {
@@ -864,6 +1028,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       seenGiftIdsRef.current.clear();
       seenRoomEventIdsRef.current.clear();
       lastRoomVersionRef.current.clear();
+      lastSessionSeatVersionRef.current.clear();
       return;
     }
 

@@ -1559,6 +1559,11 @@ export type Room2RealtimeEventName =
   | 'session.speaker.demoted'
   | 'session.speaker.seat_assigned'
   | 'session.speaker.seat_released'
+  | 'seat.occupied'
+  | 'seat.released'
+  | 'seat.changed'
+  | 'seat.removed'
+  | 'seats.snapshot'
   | 'session.host.changed'
   | 'session.host.co_host_added'
   | 'session.host.co_host_removed'
@@ -1573,6 +1578,29 @@ export type Room2RealtimeEventName =
   | 'session.gift.delivered'
   | 'session.background_changed'
   | 'session.participants_count_changed';
+
+export interface SessionSeatMutationResponse {
+  sessionId: string;
+  spaceId: string;
+  seatId: string | null;
+  seatNumber: number | null;
+  previousSeatId: string | null;
+  previousSeatNumber: number | null;
+  userId: string;
+  occupied: boolean;
+  occupant: SessionSeatItem['occupant'] | null;
+  version: number;
+  timestamp: string;
+  noop?: boolean;
+}
+
+export interface SessionSeatsSnapshotResponse {
+  seats: SessionSeatItem[];
+  maxSpeakers: number;
+  speakerCount: number;
+  occupiedSeatCount?: number;
+  version?: number;
+}
 
 export interface Room2EventEnvelope<TPayload extends Record<string, unknown> = Record<string, unknown>> {
   eventId: string;

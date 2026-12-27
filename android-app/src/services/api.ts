@@ -74,6 +74,8 @@ import {
   type CoHostPermissions,
   type SessionGiftRecipientItem,
   type SessionManagementRole,
+  type SessionSeatMutationResponse,
+  type SessionSeatsSnapshotResponse,
   type SessionSpeakerRequestItem,
   type SessionStagePosition,
   type SpaceActivityEvent,
@@ -2142,6 +2144,35 @@ export const api = {
       stagePosition?: SessionStagePosition;
     }>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/participants/${encodeURIComponent(userId)}/demote`,
+      { method: 'POST', body: {} },
+    ),
+
+  getSessionSeats: (sessionId: string) =>
+    apiRequest<SessionSeatsSnapshotResponse>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/seats`,
+    ),
+
+  claimSessionSeat: (sessionId: string, seatId: string) =>
+    apiRequest<SessionSeatMutationResponse>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/seats/${encodeURIComponent(seatId)}/claim`,
+      { method: 'POST', body: {} },
+    ),
+
+  switchSessionSeat: (sessionId: string, seatId: string) =>
+    apiRequest<SessionSeatMutationResponse>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/seats/${encodeURIComponent(seatId)}/switch`,
+      { method: 'POST', body: {} },
+    ),
+
+  leaveSessionSeat: (sessionId: string) =>
+    apiRequest<SessionSeatMutationResponse>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/seats/me`,
+      { method: 'DELETE' },
+    ),
+
+  removeSessionSeatOccupant: (sessionId: string, seatId: string) =>
+    apiRequest<SessionSeatMutationResponse>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/seats/${encodeURIComponent(seatId)}/remove`,
       { method: 'POST', body: {} },
     ),
 
