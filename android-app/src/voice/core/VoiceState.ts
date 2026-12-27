@@ -98,6 +98,7 @@ export function createInitialVoiceState(): VoiceControllerState {
     canPublishAudio: false,
     isMicrophoneEnabled: false,
     isMicrophoneMuted: true,
+    isBackgrounded: false,
     micPermission: 'unknown',
     audioOutput: 'speaker',
     availableAudioOutputs: ['speaker'],

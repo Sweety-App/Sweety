@@ -87,6 +87,13 @@ export default function ProfileTabScreen() {
     staleTime: 30_000,
   });
 
+  const xpQuery = useQuery({
+    queryKey: ['users', 'me', 'xp'],
+    queryFn: () => api.getMyXp(15),
+    enabled: Boolean(user?.id),
+    staleTime: 30_000,
+  });
+
   const momentsQuery = useQuery({
     queryKey: ['moments', 'mine', user?.id],
     queryFn: () => api.listMoments({ feed: 'mine', limit: 20 }),
@@ -114,6 +121,7 @@ export default function ProfileTabScreen() {
         friendsQuery.refetch(),
         closeFriendsQuery.refetch(),
         tasksQuery.refetch(),
+        xpQuery.refetch(),
         momentsQuery.refetch(),
         inventoryQuery.refetch(),
         gamesQuery.refetch(),
@@ -161,6 +169,12 @@ export default function ProfileTabScreen() {
   const friendsCount = friendsQuery.data?.friends.length ?? 0;
   const closeFriendsCount = closeFriendsQuery.data?.closeFriends.length ?? 0;
   const claimableCount = tasksQuery.data?.summary.claimableCount ?? 0;
+  const xpSummary = xpQuery.data;
+  const profileXpLevel = xpSummary?.xpLevel ?? user?.xpLevel ?? 1;
+  const profileXpTotal = xpSummary?.xpTotal ?? user?.xpTotal ?? 0;
+  const profileCurrentLevelXp = xpSummary?.currentLevelXp ?? profileXpTotal;
+  const profileXpToNext = xpSummary?.xpToNextLevel ?? 1000;
+  const profileXpProgress = xpSummary?.progressPercent ?? 0;
 
   const bottomPadding = activeRoom
     ? layoutTokens.mobile.tabScrollWithMiniBarClearance
@@ -302,6 +316,11 @@ export default function ProfileTabScreen() {
               <Text style={styles.username} numberOfLines={1}>
                 @{user?.username ?? 'member'}
               </Text>
+              {user?.publicProfileId ? (
+                <Text style={styles.publicIdText} numberOfLines={1}>
+                  ID: {user.publicProfileId}
+                </Text>
+              ) : null}
               {user?.bio ? (
                 <Text style={styles.bio} numberOfLines={2}>
                   {user.bio}
@@ -345,6 +364,24 @@ export default function ProfileTabScreen() {
               <Text style={[styles.statNum, tabularNums]}>{closeFriendsCount}</Text>
               <Text style={styles.statLabel}>Close Circle</Text>
             </Pressable>
+          </View>
+
+          <View style={styles.xpProgressCard}>
+            <View style={styles.xpProgressTop}>
+              <View style={styles.xpLevelPill}>
+                <Sparkles size={12} color="#FFFFFF" />
+                <Text style={styles.xpLevelPillText}>Profile Lv. {profileXpLevel}</Text>
+              </View>
+              <Text style={[styles.xpProgressNums, tabularNums]}>
+                {profileCurrentLevelXp.toLocaleString()} / {profileXpToNext.toLocaleString()} XP
+              </Text>
+            </View>
+            <View style={styles.xpTrack}>
+              <View style={[styles.xpFill, { width: `${Math.min(100, Math.max(4, profileXpProgress))}%` }]} />
+            </View>
+            <Text style={[styles.xpSubtext, tabularNums]}>
+              Lifetime XP: {profileXpTotal.toLocaleString()} · Gift XP 20% sent / 10% received
+            </Text>
           </View>
         </View>
 
@@ -663,6 +700,12 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: fontWeights.semibold,
     color: brandColors.primary,
+  },
+  publicIdText: {
+    fontSize: 11.5,
+    fontWeight: fontWeights.semibold,
+    color: colors.text.secondary,
+    fontVariant: ['tabular-nums'],
   },
   bio: {
     fontSize: 13,
@@ -995,6 +1038,56 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: fontWeights.bold,
     color: brandColors.secondaryText,
+  },
+  xpProgressCard: {
+    marginTop: 10,
+    backgroundColor: brandColors.secondaryBg,
+    borderWidth: 1,
+    borderColor: brandColors.secondaryBorder,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 6,
+  },
+  xpProgressTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  xpLevelPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: brandColors.primary,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
+  },
+  xpLevelPillText: {
+    fontSize: 11,
+    fontWeight: fontWeights.extrabold,
+    color: '#FFFFFF',
+  },
+  xpProgressNums: {
+    fontSize: 11,
+    fontWeight: fontWeights.bold,
+    color: brandColors.secondaryText,
+  },
+  xpTrack: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: 'rgba(184, 13, 72, 0.16)',
+    overflow: 'hidden',
+  },
+  xpFill: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: brandColors.primary,
+  },
+  xpSubtext: {
+    fontSize: 10,
+    color: colors.text.secondary,
   },
   pressed: {
     opacity: 0.85,

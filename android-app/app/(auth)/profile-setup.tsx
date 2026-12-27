@@ -1,5 +1,9 @@
-import React, { useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useState, useEffect, useRef } from 'react';
+import {
+  KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, FlatList,
+  NativeSyntheticEvent,
+  NativeScrollEvent,
+} from 'react-native';
 import { Redirect, useRouter } from 'expo-router';
 import { useMutation } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,6 +13,97 @@ import { useSession } from '@/context/session';
 import { ApiError, api, getErrorMessage } from '@/services/api';
 import { brandColors, colors, fontWeights, radii, spacing, typography } from '@/theme';
 import { type AvatarId, isValidAvatarId, updateProfileSchema } from '@/types/api';
+
+
+const ITEM_HEIGHT = 54;
+
+type WheelColumnProps = {
+  label: string;
+  values: number[];
+  selected: number;
+  onChange: (value: number) => void;
+};
+
+
+function WheelColumn({
+  label,
+  values,
+  selected,
+  onChange,
+}: WheelColumnProps) {
+  const listRef = useRef<FlatList<number>>(null);
+
+  const selectedIndex = Math.max(0, values.indexOf(selected));
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      listRef.current?.scrollToOffset({
+        offset: selectedIndex * ITEM_HEIGHT,
+        animated: false,
+      });
+    }, 100);
+
+    return () => clearTimeout(timer);
+  }, [selectedIndex, values.length]);
+
+  const handleScrollEnd = (
+    event: NativeSyntheticEvent<NativeScrollEvent>,
+  ) => {
+    const index = Math.round(
+      event.nativeEvent.contentOffset.y / ITEM_HEIGHT,
+    );
+
+    if (values[index] !== undefined) {
+      onChange(values[index]);
+    }
+  };
+
+  return (
+    <View style={styles.wheelColumn}>
+      <Text style={styles.wheelLabel}>{label}</Text>
+
+      <View style={styles.wheelContainer}>
+        <FlatList
+          ref={listRef}
+          data={values}
+          keyExtractor={(item) => `${label}-${item}`}
+          showsVerticalScrollIndicator={false}
+          snapToInterval={ITEM_HEIGHT}
+          decelerationRate="fast"
+          bounces={false}
+          onMomentumScrollEnd={handleScrollEnd}
+          getItemLayout={(_, index) => ({
+            length: ITEM_HEIGHT,
+            offset: ITEM_HEIGHT * index,
+            index,
+          })}
+          contentContainerStyle={{
+            paddingVertical: ITEM_HEIGHT * 2,
+          }}
+          renderItem={({ item }) => (
+            <View style={styles.wheelItem}>
+              <Text
+                style={[
+                  styles.wheelItemText,
+                  item === selected && styles.wheelSelectedText,
+                ]}
+              >
+                {String(item).padStart(2, '0')}
+              </Text>
+            </View>
+          )}
+        />
+
+        <View
+          pointerEvents="none"
+          style={styles.selectionIndicator}
+        />
+      </View>
+    </View>
+  );
+}
+
+
 
 export default function ProfileSetupScreen() {
   const router = useRouter();
@@ -107,6 +202,45 @@ export default function ProfileSetupScreen() {
   if (isHydrated && authState === 'AUTHENTICATED' && user?.profileCompleted) {
     return <Redirect href="/(tabs)" />;
   }
+
+
+  const initialDate = dateOfBirth
+    ? new Date(`${dateOfBirth}T00:00:00`)
+    : new Date(2008, 0, 1);
+
+  const [birthDay, setBirthDay] = useState(initialDate.getDate());
+  const [birthMonth, setBirthMonth] = useState(initialDate.getMonth() + 1);
+  const [birthYear, setBirthYear] = useState(initialDate.getFullYear());
+
+  const currentYear = new Date().getFullYear();
+
+  const daysInMonth = new Date(
+    birthYear,
+    birthMonth,
+    0,
+  ).getDate();
+
+  const updateBirthday = (
+    day: number,
+    month: number,
+    year: number,
+  ) => {
+    const validDay = Math.min(
+      day,
+      new Date(year, month, 0).getDate(),
+    );
+
+    setBirthDay(validDay);
+    setBirthMonth(month);
+    setBirthYear(year);
+
+    setDateOfBirth(
+      `${year}-${String(month).padStart(2, '0')}-${String(
+        validDay,
+      ).padStart(2, '0')}`,
+    );
+  };
+
 
   return (
 
@@ -212,29 +346,53 @@ export default function ProfileSetupScreen() {
           {/* STEP 2: DATE OF BIRTH */}
           {currentStep === 2 && (
             <View style={styles.stepContent}>
+              <Text style={styles.birthdayTitle}>
+                Select your birthday
+              </Text>
+
               <Text style={styles.intro}>
-                Please tell Tweo your birthday.
+                Please tell Tweo your birthday
               </Text>
 
-              <Text style={styles.fieldLabel}>
-                Date of birth (YYYY-MM-DD)
-              </Text>
+              <View style={styles.birthdayPicker}>
+                <WheelColumn
+                  label="Day"
+                  values={Array.from(
+                    { length: daysInMonth },
+                    (_, i) => i + 1,
+                  )}
+                  selected={birthDay}
+                  onChange={(day) =>
+                    updateBirthday(day, birthMonth, birthYear)
+                  }
+                />
 
-              <TextInput
-                style={styles.dateInput}
-                value={dateOfBirth}
-                onChangeText={setDateOfBirth}
-                placeholder="2000-01-01"
-                keyboardType="numbers-and-punctuation"
-                maxLength={10}
-              />
+                <WheelColumn
+                  label="Month"
+                  values={Array.from(
+                    { length: 12 },
+                    (_, i) => i + 1,
+                  )}
+                  selected={birthMonth}
+                  onChange={(month) =>
+                    updateBirthday(birthDay, month, birthYear)
+                  }
+                />
 
-              <Text style={styles.helperText}>
-                Your birthday helps us personalize your experience.
-              </Text>
+                <WheelColumn
+                  label="Year"
+                  values={Array.from(
+                    { length: 100 },
+                    (_, i) => currentYear - i,
+                  )}
+                  selected={birthYear}
+                  onChange={(year) =>
+                    updateBirthday(birthDay, birthMonth, year)
+                  }
+                />
+              </View>
             </View>
           )}
-
           {/* STEP 3: USERNAME AND DISPLAY NAME */}
           {currentStep === 3 && (
             <View style={styles.stepContent}>
@@ -504,6 +662,63 @@ const styles = StyleSheet.create({
     paddingVertical: spacing[2],
   },
 
+
+  birthdayPicker: {
+    flexDirection: 'row',
+    width: '100%',
+    alignSelf: 'stretch',
+    backgroundColor: '#F3F4F6',
+    borderRadius: 24,
+    paddingHorizontal: 8,
+    overflow: 'hidden',
+  },
+
+  wheelColumn: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: 'center',
+  },
+
+  wheelContainer: {
+    width: '100%',
+    height: ITEM_HEIGHT * 5,
+    position: 'relative',
+  },
+
+  wheelLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#222',
+    marginBottom: 10,
+  },
+
+  wheelItem: {
+    height: ITEM_HEIGHT,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  wheelItemText: {
+    fontSize: 13,
+    color: '#C4C4C8',
+  },
+
+  wheelSelectedText: {
+    fontSize: 25,
+    fontWeight: '700',
+    color: '#171717',
+  },
+
+  selectionIndicator: {
+    position: 'absolute',
+    top: ITEM_HEIGHT * 2,
+    left: 0,
+    right: 0,
+    height: ITEM_HEIGHT,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: '#E5E5E8',
+  },
   progressSegment: {
     flex: 1,
     height: 3,
@@ -656,5 +871,12 @@ const styles = StyleSheet.create({
 
   nextButton: {
     flex: 1,
+  },
+
+  birthdayTitle: {
+    fontSize: 27,
+    fontWeight: '700',
+    color: '#171717',
+    marginBottom: 5,
   },
 });

@@ -122,5 +122,23 @@ export function createVoiceTokenService(): VoiceTokenClient {
       }
       await api.leaveSession(sessionId, options?.connectionId).catch(() => { });
     },
+
+    async sendHeartbeat(sessionId, options): Promise<void> {
+      if ((options?.mode ?? 'session') !== 'session') return;
+      if (typeof api.sendSessionHeartbeat !== 'function') return;
+      await api.sendSessionHeartbeat(sessionId, {
+        connectionId: options?.connectionId,
+        isBackgrounded: options?.isBackgrounded,
+      }).catch(() => { });
+    },
+
+    async setBackgroundState(sessionId, options): Promise<void> {
+      if ((options.mode ?? 'session') !== 'session') return;
+      if (typeof api.setSessionBackgroundState !== 'function') return;
+      await api.setSessionBackgroundState(sessionId, {
+        isBackgrounded: options.isBackgrounded,
+        connectionId: options.connectionId,
+      }).catch(() => { });
+    },
   };
 }

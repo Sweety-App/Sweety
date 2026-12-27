@@ -298,10 +298,12 @@ export const submitReportSchema = z.object({
 
 export interface UserSummary {
   id: string;
+  publicProfileId?: string;
   username: string;
   displayName: string;
   avatarId: AvatarId;
   bio?: string;
+  isOnline?: boolean;
   relationship?: 'self' | 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending' | 'blocked';
   friendRequestId?: string | null;
 }
@@ -316,6 +318,9 @@ export interface UserMe extends UserSummary {
   role: PlatformRole;
   status: 'active' | 'suspended' | 'banned';
   coinBalance: number;
+  xpTotal?: number;
+  xpLevel?: number;
+  newTagMicBonusClaimed?: boolean;
   followersCount?: number;
   followingCount?: number;
   profileCompleted: boolean;
@@ -594,7 +599,11 @@ export interface RoomChatMessage {
   id: string;
   roomId: string;
   kind: 'text' | 'gift' | 'system';
-  sender: UserSummary;
+  sender: UserSummary & {
+    role?: VoiceSessionRole;
+    managementRole?: SessionManagementRole;
+    stagePosition?: SessionStagePosition;
+  };
   body: string;
   createdAt: string;
   clientStatus?: MessageDeliveryStatus;
@@ -934,9 +943,100 @@ export interface FriendsActiveRoomItem {
   lastActivityAt: string;
 }
 
+export interface UnifiedLiveRoomItem {
+  id: string;
+  sessionId: string;
+  spaceId: string;
+  legacyRoomId: string | null;
+  title: string;
+  spaceName: string;
+  category: string;
+  activityType: string;
+  language: string | null;
+  coverImageId: CoverImageId | null;
+  backgroundCode: string;
+  spaceType: SpaceType | string;
+  visibility: SpaceVisibility | string;
+  status: VoiceSessionStatus | string;
+  participantCount: number;
+  maxParticipants: number;
+  speakerCount: number;
+  maxSpeakers: number;
+  spaceLevel: number;
+  unlockedSeats: number;
+  owner: UserMiniProfile;
+  host: UserMiniProfile;
+  gameSession: {
+    id: string;
+    gameCode: string;
+    gameName: string;
+    status: string;
+  } | null;
+  startedAt: string | null;
+  lastActivityAt: string;
+}
+
+export interface SpaceXpEventItem {
+  id: string;
+  recipientType?: string;
+  recipientId?: string;
+  spaceId?: string;
+  userId: string | null;
+  sessionId: string | null;
+  eventType: string;
+  xpAmount: number;
+  levelBefore: number;
+  levelAfter: number;
+  referenceEntityType?: string | null;
+  referenceEntityId?: string | null;
+  reversalOfId?: string | null;
+  idempotencyKey?: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface SpaceLevelProgression {
+  spaceId: string;
+  level: number;
+  lifetimeXp: number;
+  currentLevelXp: number;
+  xpToNextLevel: number;
+  progressPercent: number;
+  unlockedSeats: number;
+  recentEvents?: SpaceXpEventItem[];
+}
+
+export interface ProfileXpTransactionItem {
+  id: string;
+  eventType: string;
+  xpAmount: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  sourceSpaceId: string | null;
+  sourceSessionId: string | null;
+  referenceEntityType: string | null;
+  referenceEntityId: string | null;
+  reversalOfId: string | null;
+  idempotencyKey: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ProfileXpSummary {
+  userId: string;
+  xpTotal: number;
+  xpLevel: number;
+  currentLevelXp: number;
+  xpToNextLevel: number;
+  progressPercent: number;
+  newTagMicBonusClaimed: boolean;
+  transactions: ProfileXpTransactionItem[];
+}
+
 export interface HomeFeedResponse {
   games: GameCatalogItem[];
   closeFriends: CloseFriendRelationshipItem[];
+  liveRooms?: UnifiedLiveRoomItem[];
   recommended: SpaceSummary[];
   popular: SpaceSummary[];
   trending: SpaceSummary[];
@@ -1080,6 +1180,16 @@ export type VoiceSessionStatus = (typeof SESSION_STATUSES)[number];
 export const SESSION_ROLES = ['HOST', 'CO_HOST', 'MODERATOR', 'SPEAKER', 'LISTENER'] as const;
 export type VoiceSessionRole = (typeof SESSION_ROLES)[number];
 
+export const SESSION_MANAGEMENT_ROLES = ['HOST', 'CO_HOST', 'MODERATOR', 'MEMBER'] as const;
+export type SessionManagementRole = (typeof SESSION_MANAGEMENT_ROLES)[number];
+
+export const SESSION_STAGE_POSITIONS = ['SPEAKER', 'LISTENER'] as const;
+export type SessionStagePosition = (typeof SESSION_STAGE_POSITIONS)[number];
+
+export interface CoHostPermissions {
+  canClearChat: boolean;
+}
+
 export const FAMILY_ROLES = ['OWNER', 'ADMIN', 'MODERATOR', 'MEMBER'] as const;
 export type FamilyRole = (typeof FAMILY_ROLES)[number];
 
@@ -1118,7 +1228,8 @@ export type Room2Permission =
   | 'session.speakers.demote'
   | 'session.chat.view'
   | 'session.chat.send'
-  | 'session.chat.moderate';
+  | 'session.chat.moderate'
+  | 'session.chat.clear';
 
 export interface SpaceSettings {
   joinPolicy: SpaceJoinPolicy;
@@ -1129,6 +1240,7 @@ export interface SpaceSettings {
 
 export interface UserMiniProfile {
   id: string;
+  publicProfileId?: string;
   username: string;
   displayName: string;
   avatarId: AvatarId;
@@ -1136,6 +1248,7 @@ export interface UserMiniProfile {
 
 export interface SpaceSummary {
   id: string;
+  publicSpaceId?: string;
   legacyRoomId: string | null;
   name: string;
   description: string | null;
@@ -1149,10 +1262,16 @@ export interface SpaceSummary {
   status: SpaceStatus;
   owner: UserMiniProfile;
   memberCount: number;
+  followerCount?: number;
+  isFollowing?: boolean;
   hasActiveSession: boolean;
   activeSessionId: string | null;
   activeSessionParticipantCount: number;
   myRole: SpaceRole | null;
+  defaultMaxSpeakers?: number;
+  xpTotal?: number;
+  level?: number;
+  unlockedSeats?: number;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -1160,8 +1279,8 @@ export interface SpaceSummary {
 
 export interface SpaceDetail extends SpaceSummary {
   allowMultipleActiveSessions: boolean;
-  // defaultMaxSpeakers: number;
-  // defaultMaxParticipants: number;
+  defaultMaxSpeakers?: number;
+  defaultMaxParticipants?: number;
   defaultHostLeavePolicy: HostLeavePolicy;
   settings: SpaceSettings;
   permissions: Room2Permission[];
@@ -1181,6 +1300,18 @@ export interface SpaceMemberItem {
   isOnline: boolean;
   joinedAt: string;
   roleUpdatedAt: string | null;
+}
+
+export interface SpaceFollowerItem {
+  spaceId: string;
+  userId: string;
+  publicProfileId?: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  isOnline: boolean;
+  level?: number;
+  followedAt: string;
 }
 
 export interface SpaceInvitationItem {
@@ -1228,6 +1359,8 @@ export interface VoiceSessionSummary {
   legacyRoomId: string | null;
   title: string | null;
   status: VoiceSessionStatus;
+  activityType?: string;
+  spaceLevel?: number;
   livekitRoomName: string;
   hostUserId: string;
   startedByUserId: string;
@@ -1255,6 +1388,10 @@ export interface SessionSeatItem {
   assignedAt: string | null;
   occupant?: UserMiniProfile & {
     role: VoiceSessionRole;
+    managementRole?: SessionManagementRole;
+    stagePosition?: SessionStagePosition;
+    coHostPermissions?: CoHostPermissions;
+    hostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
     isMuted: boolean;
   };
 }
@@ -1264,16 +1401,23 @@ export interface SessionParticipantItem {
   sessionId: string;
   spaceId: string;
   userId: string;
+  publicProfileId?: string;
   username: string;
   displayName: string;
   avatarId: AvatarId;
   role: VoiceSessionRole;
+  managementRole?: SessionManagementRole;
+  stagePosition?: SessionStagePosition;
+  coHostPermissions?: CoHostPermissions;
+  hostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
+  isHost?: boolean;
   spaceRole: SpaceRole | null;
   status: 'PENDING' | 'JOINED' | 'DISCONNECTED' | 'LEFT' | 'REMOVED' | 'ENDED';
   connectionState: 'CONNECTING' | 'CONNECTED' | 'RECONNECTING' | 'DISCONNECTED';
   livekitIdentity: string;
   seatNumber: number | null;
   isMuted: boolean;
+  isBackgrounded?: boolean;
   isOnline: boolean;
   lastSeenAt: string | null;
   disconnectedAt: string | null;
@@ -1282,15 +1426,24 @@ export interface SessionParticipantItem {
 }
 
 export interface VoiceSessionDetail extends VoiceSessionSummary {
+  publicSpaceId?: string;
   spaceName: string;
   spaceType: SpaceType;
   spaceVisibility: SpaceVisibility;
+  spaceLevel?: number;
+  spaceXpTotal?: number;
   host: UserMiniProfile;
   myRole: VoiceSessionRole | null;
+  myManagementRole?: SessionManagementRole | null;
+  myStagePosition?: SessionStagePosition | null;
+  myCoHostPermissions?: CoHostPermissions | null;
+  myHostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
   mySpaceRole: SpaceRole | null;
   mySeatNumber: number | null;
   myMuted: boolean;
   myStatus: 'PENDING' | 'JOINED' | 'DISCONNECTED' | 'LEFT' | 'REMOVED' | 'ENDED' | null;
+  chatClearVersion?: number;
+  chatClearedAt?: string | null;
   permissions: Room2Permission[];
   seats: SessionSeatItem[];
   participants: SessionParticipantItem[];
@@ -1383,9 +1536,47 @@ export interface UserHistorySessionItem {
   endedAt: string | null;
 }
 
+export type Room2RealtimeEventName =
+  | 'space.created'
+  | 'space.updated'
+  | 'space.archived'
+  | 'space.follow.updated'
+  | 'space.xp.updated'
+  | 'space.level.up'
+  | 'space.seats.unlocked'
+  | 'profile.xp.updated'
+  | 'session.started'
+  | 'session.ended'
+  | 'session.empty'
+  | 'session.participant.joined'
+  | 'session.participant.left'
+  | 'session.participant.reconnected'
+  | 'session.participant.role_changed'
+  | 'session.speaker.requested'
+  | 'session.speaker.approved'
+  | 'session.speaker.rejected'
+  | 'session.speaker.promoted'
+  | 'session.speaker.demoted'
+  | 'session.speaker.seat_assigned'
+  | 'session.speaker.seat_released'
+  | 'session.host.changed'
+  | 'session.host.co_host_added'
+  | 'session.host.co_host_removed'
+  | 'session.listener_milestone.awarded'
+  | 'session.participant.backgrounded'
+  | 'session.participant.muted'
+  | 'session.participant.unmuted'
+  | 'session.participant.removed'
+  | 'session.chat.message_created'
+  | 'session.chat.message_deleted'
+  | 'session.chat.cleared'
+  | 'session.gift.delivered'
+  | 'session.background_changed'
+  | 'session.participants_count_changed';
+
 export interface Room2EventEnvelope<TPayload extends Record<string, unknown> = Record<string, unknown>> {
   eventId: string;
-  event: string;
+  event: Room2RealtimeEventName | (string & {});
   timestamp: string;
   spaceId: string;
   sessionId: string | null;
@@ -1453,4 +1644,12 @@ export function mapSessionRoleToRoomRole(role: VoiceSessionRole | RoomRole): Roo
     default:
       return 'listener';
   }
+}
+
+export function mapSessionStageToRoomRole(
+  role: VoiceSessionRole | RoomRole,
+  stagePosition?: SessionStagePosition | null,
+): RoomRole {
+  if (stagePosition === 'LISTENER') return 'listener';
+  return mapSessionRoleToRoomRole(role);
 }

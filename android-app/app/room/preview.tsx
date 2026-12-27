@@ -8,7 +8,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { useSession } from '@/context/session';
-import { api, getErrorMessage } from '@/services/api';
+import { getErrorMessage } from '@/services/api';
+import { joinAndEnterLiveSession, openSpaceVoiceSession } from '@/services/directJoin';
 import {
   brandColors,
   colors,
@@ -18,54 +19,54 @@ import {
   spacing,
   typography,
 } from '@/theme';
-import { mapSessionRoleToRoomRole } from '@/types/api';
 
 export default function RoomPreviewScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const { setActiveRoom } = useSession();
-  const { sessionId = '', roomId: legacyRoomId = '' } = useLocalSearchParams<{
+  const { sessionId = '', roomId: legacyRoomId = '', spaceId = '' } = useLocalSearchParams<{
     sessionId?: string;
     roomId?: string;
     spaceId?: string;
   }>();
   const targetId = sessionId || legacyRoomId;
-  const attemptKey = useRef(`join_${targetId}_${Date.now()}_${Math.random().toString(36).slice(2)}`);
   const joinMutation = useMutation({
-    mutationFn: () => api.joinSession(targetId, {
-      deviceLabel: 'Android Mobile',
-      idempotencyKey: attemptKey.current,
-    }),
-    onSuccess: (joined) => {
-      const session = joined.session;
-      setActiveRoom({
-        id: session.id,
-        spaceId: joined.spaceId || session.spaceId,
-        apiMode: 'session',
-        title: session.title || session.spaceName,
-        role: mapSessionRoleToRoomRole(joined.role ?? session.myRole ?? 'LISTENER'),
-        isMuted: session.myMuted,
-        livekitRoomName: joined.livekitRoomName || session.livekitRoomName,
-        rtcToken: joined.rtcToken || joined.token,
-        rtcUrl: joined.rtcUrl || joined.livekitUrl,
-        participantId: joined.participantIdentity || joined.participantId,
-        tokenExpiresAt: joined.expiresAt,
-      });
-      queryClient.setQueryData(['session', session.id], { session });
-      router.replace({
-        pathname: '/room/[sessionId]',
-        params: { sessionId: session.id, spaceId: joined.spaceId || session.spaceId },
-      });
+    mutationFn: async () => {
+      if (targetId) {
+        await joinAndEnterLiveSession({
+          sessionId: targetId,
+          spaceId: spaceId || undefined,
+          router,
+          queryClient,
+          setActiveRoom,
+          replaceRoute: true,
+        });
+        return;
+      }
+      if (spaceId) {
+        const outcome = await openSpaceVoiceSession({
+          spaceId,
+          router,
+          queryClient,
+          setActiveRoom,
+          replaceRoute: true,
+        });
+        if (outcome.status !== 'entered') {
+          throw new Error(outcome.message);
+        }
+        return;
+      }
+      throw new Error('Missing room or Space identifier.');
     },
   });
 
   const started = useRef(false);
   useEffect(() => {
-    if (!targetId || started.current) return;
+    if ((!targetId && !spaceId) || started.current) return;
     started.current = true;
     joinMutation.mutate();
-  }, [joinMutation.mutate, targetId]);
+  }, [joinMutation.mutate, spaceId, targetId]);
 
   return (
     <StudioBackdrop>

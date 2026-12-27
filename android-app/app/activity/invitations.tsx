@@ -14,6 +14,7 @@ import {
 } from '@/components/tweo';
 import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
+import { openSpaceVoiceSession } from '@/services/directJoin';
 import {
   brandColors,
   colors,
@@ -50,18 +51,29 @@ export default function InvitationsScreen() {
   const acceptSpaceMutation = useMutation({
     mutationFn: async (item: SpaceInvitationItem) => {
       setBusyInvite({ id: item.id, kind: 'accept' });
-      return api.acceptSpaceInvitation(item.id);
+      const res = await api.acceptSpaceInvitation(item.id);
+      const canStartRole =
+        res.role === 'OWNER' || res.role === 'ADMIN' || res.role === 'MODERATOR';
+      const outcome = await openSpaceVoiceSession({
+        spaceId: res.spaceId || item.spaceId,
+        startIfIdle: canStartRole,
+        router,
+        queryClient,
+        setActiveRoom,
+        replaceRoute: true,
+      });
+      return { res, outcome };
     },
-    onSuccess: (res, item) => {
+    onSuccess: ({ outcome }) => {
       setBusyInvite(null);
-      setActionError(null);
       void queryClient.invalidateQueries({ queryKey: ['invitations'] });
       void queryClient.invalidateQueries({ queryKey: ['spaces'] });
       void queryClient.invalidateQueries({ queryKey: ['me'] });
-      router.replace({
-        pathname: '/party/[spaceId]',
-        params: { spaceId: res.spaceId || item.spaceId },
-      });
+      if (outcome.status === 'entered') {
+        setActionError(null);
+      } else {
+        setActionError(outcome.message);
+      }
     },
     onError: (e) => {
       setBusyInvite(null);
@@ -180,7 +192,7 @@ export default function InvitationsScreen() {
               style={styles.flexBtn}
             />
             <PrimaryButton
-              label="Accept & Open Space"
+              label="Accept & Enter"
               size="sm"
               disabled={isRowBusy}
               loading={isAccepting}

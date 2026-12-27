@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FlatList, RefreshControl, StyleSheet } from 'react-native';
+import { Alert, FlatList, RefreshControl, StyleSheet } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
@@ -17,6 +17,7 @@ import {
   type SearchResultsTab,
 } from '@/screens/search-results/SearchResultsHeader';
 import { api, getErrorMessage } from '@/services/api';
+import { joinAndEnterLiveSession } from '@/services/directJoin';
 import { colors, layoutTokens, spacing } from '@/theme';
 import {
   SEARCH_DEBOUNCE_MS,
@@ -34,7 +35,7 @@ export default function SearchResultsScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { q = '' } = useLocalSearchParams<{ q?: string }>();
-  const { addRecentSearch } = useSession();
+  const { addRecentSearch, setActiveRoom } = useSession();
 
   const [searchText, setSearchText] = useState(q);
   const [activeTab, setActiveTab] = useState<SearchResultsTab>('rooms');
@@ -164,7 +165,13 @@ export default function SearchResultsScreen() {
         <SearchRoomCard
           room={item.data}
           onPress={() =>
-            router.push({ pathname: '/room/preview', params: { sessionId: item.data.id } })
+            void joinAndEnterLiveSession({
+              sessionId: item.data.id,
+              router,
+              queryClient,
+              setActiveRoom,
+              onError: (msg) => Alert.alert('Unable to join room', msg),
+            })
           }
         />
       ) : (
@@ -177,7 +184,7 @@ export default function SearchResultsScreen() {
           }
         />
       ),
-    [addingUserId, quickAddMutation, router],
+    [addingUserId, queryClient, quickAddMutation, router, setActiveRoom],
   );
 
   return (

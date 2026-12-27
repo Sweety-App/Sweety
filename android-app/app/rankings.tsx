@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Pressable,
   RefreshControl,
@@ -10,11 +11,13 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Award, Crown, Radio, Users } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AvatarWithPresence, StateView } from '@/components/tweo';
+import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
+import { openSpaceVoiceSession } from '@/services/directJoin';
 import { tabularNums } from '@/theme';
 import type { RankedRoomItem, RankedUserItem, RankingPeriod } from '@/types/api';
 import DiamondIcon from '@/components/icons/DiamondIcon';
@@ -28,8 +31,11 @@ const PERIODS: Array<{ key: RankingPeriod; label: string }> = [
 export default function RankingsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const queryClient = useQueryClient();
+  const { setActiveRoom } = useSession();
   const [board, setBoard] = useState<'users' | 'rooms'>('users');
   const [period, setPeriod] = useState<RankingPeriod>('weekly');
+  const [busySpaceId, setBusySpaceId] = useState<string | null>(null);
 
   const userRankingsQuery = useQuery({
     queryKey: ['rankings', 'users', period],
@@ -79,39 +85,54 @@ export default function RankingsScreen() {
     </Pressable>
   );
 
-  const renderRoomRow = ({ item }: { item: RankedRoomItem }) => (
-    <Pressable
-      onPress={() =>
-        item.activeSessionId
-          ? router.push({
-            pathname: '/room/preview',
-            params: { sessionId: item.activeSessionId, spaceId: item.spaceId },
+  const renderRoomRow = ({ item }: { item: RankedRoomItem }) => {
+    const isBusy = busySpaceId === item.spaceId;
+    return (
+      <Pressable
+        disabled={isBusy}
+        onPress={() =>
+          void openSpaceVoiceSession({
+            spaceId: item.spaceId,
+            activeSessionId: item.activeSessionId,
+            hasActiveSession: item.hasActiveSession,
+            router,
+            queryClient,
+            setActiveRoom,
+            onBusyChange: (busy) =>
+              setBusySpaceId((curr) => (busy ? item.spaceId : curr === item.spaceId ? null : curr)),
+            onError: (msg) => Alert.alert('Unable to join room', msg),
           })
-          : router.push({ pathname: '/party/[spaceId]', params: { spaceId: item.spaceId } })
-      }
-      style={({ pressed }) => [styles.rowCard, pressed && styles.pressed]}
-    >
-      {renderRankBadge(item.rank)}
-      <AvatarWithPresence
-        name={item.ownerDisplayName || item.name}
-        avatarId={item.ownerAvatarId}
-        size={46}
-        online={item.hasActiveSession}
-      />
-      <View style={styles.rowBody}>
-        <Text style={styles.rowTitle} numberOfLines={1}>
-          {item.name}
-        </Text>
-        <Text style={styles.rowSub} numberOfLines={1}>
-          Host @{item.ownerUsername} · <Users size={11} color="#C9B6C3" /> {item.activeParticipantCount} live · {item.category}
-        </Text>
-      </View>
-      <View style={styles.scoreBadge}>
-        <DiamondIcon size={20} />
-        <Text style={[styles.scoreText, tabularNums]}>{item.score.toLocaleString()}</Text>
-      </View>
-    </Pressable>
-  );
+        }
+        style={({ pressed }) => [styles.rowCard, pressed && styles.pressed, isBusy && { opacity: 0.72 }]}
+      >
+        {renderRankBadge(item.rank)}
+        <AvatarWithPresence
+          name={item.ownerDisplayName || item.name}
+          avatarId={item.ownerAvatarId}
+          size={46}
+          online={item.hasActiveSession}
+        />
+        <View style={styles.rowBody}>
+          <Text style={styles.rowTitle} numberOfLines={1}>
+            {item.name}
+          </Text>
+          <Text style={styles.rowSub} numberOfLines={1}>
+            Host @{item.ownerUsername} · <Users size={11} color="#C9B6C3" /> {item.activeParticipantCount} live · {item.category}
+          </Text>
+        </View>
+        <View style={styles.scoreBadge}>
+          {isBusy ? (
+            <ActivityIndicator size="small" color="#FDE047" />
+          ) : (
+            <>
+              <DiamondIcon size={20} />
+              <Text style={[styles.scoreText, tabularNums]}>{item.score.toLocaleString()}</Text>
+            </>
+          )}
+        </View>
+      </Pressable>
+    );
+  };
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>

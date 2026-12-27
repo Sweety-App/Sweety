@@ -62,9 +62,14 @@ export async function acquireVoiceController(sessionId: string): Promise<VoiceCo
     if (minimizedSessionId && minimizedSessionId !== sessionId) {
       minimizedSessionId = null;
     }
-    appStateUnsub = subscribeVoiceAppState(() => {
-      void controller.handleAppForeground();
-    });
+    appStateUnsub = subscribeVoiceAppState(
+      () => {
+        void controller.handleAppForeground();
+      },
+      () => {
+        void controller.handleAppBackground();
+      },
+    );
     return controller;
   });
 }

@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Pressable,
   RefreshControl,
@@ -11,7 +12,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
   ChevronRight,
@@ -36,10 +37,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AudioWaveform } from '@/components/foundation/AudioWaveform';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
-import { AvatarWithPresence, CoinBalancePill, StateView } from '@/components/tweo';
+import { AvatarWithPresence, StateView } from '@/components/tweo';
 import { RoomBackgroundVisual } from '@/constants/backgrounds';
 import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
+import { openSpaceVoiceSession } from '@/services/directJoin';
 import {
   brandColors,
   fontWeights,
@@ -217,10 +219,12 @@ function mapFriendsRoomToCardModel(room: FriendsActiveRoomItem): HomeRoomCardMod
 export default function HomeScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { user, activeRoom } = useSession();
+  const queryClient = useQueryClient();
+  const { user, activeRoom, setActiveRoom } = useSession();
 
   const [roomCategory, setRoomCategory] = useState<RoomCategoryTab>('recommended');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [busySpaceId, setBusySpaceId] = useState<string | null>(null);
 
   const homeQuery = useQuery({
     queryKey: ['home', 'feed'],
@@ -246,6 +250,7 @@ export default function HomeScreen() {
     queryFn: ({ pageParam }) =>
       api.listDiscoverySpaces({
         feed: 'recommended',
+        hasActiveSession: true,
         cursor: pageParam,
         limit: 16,
       }),
@@ -258,6 +263,7 @@ export default function HomeScreen() {
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) =>
       api.listPopularDiscovery({
+        hasActiveSession: true,
         cursor: pageParam,
         limit: 16,
       }),
@@ -271,6 +277,7 @@ export default function HomeScreen() {
     queryFn: ({ pageParam }) =>
       api.listDiscoverySpaces({
         feed: 'trending',
+        hasActiveSession: true,
         cursor: pageParam,
         limit: 16,
       }),
@@ -410,23 +417,25 @@ export default function HomeScreen() {
     recommendedQuery.data?.pages,
     roomCategory,
     trendingQuery.data?.pages,
-  ]);
+  ])
 
   const openRoom = useCallback(
-    (item: HomeRoomCardModel) => {
-      if (item.hasActiveSession && item.activeSessionId) {
-        router.push({
-          pathname: '/room/preview',
-          params: { sessionId: item.activeSessionId, spaceId: item.spaceId },
-        });
-        return;
-      }
-      router.push({
-        pathname: '/party/[spaceId]',
-        params: { spaceId: item.spaceId },
+    async (item: HomeRoomCardModel) => {
+      await openSpaceVoiceSession({
+        spaceId: item.spaceId,
+        activeSessionId: item.activeSessionId,
+        hasActiveSession: item.hasActiveSession,
+        title: item.name,
+        hostLeavePolicy: 'end',
+        router,
+        queryClient,
+        setActiveRoom,
+        onBusyChange: (busy) =>
+          setBusySpaceId((curr) => (busy ? item.spaceId : curr === item.spaceId ? null : curr)),
+        onError: (msg) => Alert.alert('Unable to enter room', msg),
       });
     },
-    [router],
+    [queryClient, router, setActiveRoom],
   );
 
   const handleRefresh = useCallback(async () => {
@@ -448,10 +457,15 @@ export default function HomeScreen() {
 
     return (
       <Pressable
+        disabled={busySpaceId === item.spaceId}
         onPress={() => openRoom(item)}
         accessibilityRole="button"
         accessibilityLabel={`Open ${item.name}`}
-        style={({ pressed }) => [styles.roomCard, pressed && styles.pressed]}
+        style={({ pressed }) => [
+          styles.roomCard,
+          pressed && styles.pressed,
+          busySpaceId === item.spaceId && { opacity: 0.78 },
+        ]}
       >
         <View style={styles.roomBanner}>
           <RoomBackgroundVisual code={item.backgroundCode} idSuffix={`home_${item.spaceId}`} />
@@ -535,10 +549,19 @@ export default function HomeScreen() {
             borderRadius={radii.md}
             style={styles.joinRoomBtn}
           >
-            <Headphones size={13} color="#FFFFFF" />
-            <Text style={styles.joinRoomText}>
-              {item.hasActiveSession ? 'Join' : 'Open'}
-            </Text>
+            {busySpaceId === item.spaceId ? (
+              <ActivityIndicator
+                size="small"
+                color="#FFFFFF"
+              />
+            ) : (
+              <>
+                <Headphones size={13} color="#FFFFFF" />
+                <Text style={styles.joinRoomText}>
+                  {item.hasActiveSession ? 'Join' : 'Open'}
+                </Text>
+              </>
+            )}
           </SoftGradientSurface>
         </View>
       </Pressable>

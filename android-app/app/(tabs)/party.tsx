@@ -38,6 +38,7 @@ import { AvatarWithPresence, StateView } from '@/components/tweo';
 import { RoomBackgroundVisual } from '@/constants/backgrounds';
 import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
+import { openSpaceVoiceSession } from '@/services/directJoin';
 import {
   brandColors,
   colors,
@@ -82,7 +83,7 @@ export default function PartyTabScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
-  const { user, activeRoom } = useSession();
+  const { user, activeRoom, setActiveRoom } = useSession();
 
   const [section, setSection] = useState<PartySection>('spaces');
   const [feed, setFeed] = useState<SpaceFeed>('trending');
@@ -142,35 +143,27 @@ export default function PartyTabScreen() {
     staleTime: 15_000,
   });
 
-  const joinSpaceMutation = useMutation({
-    mutationFn: async (space: SpaceSummary) => {
-      setBusySpaceId(space.id);
-      return api.joinSpace(space.id);
-    },
-    onSuccess: (res, space) => {
-      setBusySpaceId(null);
-      setActionError(null);
-      void queryClient.invalidateQueries({ queryKey: ['spaces'] });
-      router.push({ pathname: '/party/[spaceId]', params: { spaceId: res.space.id || space.id } });
-    },
-    onError: (e) => {
-      setBusySpaceId(null);
-      setActionError(getErrorMessage(e));
-    },
-  });
-
-  const startSessionMutation = useMutation({
-    mutationFn: (space: SpaceSummary) => api.startSpaceSession(space.id, {}),
-    onSuccess: ({ session }) => {
-      setCreateMenuOpen(false);
-      void queryClient.invalidateQueries({ queryKey: ['spaces'] });
-      router.push({
-        pathname: '/room/[sessionId]',
-        params: { sessionId: session.id, spaceId: session.spaceId },
-      });
-    },
-    onError: (e) => setActionError(getErrorMessage(e)),
-  });
+  const handleEnterSpace = async (
+    space: Pick<
+      SpaceSummary,
+      'id' | 'name' | 'visibility' | 'spaceType' | 'myRole' | 'hasActiveSession' | 'activeSessionId'
+    >,
+    options?: { requireSpaceMembershipFirst?: boolean },
+  ) => {
+    setActionError(null);
+    await openSpaceVoiceSession({
+      spaceId: space.id,
+      space,
+      title: space.name,
+      requireSpaceMembershipFirst: options?.requireSpaceMembershipFirst,
+      router,
+      queryClient,
+      setActiveRoom,
+      onBusyChange: (busy) =>
+        setBusySpaceId((curr) => (busy ? space.id : curr === space.id ? null : curr)),
+      onError: (msg) => setActionError(msg),
+    });
+  };
 
   const joinGameMutation = useMutation({
     mutationFn: async (gameSession: GameSessionView) => {
@@ -260,11 +253,13 @@ export default function PartyTabScreen() {
     const isMember = Boolean(item.myRole && item.myRole !== 'GUEST');
     const isBusy = busySpaceId === item.id;
 
+
     return (
       <Pressable
-        onPress={() => router.push({ pathname: '/party/[spaceId]', params: { spaceId: item.id } })}
+        disabled={isBusy}
+        onPress={() => void handleEnterSpace(item)}
         accessibilityRole="button"
-        style={({ pressed }) => [styles.spaceCard, pressed && styles.btnPressed]}
+        style={({ pressed }) => [styles.spaceCard, pressed && styles.btnPressed, isBusy && { opacity: 0.78 }]}
       >
         <View style={styles.spaceVisualBar}>
           <RoomBackgroundVisual code={item.backgroundCode} idSuffix={`party_${item.id}`} />
@@ -319,55 +314,60 @@ export default function PartyTabScreen() {
           ) : null}
 
           <View style={styles.spaceFooter}>
-            <Pressable
-              onPress={(e) => {
-                e.stopPropagation();
-                router.push({ pathname: '/party/[spaceId]', params: { spaceId: item.id } });
-              }}
-              style={({ pressed }) => [styles.ghostAction, pressed && styles.btnPressed]}
-            >
-              <Text style={styles.ghostActionText}>Open Space</Text>
-            </Pressable>
-
             {item.hasActiveSession && item.activeSessionId ? (
               <Pressable
+                disabled={isBusy}
                 onPress={(e) => {
                   e.stopPropagation();
-                  router.push({
-                    pathname: '/room/preview',
-                    params: { sessionId: item.activeSessionId!, spaceId: item.id },
-                  });
+                  void handleEnterSpace(item);
                 }}
                 style={({ pressed }) => [styles.primaryAction, pressed && styles.btnPressed]}
               >
-                <Radio size={14} color="#FFFFFF" />
-                <Text style={styles.primaryActionText}>Join Voice</Text>
+                {isBusy ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Radio size={14} color="#FFFFFF" />
+                )}
+                <Text style={styles.primaryActionText}>
+                  {isBusy ? 'Entering...' : 'Join Voice'}
+                </Text>
               </Pressable>
             ) : !isMember && !isPrivate ? (
               <Pressable
                 disabled={isBusy}
                 onPress={(e) => {
                   e.stopPropagation();
-                  joinSpaceMutation.mutate(item);
+                  void handleEnterSpace(item, { requireSpaceMembershipFirst: true });
                 }}
                 style={({ pressed }) => [styles.secondaryAction, pressed && styles.btnPressed]}
               >
                 {isBusy ? (
                   <ActivityIndicator size="small" color={brandColors.secondaryText} />
                 ) : (
-                  <Text style={styles.secondaryActionText}>Join Space</Text>
+                  <Text style={styles.secondaryActionText}>Join & Enter</Text>
                 )}
               </Pressable>
             ) : (
               <Pressable
+                disabled={isBusy}
                 onPress={(e) => {
                   e.stopPropagation();
-                  router.push({ pathname: '/party/[spaceId]', params: { spaceId: item.id } });
+                  void handleEnterSpace(item);
                 }}
                 style={({ pressed }) => [styles.secondaryAction, pressed && styles.btnPressed]}
               >
-                <Users size={13} color={brandColors.secondaryText} />
-                <Text style={styles.secondaryActionText}>{item.myRole ?? 'Member'}</Text>
+                {isBusy ? (
+                  <ActivityIndicator size="small" color={brandColors.secondaryText} />
+                ) : (
+                  <Mic size={13} color={brandColors.secondaryText} />
+                )}
+                <Text style={styles.secondaryActionText}>
+                  {isBusy
+                    ? 'Opening...'
+                    : item.myRole === 'OWNER' || item.myRole === 'ADMIN' || item.myRole === 'MODERATOR'
+                      ? 'Start Voice'
+                      : item.myRole ?? 'Enter Voice'}
+                </Text>
               </Pressable>
             )}
           </View>
@@ -623,16 +623,23 @@ export default function PartyTabScreen() {
                     {mySpaces.slice(0, 8).map((s) => (
                       <Pressable
                         key={s.id}
-                        onPress={() =>
-                          router.push({ pathname: '/party/[spaceId]', params: { spaceId: s.id } })
-                        }
-                        style={({ pressed }) => [styles.miniSpaceChip, pressed && styles.btnPressed]}
+                        disabled={busySpaceId === s.id}
+                        onPress={() => void handleEnterSpace(s)}
+                        style={({ pressed }) => [
+                          styles.miniSpaceChip,
+                          pressed && styles.btnPressed,
+                          busySpaceId === s.id && { opacity: 0.72 },
+                        ]}
                       >
                         <Text numberOfLines={1} style={styles.miniSpaceName}>
                           {s.name}
                         </Text>
                         <Text style={styles.miniSpaceRole}>
-                          {s.hasActiveSession ? 'LIVE NOW' : s.myRole ?? 'MEMBER'}
+                          {busySpaceId === s.id
+                            ? 'ENTERING...'
+                            : s.hasActiveSession
+                              ? 'LIVE NOW'
+                              : s.myRole ?? 'MEMBER'}
                         </Text>
                       </Pressable>
                     ))}
@@ -838,11 +845,11 @@ export default function PartyTabScreen() {
 
             <Pressable
               onPress={() => {
+                setCreateMenuOpen(false);
                 if (hostableSpace) {
-                  startSessionMutation.mutate(hostableSpace);
+                  void handleEnterSpace(hostableSpace);
                 } else {
-                  setCreateMenuOpen(false);
-                  router.push({ pathname: '/party/create', params: { instant: '1' } });
+                  router.push('/party/create');
                 }
               }}
               style={styles.modalOption}
@@ -851,7 +858,7 @@ export default function PartyTabScreen() {
                 <Mic size={18} color={brandColors.primary} />
               </View>
               <View style={styles.optionCopy}>
-                <Text style={styles.optionTitle}>Start Voice Session</Text>
+                <Text style={styles.optionTitle}>Start Voice Sessions</Text>
                 <Text style={styles.optionDesc}>
                   {hostableSpace
                     ? `Go live inside "${hostableSpace.name}"`

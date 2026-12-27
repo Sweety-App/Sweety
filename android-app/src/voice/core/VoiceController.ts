@@ -57,6 +57,7 @@ export interface VoiceDisconnectOptions {
 
 const TOKEN_REFRESH_LEAD_SECONDS = 90;
 const MIN_TOKEN_REFRESH_SECONDS = 30;
+const SESSION_HEARTBEAT_INTERVAL_MS = 12_000;
 const OUTPUT_CYCLE_ORDER: VoiceAudioRoute[] = ['bluetooth', 'headset', 'speaker', 'earpiece'];
 
 let connectionSequence = 0;
@@ -82,11 +83,13 @@ export class VoiceController {
   private lastConnectParams: VoiceConnectParams | null = null;
   private cachedCredentials: VoiceCredentials | null = null;
   private isBackendMuted = false;
+  private isBackgrounded = false;
   private wasMicEnabledBeforeInterruption = false;
   private wantsMicrophoneActive = false;
   private connectInFlight: { sessionId: string; promise: Promise<VoiceControllerState> } | null = null;
   private disconnectInFlight: Promise<void> | null = null;
   private tokenRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private postConnectDiagTimers: Array<ReturnType<typeof setTimeout>> = [];
   private audioSubscriptions: Array<() => void> = [];
 
@@ -168,6 +171,7 @@ export class VoiceController {
       merged.canPublishAudio !== this.state.canPublishAudio ||
       merged.isMicrophoneEnabled !== this.state.isMicrophoneEnabled ||
       merged.isMicrophoneMuted !== this.state.isMicrophoneMuted ||
+      merged.isBackgrounded !== this.state.isBackgrounded ||
       merged.micPermission !== this.state.micPermission ||
       merged.audioOutput !== this.state.audioOutput ||
       merged.audioInterruptionActive !== this.state.audioInterruptionActive ||
@@ -433,11 +437,15 @@ export class VoiceController {
       this.syncParticipantsSnapshot(connectionId);
       this.scheduleTokenRefresh(credentials, generation, connectionId);
       this.schedulePostConnectRouteDiagnostics(generation, connectionId);
+      if (!this.isBackgrounded) {
+        this.startSessionHeartbeatTimer(credentials.sessionId || params.sessionId, generation, connectionId);
+      }
 
       if (
         params.autoEnableMicIfAllowed &&
         livekitCanPublish &&
         !this.isBackendMuted &&
+        !this.isBackgrounded &&
         micPermission === 'granted'
       ) {
         await this.enableMicrophone();
@@ -666,6 +674,23 @@ export class VoiceController {
 
   async enableMicrophone(): Promise<boolean> {
     if (!this.state.isConnected) {
+      return false;
+    }
+
+    if (this.isBackgrounded) {
+      const errInfo: VoiceErrorInfo = {
+        code: 'BACKGROUND_MIC_BLOCKED',
+        message: 'Microphone is automatically disabled while Tweo is in the background.',
+        terminal: false,
+        recoverable: true,
+      };
+      this.updateState({
+        isMicrophoneEnabled: false,
+        isMicrophoneMuted: true,
+        error: errInfo,
+        lastError: errInfo.message,
+      });
+      this.eventEmitter.emit({ type: 'error', error: errInfo });
       return false;
     }
 
@@ -906,13 +931,71 @@ export class VoiceController {
     }
   }
 
+  async handleAppBackground(): Promise<void> {
+    if (this.isDisposed || !this.state.sessionId) return;
+    const sessionId = this.state.sessionId;
+    const connectionId = this.state.connectionId ?? undefined;
+
+    this.isBackgrounded = true;
+    this.clearSessionHeartbeatTimer();
+    this.wasMicEnabledBeforeInterruption = false;
+    this.wantsMicrophoneActive = false;
+
+    const hadMic =
+      this.state.isMicrophoneEnabled || this.adapter.getLocalMicrophoneState().enabled;
+
+    this.updateState({
+      isBackgrounded: true,
+      isMicrophoneEnabled: false,
+      isMicrophoneMuted: true,
+    });
+
+    if (hadMic) {
+      await this.disableMicrophone().catch(() => false);
+    }
+
+    if (this.mode === 'session') {
+      await this.tokenClient
+        .setBackgroundState?.(sessionId, {
+          isBackgrounded: true,
+          connectionId,
+          mode: this.mode,
+        })
+        .catch(() => { });
+    }
+
+    logVoiceV2(
+      'info',
+      'app_background_mic_disabled_playback_kept',
+      { sessionId, hadMic },
+      connectionId,
+    );
+  }
+
   async handleAppForeground(): Promise<void> {
     if (this.isDisposed || !this.state.sessionId) return;
+    const sessionId = this.state.sessionId;
+    const connectionId = this.state.connectionId ?? undefined;
+    const returningFromBackground = this.isBackgrounded;
+
+    this.isBackgrounded = false;
+    this.updateState({ isBackgrounded: false });
+
+    if (returningFromBackground && this.mode === 'session') {
+      await this.tokenClient
+        .setBackgroundState?.(sessionId, {
+          isBackgrounded: false,
+          connectionId,
+          mode: this.mode,
+        })
+        .catch(() => { });
+    }
 
     const currentRoomState = this.adapter.getRoom()?.state;
     if (this.state.connectionState === 'connected' && currentRoomState === 'connected') {
-      logVoiceV2('debug', 'app_foreground_healthy', undefined, this.state.connectionId ?? undefined);
-      this.syncParticipantsSnapshot(this.state.connectionId ?? undefined);
+      this.startSessionHeartbeatTimer(sessionId, this.generationId, connectionId);
+      logVoiceV2('debug', 'app_foreground_healthy', undefined, connectionId);
+      this.syncParticipantsSnapshot(connectionId);
       return;
     }
 
@@ -921,13 +1004,14 @@ export class VoiceController {
       (this.state.connectionState === 'failed' && this.state.error?.recoverable) ||
       (this.state.connectionState === 'connected' && currentRoomState !== 'connected')
     ) {
-      await this.reconnect('app_foreground_recovery');
+      await this.reconnect('app_foreground_recovery', undefined, returningFromBackground);
     }
   }
 
   async reconnect(
     reason = 'manual_retry',
     freshCredentials?: VoiceCredentials | null,
+    skipAutoEnableMic = false,
   ): Promise<VoiceControllerState> {
     if (this.isDisposed) return this.state;
     const params = this.lastConnectParams;
@@ -945,6 +1029,8 @@ export class VoiceController {
       invitationToken: this.lastInvitationToken,
       directoryEntries: params?.directoryEntries,
       autoEnableMicIfAllowed:
+        !skipAutoEnableMic &&
+        !this.isBackgrounded &&
         (this.wantsMicrophoneActive || this.state.isMicrophoneEnabled || Boolean(params?.autoEnableMicIfAllowed)) &&
         !this.isBackendMuted,
       isBackendMuted: this.isBackendMuted,
@@ -978,7 +1064,9 @@ export class VoiceController {
 
     this.generationId += 1;
     this.clearTokenRefreshTimer();
+    this.clearSessionHeartbeatTimer();
     this.clearAudioSubscriptions();
+    this.isBackgrounded = false;
     this.wasMicEnabledBeforeInterruption = false;
     if (options.reason !== 'force_reconnect') {
       this.wantsMicrophoneActive = false;
@@ -1054,6 +1142,42 @@ export class VoiceController {
     }
   }
 
+  private startSessionHeartbeatTimer(
+    sessionId: string,
+    generation: number,
+    connectionId?: string,
+  ): void {
+    this.clearSessionHeartbeatTimer();
+    if (this.mode !== 'session' || this.isBackgrounded || !sessionId) {
+      return;
+    }
+    const tick = () => {
+      if (
+        this.isStale(generation) ||
+        this.isBackgrounded ||
+        this.state.connectionState !== 'connected'
+      ) {
+        return;
+      }
+      void this.tokenClient
+        .sendHeartbeat?.(sessionId, {
+          connectionId: this.state.connectionId ?? connectionId,
+          isBackgrounded: false,
+          mode: this.mode,
+        })
+        .catch(() => { });
+    };
+    tick();
+    this.heartbeatTimer = setInterval(tick, SESSION_HEARTBEAT_INTERVAL_MS);
+  }
+
+  private clearSessionHeartbeatTimer(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
   private ensureAudioSubscriptions(generation: number): void {
     this.clearAudioSubscriptions();
 
@@ -1108,6 +1232,7 @@ export class VoiceController {
           const shouldResumeMic =
             this.wasMicEnabledBeforeInterruption &&
             !this.isBackendMuted &&
+            !this.isBackgrounded &&
             this.state.livekitCanPublish &&
             this.state.isConnected;
           this.wasMicEnabledBeforeInterruption = false;

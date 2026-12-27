@@ -12,7 +12,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useIAP, type Purchase, type Product } from 'expo-iap';
-import { ArrowLeft, CheckCircle2, ChevronRight, Clock3, Gift, History, Sparkles, WifiOff } from 'lucide-react-native';
+import { ArrowLeft, CheckCircle2, ChevronRight, Clock3, Gift, History, WifiOff } from 'lucide-react-native';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { WalletStatsAndShortcuts } from '@/components/wallet/WalletStatsAndShortcuts';

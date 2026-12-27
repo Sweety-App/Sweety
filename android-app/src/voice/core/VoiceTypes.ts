@@ -112,6 +112,7 @@ export interface VoiceControllerState {
   canPublishAudio: boolean;
   isMicrophoneEnabled: boolean;
   isMicrophoneMuted: boolean;
+  isBackgrounded: boolean;
   micPermission: VoiceMicPermission;
   audioOutput: VoiceAudioRoute;
   availableAudioOutputs: VoiceAudioRoute[];
@@ -228,6 +229,14 @@ export interface VoiceTokenClient {
   leaveSession(
     sessionId: string,
     options?: { connectionId?: string; mode?: 'session' | 'legacy' },
+  ): Promise<void>;
+  sendHeartbeat?(
+    sessionId: string,
+    options?: { connectionId?: string; isBackgrounded?: boolean; mode?: 'session' | 'legacy' },
+  ): Promise<void>;
+  setBackgroundState?(
+    sessionId: string,
+    options: { isBackgrounded: boolean; connectionId?: string; mode?: 'session' | 'legacy' },
   ): Promise<void>;
 }
 

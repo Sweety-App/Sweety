@@ -17,6 +17,7 @@ import { StudioTabBar, STUDIO_TAB_BAR_HEIGHT } from '@/screens/tabs-shell/Studio
 import { VinylMiniBar } from '@/screens/tabs-shell/VinylMiniBar';
 import { useSession } from '@/context/session';
 import { ApiError, api, getErrorMessage } from '@/services/api';
+import { openSpaceVoiceSession } from '@/services/directJoin';
 import {
   leaveActiveVoiceSession,
   toggleMinimizedVoiceMicrophone,
@@ -76,23 +77,26 @@ export default function TabsLayout() {
 
   const startSessionMutation = useMutation({
     mutationFn: async (space: SpaceSummary) => {
-      if (space.activeSessionId) {
-        return { sessionId: space.activeSessionId, spaceId: space.id, title: space.name, isExisting: true };
+      const outcome = await openSpaceVoiceSession({
+        spaceId: space.id,
+        space,
+        activeSessionId: space.activeSessionId,
+        hasActiveSession: space.hasActiveSession,
+        title: space.name,
+        startIfIdle: true,
+        router,
+        queryClient,
+        setActiveRoom,
+      });
+      if (outcome.status !== 'entered') {
+        throw new Error(outcome.message);
       }
-      const res = await api.startSpaceSession(space.id, { title: space.name });
-      return {
-        sessionId: res.session.id,
-        spaceId: res.session.spaceId,
-        title: res.session.title ?? space.name,
-        isExisting: false,
-      };
+      return outcome;
     },
-    onSuccess: ({ sessionId, spaceId }) => {
+    onSuccess: () => {
       setCreateSheetOpen(false);
       setCreatePickerMode('menu');
       setCreateError(null);
-      void queryClient.invalidateQueries({ queryKey: ['spaces'] });
-      router.push({ pathname: '/room/[sessionId]', params: { sessionId, spaceId } });
     },
     onError: (err) => {
       setCreateError(getErrorMessage(err));
@@ -360,7 +364,7 @@ export default function TabsLayout() {
                     <Pressable
                       onPress={() => {
                         setCreateSheetOpen(false);
-                        router.push({ pathname: '/party/create', params: { instant: '1' } });
+                        router.push('/party/create');
                       }}
                       style={styles.inlineCreateBtn}
                     >

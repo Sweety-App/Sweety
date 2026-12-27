@@ -20,6 +20,7 @@ import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { AvatarWithPresence, StateView } from '@/components/tweo';
 import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
+import { openSpaceVoiceSession } from '@/services/directJoin';
 import {
   brandColors,
   colors,
@@ -38,9 +39,10 @@ export default function FamilyDetailScreen() {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const { familyId = '' } = useLocalSearchParams<{ familyId: string }>();
-  const { user } = useSession();
+  const { user, setActiveRoom } = useSession();
 
   const [banner, setBanner] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  const [enteringVoice, setEnteringVoice] = useState(false);
   const [announceOpen, setAnnounceOpen] = useState(false);
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
@@ -107,13 +109,20 @@ export default function FamilyDetailScreen() {
   });
 
   const startSessionMutation = useMutation({
-    mutationFn: () => api.startFamilySession(familyId, { title: family?.name }),
-    onSuccess: (res) => {
-      invalidateFamilyAll();
-      router.push({
-        pathname: '/room/[sessionId]',
-        params: { sessionId: res.session.id, spaceId: res.session.spaceId },
+    mutationFn: async () => {
+      const outcome = await openSpaceVoiceSession({
+        spaceId: family?.spaceId || '',
+        familyId,
+        title: family?.name,
+        startIfIdle: true,
+        router,
+        queryClient,
+        setActiveRoom,
       });
+      if (outcome.status !== 'entered') {
+        throw new Error(outcome.message);
+      }
+      return outcome;
     },
     onError: (err) => setBanner({ tone: 'error', text: getErrorMessage(err) }),
   });
@@ -274,24 +283,41 @@ export default function FamilyDetailScreen() {
           <View style={styles.actionsCard}>
             {family.hasActiveSession && family.activeSessionId ? (
               <Pressable
+                disabled={enteringVoice}
                 onPress={() =>
-                  router.push({
-                    pathname: '/room/preview',
-                    params: { sessionId: family.activeSessionId!, spaceId: family.spaceId },
+                  void openSpaceVoiceSession({
+                    spaceId: family.spaceId,
+                    familyId: family.id,
+                    activeSessionId: family.activeSessionId,
+                    router,
+                    queryClient,
+                    setActiveRoom,
+                    onBusyChange: setEnteringVoice,
+                    onError: (text) => setBanner({ tone: 'error', text }),
                   })
                 }
-                style={styles.liveBtn}
+                style={[styles.liveBtn, enteringVoice && { opacity: 0.72 }]}
               >
-                <Radio size={17} color="#FFFFFF" />
-                <Text style={styles.liveBtnText}>Join Live Family Session</Text>
+                {enteringVoice ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Radio size={17} color="#FFFFFF" />
+                )}
+                <Text style={styles.liveBtnText}>
+                  {enteringVoice ? 'Entering Voice Room...' : 'Join Live Family Session'}
+                </Text>
               </Pressable>
             ) : canManage ? (
               <Pressable
                 disabled={startSessionMutation.isPending}
                 onPress={() => startSessionMutation.mutate()}
-                style={styles.primaryBtn}
+                style={[styles.primaryBtn, startSessionMutation.isPending && { opacity: 0.72 }]}
               >
-                <Mic size={17} color="#FFFFFF" />
+                {startSessionMutation.isPending ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Mic size={17} color="#FFFFFF" />
+                )}
                 <Text style={styles.liveBtnText}>
                   {startSessionMutation.isPending ? 'Starting...' : 'Start Family Voice Session'}
                 </Text>
@@ -305,7 +331,7 @@ export default function FamilyDetailScreen() {
                 }
                 style={styles.secondaryBtn}
               >
-                <Text style={styles.secondaryBtnText}>Open Backing Space</Text>
+                <Text style={styles.secondaryBtnText}>Manage Space Settings</Text>
               </Pressable>
 
               {!family.myRole ? (

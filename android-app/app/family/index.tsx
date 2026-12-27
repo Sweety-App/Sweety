@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Modal,
   Pressable,
@@ -18,7 +19,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { StateView } from '@/components/tweo';
+import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
+import { openSpaceVoiceSession } from '@/services/directJoin';
 import {
   brandColors,
   colors,
@@ -37,6 +40,7 @@ export default function FamilyDirectoryScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
+  const { setActiveRoom } = useSession();
   const { create = '' } = useLocalSearchParams<{ create?: string }>();
 
   const [tab, setTab] = useState<'all' | 'mine'>('all');
@@ -45,6 +49,7 @@ export default function FamilyDirectoryScreen() {
   const [tag, setTag] = useState('');
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<SpaceVisibility>('PUBLIC');
+  const [busyFamilyId, setBusyFamilyId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const familiesQuery = useInfiniteQuery({
@@ -157,16 +162,30 @@ export default function FamilyDirectoryScreen() {
       <View style={styles.cardBottom}>
         {item.hasActiveSession && item.activeSessionId ? (
           <Pressable
+            disabled={busyFamilyId === item.id}
             onPress={() =>
-              router.push({
-                pathname: '/room/preview',
-                params: { sessionId: item.activeSessionId!, spaceId: item.spaceId },
+              void openSpaceVoiceSession({
+                spaceId: item.spaceId,
+                familyId: item.id,
+                activeSessionId: item.activeSessionId,
+                router,
+                queryClient,
+                setActiveRoom,
+                onBusyChange: (busy) =>
+                  setBusyFamilyId((curr) => (busy ? item.id : curr === item.id ? null : curr)),
+                onError: (msg) => Alert.alert('Unable to join session', msg),
               })
             }
-            style={styles.liveChip}
+            style={[styles.liveChip, busyFamilyId === item.id && { opacity: 0.72 }]}
           >
-            <Radio size={13} color="#FFFFFF" />
-            <Text style={styles.liveChipText}>Join Live Family Voice</Text>
+            {busyFamilyId === item.id ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Radio size={13} color="#FFFFFF" />
+            )}
+            <Text style={styles.liveChipText}>
+              {busyFamilyId === item.id ? 'Entering...' : 'Join Live Family Voice'}
+            </Text>
           </Pressable>
         ) : null}
 

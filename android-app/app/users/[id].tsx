@@ -33,6 +33,7 @@ import {
 } from '@/components/tweo';
 import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
+import { joinAndEnterLiveSession } from '@/services/directJoin';
 import {
   brandColors,
   colors,
@@ -51,7 +52,7 @@ export default function UserProfileScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { id = '' } = useLocalSearchParams<{ id: string }>();
-  const { activeRoom } = useSession();
+  const { activeRoom, setActiveRoom } = useSession();
 
   const [moreOpen, setMoreOpen] = useState(false);
   const [confirmKind, setConfirmKind] = useState<'block' | 'unblock' | 'unfriend' | null>(null);
@@ -279,6 +280,9 @@ export default function UserProfileScreen() {
             />
             <Text style={styles.displayName}>{profile.displayName}</Text>
             <Text style={styles.username}>@{profile.username}</Text>
+            {profile.publicProfileId ? (
+              <Text style={styles.publicIdText}>ID: {profile.publicProfileId}</Text>
+            ) : null}
 
             {profile.relationship === 'blocked' ? (
               <Toast
@@ -532,9 +536,15 @@ export default function UserProfileScreen() {
                     />
                   }
                   onPress={() =>
-                    router.push({
-                      pathname: '/room/preview',
-                      params: { sessionId: profile.activeRoomId! },
+                    void joinAndEnterLiveSession({
+                      sessionId: profile.activeRoomId!,
+                      router,
+                      queryClient,
+                      setActiveRoom,
+                      onError: (msg) => {
+                        setActionSuccess(null);
+                        setActionError(msg);
+                      },
                     })
                   }
                 />
@@ -716,6 +726,12 @@ const styles = StyleSheet.create({
   username: {
     ...typography.label,
     color: brandColors.primary,
+  },
+  publicIdText: {
+    ...typography.caption,
+    fontWeight: fontWeights.semibold,
+    color: colors.text.secondary,
+    fontVariant: ['tabular-nums'],
   },
   blockedToast: {
     width: '100%',

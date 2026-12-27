@@ -13,6 +13,7 @@ import {
   type PendingDmMessageItem,
   type PendingOutboxSnapshot,
   type PendingRoomMessageItem,
+  clearPendingRoomItems,
   createMessageIdempotencyKey,
   loadOutboxSnapshot,
   removePendingDmItem,
@@ -40,6 +41,8 @@ type RoomMessagesCache = {
   messages: RoomChatMessage[];
   nextCursor?: string | null;
   syncCursor?: string | null;
+  chatClearVersion?: number;
+  chatClearedAt?: string | null;
 };
 
 type DmMessagesCache = {
@@ -74,6 +77,8 @@ interface MessagingContextValue {
   subscribeSession: (sessionId: string) => void;
   unsubscribeSession: (sessionId: string) => void;
   recentRoom2Events: Room2EventEnvelope[];
+  roomChatClearVersions: Record<string, number>;
+  clearRoomChatState: (sessionId: string, clearVersion: number, clearedAtIso?: string) => void;
   sendSessionMessageOptimistic: (sessionId: string, body: string) => Promise<boolean>;
   retrySessionMessage: (sessionId: string, idempotencyKey: string) => Promise<boolean>;
   dismissFailedSessionMessage: (sessionId: string, idempotencyKey: string) => void;
@@ -141,6 +146,10 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     {},
   );
   const [recentRoom2Events, setRecentRoom2Events] = useState<Room2EventEnvelope[]>([]);
+  const [roomChatClearVersions, setRoomChatClearVersions] = useState<Record<string, number>>({});
+  const deliverSessionPendingItemRef = useRef<(item: PendingRoomMessageItem) => Promise<boolean>>(
+    async () => false,
+  );
 
   const outboxRef = useRef<PendingOutboxSnapshot>(EMPTY_OUTBOX);
   const userRef = useRef(user);
@@ -198,6 +207,44 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       return { ...prev, [roomId]: next };
     });
   }, []);
+
+  const clearRoomChatState = useCallback(
+    (sessionId: string, clearVersion: number, clearedAtIso?: string) => {
+      updateOutboxState((prev) => clearPendingRoomItems(prev, sessionId, clearedAtIso));
+      const clearTs = clearedAtIso ? new Date(clearedAtIso).getTime() : NaN;
+      queryClient.setQueryData<RoomMessagesCache>(['session', sessionId, 'messages'], (old) => {
+        const preserved = Number.isFinite(clearTs)
+          ? (old?.messages ?? []).filter((m) => {
+              const mts = new Date(m.createdAt).getTime();
+              return Number.isFinite(mts) && mts > clearTs;
+            })
+          : [];
+        return {
+          messages: preserved,
+          nextCursor: null,
+          syncCursor: null,
+          chatClearVersion: clearVersion,
+          chatClearedAt: clearedAtIso ?? new Date().toISOString(),
+        };
+      });
+      queryClient.setQueryData<{ session: VoiceSessionDetail }>(['session', sessionId], (old) =>
+        old?.session
+          ? {
+              session: {
+                ...old.session,
+                chatClearVersion: clearVersion,
+                chatClearedAt: clearedAtIso ?? old.session.chatClearedAt ?? null,
+              },
+            }
+          : old,
+      );
+      setRoomChatClearVersions((prev) => ({
+        ...prev,
+        [sessionId]: Math.max(prev[sessionId] ?? 0, clearVersion),
+      }));
+    },
+    [queryClient, updateOutboxState],
+  );
 
   const handleServerEvent = useCallback(
     (event: MessagingServerEvent) => {
@@ -467,6 +514,18 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
+        if (
+          (envEvt.event === 'session.chat.cleared' || envEvt.payload.type === 'ROOM_CHAT_CLEARED') &&
+          envEvt.sessionId
+        ) {
+          const clearVer =
+            typeof envEvt.payload.clearVersion === 'number' ? envEvt.payload.clearVersion : Date.now();
+          const clearedAtIso =
+            typeof envEvt.payload.clearedAt === 'string' ? envEvt.payload.clearedAt : undefined;
+          clearRoomChatState(envEvt.sessionId, clearVer, clearedAtIso);
+          return;
+        }
+
         if (envEvt.event === 'session.gift.delivered' && envEvt.sessionId) {
           const g = envEvt.payload.deliveryEvent as RoomGiftDeliveredEvent | undefined;
           const giftChatMsg = envEvt.payload.chatMessage as RoomChatMessage | undefined;
@@ -520,8 +579,23 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (envEvt.spaceId) {
-          if (envEvt.event.startsWith('space.')) {
+          if (envEvt.event === 'space.follow.updated') {
+            if (typeof envEvt.payload.followerCount === 'number') {
+              queryClient.setQueryData<{ space?: { followerCount?: number } }>(
+                ['space', envEvt.spaceId],
+                (old) =>
+                  old?.space
+                    ? { ...old, space: { ...old.space, followerCount: envEvt.payload.followerCount as number } }
+                    : old,
+              );
+            }
             void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId] });
+            void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'followers'] });
+            void queryClient.invalidateQueries({ queryKey: ['spaces'] });
+          } else if (envEvt.event.startsWith('space.')) {
+            void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId] });
+            void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'level'] });
+            void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'xp-history'] });
             void queryClient.invalidateQueries({ queryKey: ['spaces'] });
             void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'members'] });
             void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'join-requests'] });
@@ -530,7 +604,23 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             void queryClient.invalidateQueries({ queryKey: ['family'] });
           }
         }
+        if (envEvt.event === 'profile.xp.updated') {
+          void queryClient.invalidateQueries({ queryKey: ['users', 'me', 'xp'] });
+          void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+        }
         if (envEvt.sessionId) {
+          if (
+            envEvt.event === 'space.xp.updated' ||
+            envEvt.event === 'space.level.up' ||
+            envEvt.event === 'space.seats.unlocked' ||
+            envEvt.event === 'session.listener_milestone.awarded'
+          ) {
+            void queryClient.invalidateQueries({ queryKey: ['session', envEvt.sessionId] });
+            if (envEvt.spaceId) {
+              void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'level'] });
+              void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'xp-history'] });
+            }
+          }
           if (envEvt.event === 'session.background_changed') {
             const nextBg = typeof envEvt.payload.backgroundCode === 'string' ? envEvt.payload.backgroundCode : undefined;
             if (nextBg) {
@@ -587,10 +677,13 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             'session.ended',
             'session.host.changed',
             'session.host.transferred',
+            'session.host.co_host_added',
+            'session.host.co_host_removed',
             'session.participant.joined',
             'session.participant.left',
             'session.participant.reconnected',
             'session.participant.removed',
+            'session.participant.backgrounded',
             'session.participant.role_changed',
             'session.speaker.promoted',
             'session.speaker.demoted',
@@ -608,7 +701,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [queryClient],
+    [clearRoomChatState, queryClient],
   );
 
   const deliverRoomPendingItem = useCallback(
@@ -732,7 +825,11 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       .filter((item) => item.status === 'sending' || (item.status === 'failed' && item.autoRetry));
 
     for (const item of roomItems) {
-      await deliverRoomPendingItem(item);
+      if (item.mode === 'session') {
+        await deliverSessionPendingItemRef.current(item);
+      } else {
+        await deliverRoomPendingItem(item);
+      }
     }
     for (const item of dmItems) {
       await deliverDmPendingItem(item);
@@ -892,6 +989,7 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
       const pendingItem: PendingRoomMessageItem = {
         idempotencyKey: createMessageIdempotencyKey(),
         roomId: sessionId,
+        mode: 'session',
         body,
         sender: {
           id: currentUser.id,
@@ -906,6 +1004,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     },
     [deliverSessionPendingItem],
   );
+
+  deliverSessionPendingItemRef.current = deliverSessionPendingItem;
 
   const retrySessionMessage = useCallback(
     async (sessionId: string, idempotencyKey: string): Promise<boolean> => {
@@ -977,6 +1077,8 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
     subscribeSession: (sessionId) => socketRef.current?.subscribeSession(sessionId),
     unsubscribeSession: (sessionId) => socketRef.current?.unsubscribeSession(sessionId),
     recentRoom2Events,
+    roomChatClearVersions,
+    clearRoomChatState,
     sendSessionMessageOptimistic,
     retrySessionMessage,
     dismissFailedSessionMessage,

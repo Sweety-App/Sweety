@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Globe, Lock, Plus, Radio, Search, Users, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AudioWaveform } from '@/components/foundation/AudioWaveform';
@@ -20,7 +20,9 @@ import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { AvatarWithPresence, StateView } from '@/components/tweo';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
+import { useSession } from '@/context/session';
 import { api, getErrorMessage } from '@/services/api';
+import { openSpaceVoiceSession } from '@/services/directJoin';
 import {
   brandColors,
   colors,
@@ -41,6 +43,7 @@ export default function PartyDirectoryScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
+  const { setActiveRoom } = useSession();
 
   const [feed, setFeed] = useState<FeedKind>('recommended');
   const [category, setCategory] = useState<SpaceCategory | 'all'>('all');
@@ -71,19 +74,21 @@ export default function PartyDirectoryScreen() {
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   });
 
-  const joinMutation = useMutation({
-    mutationFn: (spaceId: string) => {
-      setJoiningId(spaceId);
-      return api.joinSpace(spaceId);
-    },
-    onSuccess: (res) => {
-      setErrorText(null);
-      void queryClient.invalidateQueries({ queryKey: ['spaces'] });
-      router.push({ pathname: '/party/[spaceId]', params: { spaceId: res.space.id } });
-    },
-    onError: (err) => setErrorText(getErrorMessage(err)),
-    onSettled: () => setJoiningId(null),
-  });
+  const handleOpenSpace = async (space: SpaceSummary, requireSpaceMembershipFirst = false) => {
+    setErrorText(null);
+    await openSpaceVoiceSession({
+      spaceId: space.id,
+      space,
+      title: space.name,
+      requireSpaceMembershipFirst,
+      router,
+      queryClient,
+      setActiveRoom,
+      onBusyChange: (busy) =>
+        setJoiningId((curr) => (busy ? space.id : curr === space.id ? null : curr)),
+      onError: (msg) => setErrorText(msg),
+    });
+  };
 
   const spaces = useMemo(() => {
     const pages = spacesQuery.data?.pages ?? [];
@@ -114,7 +119,8 @@ export default function PartyDirectoryScreen() {
     const isBusy = joiningId === item.id;
     return (
       <Pressable
-        onPress={() => router.push({ pathname: '/party/[spaceId]', params: { spaceId: item.id } })}
+        disabled={joiningId === item.id}
+        onPress={() => void handleOpenSpace(item)}
         accessibilityRole="button"
         style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
       >
@@ -173,41 +179,56 @@ export default function PartyDirectoryScreen() {
         ) : null}
 
         <View style={styles.cardActions}>
-          <Pressable
-            onPress={() => router.push({ pathname: '/party/[spaceId]', params: { spaceId: item.id } })}
-            style={({ pressed }) => [styles.ghostBtn, pressed && styles.btnPressed]}
-          >
-            <Text style={styles.ghostBtnText}>View</Text>
-          </Pressable>
           {item.hasActiveSession && item.activeSessionId ? (
             <Pressable
-              onPress={() =>
-                router.push({
-                  pathname: '/room/preview',
-                  params: { sessionId: item.activeSessionId!, spaceId: item.id },
-                })
-              }
-              style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed]}
+              disabled={isBusy}
+              onPress={(e) => {
+                e.stopPropagation();
+                void handleOpenSpace(item);
+              }}
+              style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed, isBusy && { opacity: 0.72 }]}
             >
-              <Radio size={14} color="#FFFFFF" />
-              <Text style={styles.primaryBtnText}>Join Live</Text>
+              {isBusy ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Radio size={14} color="#FFFFFF" />
+              )}
+              <Text style={styles.primaryBtnText}>{isBusy ? 'Entering...' : 'Join Live'}</Text>
             </Pressable>
           ) : !item.myRole && !isPrivate ? (
             <Pressable
               disabled={isBusy}
-              onPress={() => joinMutation.mutate(item.id)}
-              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.btnPressed]}
+              onPress={(e) => {
+                e.stopPropagation();
+                void handleOpenSpace(item, true);
+              }}
+              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.btnPressed, isBusy && { opacity: 0.72 }]}
             >
               {isBusy ? (
                 <ActivityIndicator size="small" color={brandColors.secondaryText} />
               ) : (
                 <>
                   <Users size={13} color={brandColors.secondaryText} />
-                  <Text style={styles.secondaryBtnText}>Join</Text>
+                  <Text style={styles.secondaryBtnText}>Join & Enter</Text>
                 </>
               )}
             </Pressable>
-          ) : null}
+          ) : (
+            <Pressable
+              disabled={isBusy}
+              onPress={(e) => {
+                e.stopPropagation();
+                void handleOpenSpace(item);
+              }}
+              style={({ pressed }) => [styles.ghostBtn, pressed && styles.btnPressed, isBusy && { opacity: 0.72 }]}
+            >
+              {isBusy ? (
+                <ActivityIndicator size="small" color={colors.text.primary} />
+              ) : (
+                <Text style={styles.ghostBtnText}>Enter Voice</Text>
+              )}
+            </Pressable>
+          )}
         </View>
       </Pressable>
     );

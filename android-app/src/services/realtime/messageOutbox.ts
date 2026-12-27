@@ -6,6 +6,7 @@ const MAX_PENDING_PER_TARGET = 25;
 export interface PendingRoomMessageItem {
   idempotencyKey: string;
   roomId: string;
+  mode?: 'room' | 'session';
   body: string;
   sender: UserSummary;
   createdAt: string;
@@ -114,6 +115,27 @@ export function removePendingRoomItem(
   const current = snapshot.room[roomId];
   if (!current) return snapshot;
   const nextList = current.filter((x) => x.idempotencyKey !== idempotencyKey);
+  const nextRoom = { ...snapshot.room };
+  if (nextList.length === 0) delete nextRoom[roomId];
+  else nextRoom[roomId] = nextList;
+  return { ...snapshot, room: nextRoom };
+}
+
+export function clearPendingRoomItems(
+  snapshot: PendingOutboxSnapshot,
+  roomId: string,
+  clearedAtIso?: string,
+): PendingOutboxSnapshot {
+  const current = snapshot.room[roomId];
+  if (!current) return snapshot;
+  const clearTs = clearedAtIso ? new Date(clearedAtIso).getTime() : NaN;
+  const nextList =
+    Number.isFinite(clearTs)
+      ? current.filter((x) => {
+          const itemTs = new Date(x.createdAt).getTime();
+          return Number.isFinite(itemTs) && itemTs > clearTs;
+        })
+      : [];
   const nextRoom = { ...snapshot.room };
   if (nextList.length === 0) delete nextRoom[roomId];
   else nextRoom[roomId] = nextList;

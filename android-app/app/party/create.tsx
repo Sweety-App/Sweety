@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -19,7 +19,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SoftGradientSurface } from '@/components/foundation/SoftGradientSurface';
 import { StudioBackdrop } from '@/components/foundation/StudioBackdrop';
 import { COVER_IMAGE_IDS, getPresetRoomCover } from '@/constants/covers';
+import { useSession } from '@/context/session';
 import { ApiError, api, getErrorMessage } from '@/services/api';
+import { openSpaceVoiceSession } from '@/services/directJoin';
 import {
   brandColors,
   colors,
@@ -45,7 +47,8 @@ export default function CreatePartySpaceScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
-  const { type = 'PUBLIC_PARTY', instant = '' } = useLocalSearchParams<{
+  const { setActiveRoom } = useSession();
+  const { type = 'PUBLIC_PARTY' } = useLocalSearchParams<{
     type?: string;
     instant?: string;
   }>();
@@ -64,8 +67,8 @@ export default function CreatePartySpaceScreen() {
   const [hostLeavePolicy, setHostLeavePolicy] = useState<HostLeavePolicy>('transfer');
   const [allowGuestVoice, setAllowGuestVoice] = useState(true);
   const [discoverable, setDiscoverable] = useState(visibility === 'PUBLIC');
-  const [startLiveImmediately, setStartLiveImmediately] = useState(instant === '1');
   const [step, setStep] = useState(0);
+  const createdSpaceIdRef = useRef<string | null>(null);
   const [idempotencyKey] = useState(
     () => `space_create_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
   );
@@ -87,43 +90,55 @@ export default function CreatePartySpaceScreen() {
   const createMutation = useMutation({
     mutationFn: async () => {
       if (!validation.success) {
-        throw new Error(validation.error.issues[0]?.message ?? 'Please check your Space details.');
+        throw new Error(
+          validation.error.issues[0]?.message ?? 'Please check your Space details.'
+        );
       }
-      const spaceRes = await api.createSpace({
-        name: validation.data.name,
-        description: validation.data.description,
-        category: validation.data.category,
-        language: validation.data.language || undefined,
-        coverImageId,
-        spaceType: validation.data.spaceType,
-        visibility: validation.data.visibility,
-        defaultHostLeavePolicy: validation.data.defaultHostLeavePolicy,
-        settings: {
-          joinPolicy,
-          discoverable: visibility === 'PUBLIC' ? discoverable : false,
-          allowGuestSessionJoin: allowGuestVoice,
-          emptySessionGraceSeconds: 300,
-        },
-        idempotencyKey,
+
+      // 1. Create the Space (reusing created ID if retrying after transient session/token error)
+      let targetSpaceId = createdSpaceIdRef.current;
+      let spaceName = validation.data.name;
+      if (!targetSpaceId) {
+        const spaceRes = await api.createSpace({
+          name: validation.data.name,
+          description: validation.data.description,
+          category: validation.data.category,
+          language: validation.data.language || undefined,
+          coverImageId,
+          spaceType: validation.data.spaceType,
+          visibility: validation.data.visibility,
+          defaultHostLeavePolicy: validation.data.defaultHostLeavePolicy,
+          settings: {
+            joinPolicy,
+            discoverable: visibility === 'PUBLIC' ? discoverable : false,
+            allowGuestSessionJoin: allowGuestVoice,
+            emptySessionGraceSeconds: 300,
+          },
+          idempotencyKey,
+        });
+        targetSpaceId = spaceRes.space.id;
+        spaceName = spaceRes.space.name;
+        createdSpaceIdRef.current = targetSpaceId;
+        await queryClient.invalidateQueries({ queryKey: ['spaces'] });
+      }
+
+      // 2. Immediately start voice session, join host with LiveKit token, and navigate directly to /room/[sessionId]
+      const outcome = await openSpaceVoiceSession({
+        spaceId: targetSpaceId,
+        title: spaceName,
+        hostLeavePolicy,
+        startIfIdle: true,
+        router,
+        queryClient,
+        setActiveRoom,
+        replaceRoute: true,
       });
 
-      if (startLiveImmediately) {
-        const sessionRes = await api.startSpaceSession(spaceRes.space.id, {
-          title: spaceRes.space.name,
-          hostLeavePolicy,
-        });
-        return { spaceId: spaceRes.space.id, sessionId: sessionRes.session.id };
+      if (outcome.status !== 'entered') {
+        throw new Error(outcome.message);
       }
 
-      return { spaceId: spaceRes.space.id, sessionId: null };
-    },
-    onSuccess: ({ spaceId, sessionId }) => {
-      void queryClient.invalidateQueries({ queryKey: ['spaces'] });
-      if (sessionId) {
-        router.replace({ pathname: '/room/[sessionId]', params: { sessionId, spaceId } });
-      } else {
-        router.replace({ pathname: '/party/[spaceId]', params: { spaceId } });
-      }
+      return outcome;
     },
   });
 
@@ -353,16 +368,6 @@ export default function CreatePartySpaceScreen() {
                   thumbColor={allowGuestVoice ? brandColors.primary : '#F4F4F5'} />
               </View>
 
-              <View style={styles.switchRow}>
-                <View style={styles.switchCopy}>
-                  <Text style={styles.switchTitle}>Go live right away</Text>
-                  <Text style={styles.switchSub}>Open the voice stage after creating.</Text>
-                </View>
-                <Switch value={startLiveImmediately} onValueChange={setStartLiveImmediately}
-                  trackColor={{ false: colors.border.default, true: brandColors.secondaryBorder }}
-                  thumbColor={startLiveImmediately ? brandColors.primary : '#F4F4F5'} />
-              </View>
-
               <View style={styles.summaryCard}>
                 <Text style={styles.summaryEyebrow}>YOUR SPACE</Text>
                 <Text style={styles.summaryName}>{name.trim() || 'Your new space'}</Text>
@@ -397,8 +402,14 @@ export default function CreatePartySpaceScreen() {
               style={({ pressed }) => [styles.nextButton, (!validation.success || createMutation.isPending) && styles.submitDisabled, pressed && styles.btnPressed]}>
               <SoftGradientSurface colors={gradients.heroBerry.colors} start={gradients.heroBerry.start} end={gradients.heroBerry.end}
                 borderRadius={radii.lg} style={styles.nextGradient}>
-                {createMutation.isPending ? <ActivityIndicator color="#FFFFFF" /> : startLiveImmediately ? <Mic size={18} color="#FFFFFF" /> : <Check size={18} color="#FFFFFF" />}
-                <Text style={styles.submitText}>{createMutation.isPending ? 'Creating…' : startLiveImmediately ? 'Create & go live' : 'Create space'}</Text>
+                {createMutation.isPending ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Mic size={18} color="#FFFFFF" />
+                )}
+                <Text style={styles.submitText}>
+                  {createMutation.isPending ? 'Starting room…' : 'Create & Join Voice Room'}
+                </Text>
               </SoftGradientSurface>
             </Pressable>
           )}
