@@ -4,6 +4,7 @@ import type { LiveKitAdapter } from '../../providers/livekit.provider.js';
 import type { HostLeavePolicy } from '../../types/contracts.js';
 import {
   authorizeSessionLiveKitMember,
+  claimSessionSeatTx,
   clearSessionChatTx,
   confirmMicActivationXp,
   createSessionSpeakerRequest,
@@ -11,8 +12,10 @@ import {
   endVoiceSession,
   getActiveSessionForSpace,
   getSessionDetail,
+  getSessionSeatsSnapshot,
   hostDesignationForRole,
   joinVoiceSession,
+  leaveMySeatTx,
   leaveVoiceSession,
   listSessionMessages,
   listSessionSpeakerRequests,
@@ -22,11 +25,13 @@ import {
   postSessionMessage,
   reconcileSessionListenerMilestones,
   recordSessionParticipantHeartbeat,
+  removeSeatOccupantTx,
   removeSessionParticipant,
   revertSessionRoleAfterLiveKitFailure,
   reviewSessionSpeakerRequest,
   setSessionParticipantMute,
   startVoiceSessionTx,
+  switchSessionSeatTx,
   updateCoHostPermissionsTx,
 } from '../../database/queries/sessions.queries.js';
 import { resolveSessionPermissions } from '../room2/permissions.service.js';
@@ -480,11 +485,7 @@ export class SessionsService {
       return updated;
     });
 
-    if (
-      res.previousStagePosition === 'LISTENER' &&
-      res.nextStagePosition === 'SPEAKER' &&
-      res.seatNumber !== null
-    ) {
+    if (res.previousStagePosition === 'LISTENER' && res.nextStagePosition === 'SPEAKER') {
       await confirmMicActivationXp(this.deps.pool, {
         sessionId: input.sessionId,
         userId: input.targetUserId,
@@ -699,7 +700,7 @@ export class SessionsService {
       return reviewed;
     });
 
-    if (res.approved && res.seatNumber !== null) {
+    if (res.approved) {
       await confirmMicActivationXp(this.deps.pool, {
         sessionId: input.sessionId,
         userId: res.targetUserId,
@@ -793,6 +794,54 @@ export class SessionsService {
         clearedCount: res.clearedCount,
       },
     });
+    return res;
+  }
+
+  async getSeatsSnapshot(sessionId: string, viewerUserId: string) {
+    return getSessionSeatsSnapshot(this.deps.pool, sessionId, viewerUserId);
+  }
+
+  async claimSeat(input: { sessionId: string; userId: string; seatId: string }) {
+    const res = await this.deps.redisLayer.locks.withLock(`session:${input.sessionId}`, async () =>
+      claimSessionSeatTx(this.deps.pool, input),
+    );
+    if (!res.noop) {
+      await this.deps.redisLayer.sessionStateCache.invalidate(input.sessionId);
+      await this.flushOutbox();
+    }
+    return res;
+  }
+
+  async switchSeat(input: { sessionId: string; userId: string; seatId: string }) {
+    const res = await this.deps.redisLayer.locks.withLock(`session:${input.sessionId}`, async () =>
+      switchSessionSeatTx(this.deps.pool, input),
+    );
+    if (!res.noop) {
+      await this.deps.redisLayer.sessionStateCache.invalidate(input.sessionId);
+      await this.flushOutbox();
+    }
+    return res;
+  }
+
+  async leaveSeat(input: { sessionId: string; userId: string }) {
+    const res = await this.deps.redisLayer.locks.withLock(`session:${input.sessionId}`, async () =>
+      leaveMySeatTx(this.deps.pool, input),
+    );
+    if (!res.noop) {
+      await this.deps.redisLayer.sessionStateCache.invalidate(input.sessionId);
+      await this.flushOutbox();
+    }
+    return res;
+  }
+
+  async removeSeatOccupant(input: { sessionId: string; actorUserId: string; seatId: string }) {
+    const res = await this.deps.redisLayer.locks.withLock(`session:${input.sessionId}`, async () =>
+      removeSeatOccupantTx(this.deps.pool, input),
+    );
+    if (!res.noop) {
+      await this.deps.redisLayer.sessionStateCache.invalidate(input.sessionId);
+      await this.flushOutbox();
+    }
     return res;
   }
 

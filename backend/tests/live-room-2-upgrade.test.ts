@@ -404,8 +404,24 @@ describe('Tweo Live Room 2.0 Production Upgrade Integration', () => {
         expect(jRes.statusCode, jRes.body).toBe(200);
       }
 
-      // Host occupies seat 0 initially; promote spk1..spk4 to occupy seats 1..4 (total 5/5 seats filled)
-      for (const s of [spk1, spk2, spk3, spk4]) {
+      // Fetch seats first so participants can occupy open seats independently of role promotion
+      const seatsInitRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sessions/${sessionId}/seats`,
+        headers: { authorization: `Bearer ${host.accessToken}` },
+      });
+      expect(seatsInitRes.statusCode, seatsInitRes.body).toBe(200);
+      const initSeats = unwrap<{ seats: Array<{ id: string; seatNumber: number }> }>(seatsInitRes).seats;
+
+      // Host occupies seat 0 initially; spk1..spk4 claim open seats 1..4 & receive SPEAKER permission (5/5 unlocked seats filled)
+      for (const [idx, s] of [spk1, spk2, spk3, spk4].entries()) {
+        const cRes = await app.inject({
+          method: 'POST',
+          url: `/api/v1/sessions/${sessionId}/seats/${initSeats[idx + 1]!.id}/claim`,
+          headers: { authorization: `Bearer ${s.accessToken}` },
+        });
+        expect(cRes.statusCode, cRes.body).toBe(200);
+
         const pRes = await app.inject({
           method: 'POST',
           url: `/api/v1/sessions/${sessionId}/participants/${s.userId}/promote`,
@@ -415,7 +431,7 @@ describe('Tweo Live Room 2.0 Production Upgrade Integration', () => {
         expect(pRes.statusCode, pRes.body).toBe(200);
       }
 
-      // Host voluntarily steps down to Audience: retains `managementRole: HOST`, seat 0 is released, LiveKit canPublish = false
+      // Host voluntarily steps down to Audience: retains `managementRole: HOST`, seat 0 stays untouched until released, LiveKit canPublish = false
       const stepDownRes = await app.inject({
         method: 'PATCH',
         url: `/api/v1/sessions/${sessionId}/participants/${host.userId}/stage`,
@@ -430,7 +446,16 @@ describe('Tweo Live Room 2.0 Production Upgrade Integration', () => {
       }>(stepDownRes);
       expect(stepDownBody.managementRole).toBe('HOST');
       expect(stepDownBody.stagePosition).toBe('LISTENER');
-      expect(stepDownBody.seatNumber).toBeNull();
+      expect(stepDownBody.seatNumber).toBe(0);
+
+      // Host leaves their seat independently without altering role
+      const leaveHostSeatRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sessions/${sessionId}/seats/me`,
+        headers: { authorization: `Bearer ${host.accessToken}` },
+      });
+      expect(leaveHostSeatRes.statusCode, leaveHostSeatRes.body).toBe(200);
+      expect(unwrap<{ occupied: boolean }>(leaveHostSeatRes).occupied).toBe(false);
 
       // Re-minting LiveKit token for Audience HOST must enforce `canPublish: false`
       const audienceTokenRes = await app.inject({
@@ -452,7 +477,15 @@ describe('Tweo Live Room 2.0 Production Upgrade Integration', () => {
       });
       expect(audienceUnmute.statusCode).toBe(409);
 
-      // Promote spk5 into the released seat 0 (all 5 seats occupied again by non-Host speakers!)
+      // spk5 claims the released seat 0 and gets SPEAKER role (all 5 unlocked seats occupied by non-Host speakers!)
+      const spk5ClaimRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/seats/${initSeats[0]!.id}/claim`,
+        headers: { authorization: `Bearer ${spk5.accessToken}` },
+      });
+      expect(spk5ClaimRes.statusCode, spk5ClaimRes.body).toBe(200);
+      expect(unwrap<{ seatNumber: number | null }>(spk5ClaimRes).seatNumber).toBe(0);
+
       const p5Res = await app.inject({
         method: 'POST',
         url: `/api/v1/sessions/${sessionId}/participants/${spk5.userId}/promote`,
@@ -481,16 +514,15 @@ describe('Tweo Live Room 2.0 Production Upgrade Integration', () => {
       expect(assignBody.seatNumber).toBeNull();
       expect(assignBody.coHostPermissions.canClearChat).toBe(false);
 
-      // If Audience Host tries to claim a seat while all 5 seats are full -> 409 SPEAKER_CAPACITY_REACHED
+      // If Audience Host tries to claim spk5's occupied seat 0 while full -> 409 SEAT_TAKEN
       const fullClaimRes = await app.inject({
-        method: 'PATCH',
-        url: `/api/v1/sessions/${sessionId}/participants/${host.userId}/stage`,
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/seats/${initSeats[0]!.id}/claim`,
         headers: { authorization: `Bearer ${host.accessToken}` },
-        payload: { stagePosition: 'SPEAKER' },
       });
       expect(fullClaimRes.statusCode).toBe(409);
 
-      // Verify all 5 seats still occupied by spk1..spk5 and Host + CoHost are in participants as LISTENERs
+      // Verify all 5 seats still occupied by spk1..spk5 and Host + CoHost are unseated LISTENERs
       const detailFullRes = await app.inject({
         method: 'GET',
         url: `/api/v1/sessions/${sessionId}`,
@@ -504,7 +536,7 @@ describe('Tweo Live Room 2.0 Production Upgrade Integration', () => {
       expect(hostEntry.stagePosition).toBe('LISTENER');
       expect(hostEntry.seatNumber).toBeNull();
 
-      // Free one seat (spk5 leaves) -> Co-host or Host can now claim the freed seat cleanly
+      // Free one seat (spk5 leaves) -> Host can claim seat 0 AND reclaim SPEAKER permission cleanly
       const spk5Leave = await app.inject({
         method: 'POST',
         url: `/api/v1/sessions/${sessionId}/leave`,
@@ -512,6 +544,14 @@ describe('Tweo Live Room 2.0 Production Upgrade Integration', () => {
         payload: {},
       });
       expect(spk5Leave.statusCode).toBe(200);
+
+      const reclaimSeatRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/seats/${initSeats[0]!.id}/claim`,
+        headers: { authorization: `Bearer ${host.accessToken}` },
+      });
+      expect(reclaimSeatRes.statusCode, reclaimSeatRes.body).toBe(200);
+      expect(unwrap<{ seatNumber: number | null }>(reclaimSeatRes).seatNumber).toBe(0);
 
       const reclaimRes = await app.inject({
         method: 'PATCH',

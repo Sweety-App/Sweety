@@ -423,14 +423,30 @@ describe('TWEO Unified Live Rooms, Multi-Host, Progressive Seats & XP System', (
       expect(r.statusCode).toBe(200);
     }
 
-    // Promote u2 to SPEAKER first (gets seat), then Co-Host -> MUST reuse same seat!
+    const seatsBeforeU2Res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/sessions/${sessionId}/seats`,
+      headers: { authorization: `Bearer ${owner.accessToken}` },
+    });
+    expect(seatsBeforeU2Res.statusCode).toBe(200);
+    const seatsBeforeU2 = (seatsBeforeU2Res.json() as { data: { seats: Array<{ id: string; seatNumber: number }> } }).data.seats;
+
+    // u2 claims open seat 1 and is promoted to SPEAKER, then CO_HOST -> CO_HOST MUST preserve u2's seat!
+    const claimU2Seat = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sessions/${sessionId}/seats/${seatsBeforeU2[1]!.id}/claim`,
+      headers: { authorization: `Bearer ${u2.accessToken}` },
+    });
+    expect(claimU2Seat.statusCode, claimU2Seat.body).toBe(200);
+    const u2SeatBefore = (claimU2Seat.json() as { data: { seatNumber: number } }).data.seatNumber;
+
     const promU2 = await app.inject({
       method: 'POST',
       url: `/api/v1/sessions/${sessionId}/participants/${u2.userId}/promote`,
       headers: { authorization: `Bearer ${owner.accessToken}` },
     });
     expect(promU2.statusCode).toBe(200);
-    const u2SeatBefore = (promU2.json() as { data: { seatNumber: number } }).data.seatNumber;
+    expect((promU2.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(u2SeatBefore);
 
     const coU2 = await app.inject({
       method: 'POST',
@@ -579,26 +595,32 @@ describe('TWEO Unified Live Rooms, Multi-Host, Progressive Seats & XP System', (
       });
     }
 
-    // L1: Host owns 1 seat + 4 guest seats unlocked (= 5 total). First 4 guests fill seats; 5th & 6th race cleanly with only 0 free!
-    for (const g of guests.slice(0, 4)) {
-      const pr = await app.inject({
-        method: 'POST',
-        url: `/api/v1/sessions/${sessionId}/participants/${g.userId}/promote`,
-        headers: { authorization: `Bearer ${owner.accessToken}` },
-      });
-      expect(pr.statusCode).toBe(200);
-    }
-
-    // 5th guest promotion MUST fail because Level 1 only unlocked 5 seats total (all 5 full)
-    const overflowProm = await app.inject({
-      method: 'POST',
-      url: `/api/v1/sessions/${sessionId}/participants/${guests[4]!.userId}/promote`,
+    const initialSeatsRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/sessions/${sessionId}/seats`,
       headers: { authorization: `Bearer ${owner.accessToken}` },
     });
-    expect(overflowProm.statusCode).toBe(409);
-    expect((overflowProm.json() as { error: { code: string } }).error.code).toBe(
-      'SPEAKER_CAPACITY_REACHED',
-    );
+    expect(initialSeatsRes.statusCode).toBe(200);
+    const initialSeats = (initialSeatsRes.json() as { data: { seats: Array<{ id: string; seatNumber: number; isLocked: boolean }> } }).data.seats;
+
+    // L1: Host owns seat 0 + 4 unlocked seats (1..4) = 5 total. Guests[0..3] claim open seats 1..4 cleanly.
+    for (const [idx, g] of guests.slice(0, 4).entries()) {
+      const claimRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/seats/${initialSeats[idx + 1]!.id}/claim`,
+        headers: { authorization: `Bearer ${g.accessToken}` },
+      });
+      expect(claimRes.statusCode, claimRes.body).toBe(200);
+    }
+
+    // 5th guest attempting to claim seat 5 at Level 1 MUST fail with 409 SEAT_LOCKED (only 5 unlocked seats!)
+    const overflowClaim = await app.inject({
+      method: 'POST',
+      url: `/api/v1/sessions/${sessionId}/seats/${initialSeats[5]!.id}/claim`,
+      headers: { authorization: `Bearer ${guests[4]!.accessToken}` },
+    });
+    expect(overflowClaim.statusCode).toBe(409);
+    expect((overflowClaim.json() as { error: { code: string } }).error.code).toBe('SEAT_LOCKED');
 
     // Level up Space from Level 1 to Level 4 (+6000 XP -> 6 seats unlocked, +1 new seat!)
     await withTransaction(pool, async (client) => {
@@ -623,17 +645,17 @@ describe('TWEO Unified Live Rooms, Multi-Host, Progressive Seats & XP System', (
       unlockedSeats: 6,
     });
 
-    // Now guests[4] and guests[5] race concurrently for that single newly unlocked 6th seat -> ONLY ONE succeeds!
+    // Now guests[4] and guests[5] race concurrently for that single newly unlocked 6th seat (#5) -> ONLY ONE succeeds!
     const [race1, race2] = await Promise.all([
       app.inject({
         method: 'POST',
-        url: `/api/v1/sessions/${sessionId}/participants/${guests[4]!.userId}/promote`,
-        headers: { authorization: `Bearer ${owner.accessToken}` },
+        url: `/api/v1/sessions/${sessionId}/seats/${initialSeats[5]!.id}/claim`,
+        headers: { authorization: `Bearer ${guests[4]!.accessToken}` },
       }),
       app.inject({
         method: 'POST',
-        url: `/api/v1/sessions/${sessionId}/participants/${guests[5]!.userId}/promote`,
-        headers: { authorization: `Bearer ${owner.accessToken}` },
+        url: `/api/v1/sessions/${sessionId}/seats/${initialSeats[5]!.id}/claim`,
+        headers: { authorization: `Bearer ${guests[5]!.accessToken}` },
       }),
     ]);
     const codes = [race1.statusCode, race2.statusCode].sort();

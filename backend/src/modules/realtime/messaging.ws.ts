@@ -10,6 +10,7 @@ import { encodeCursor } from '../../database/connection/pool.js';
 import { authenticateBearerToken } from '../../middleware/auth.middleware.js';
 import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import { getActiveRoomMembership } from '../../database/queries/room-helpers.js';
+import { getSessionSeatsSnapshot } from '../../database/queries/sessions.queries.js';
 import { getSpaceMembershipRow } from '../../database/queries/spaces.queries.js';
 import type { RedisProvider } from '../../providers/redis.provider.js';
 import type { Room2EventEnvelope } from '../room2/room2.types.js';
@@ -670,6 +671,29 @@ export function createMessagingRealtimeHub(deps: {
         sessionId: msg.sessionId,
         spaceId: check.spaceId,
       });
+      const snapshot = await getSessionSeatsSnapshot(pool, msg.sessionId, conn.userId).catch(
+        () => null,
+      );
+      if (snapshot) {
+        sendJson(conn.ws, {
+          eventId: randomUUID(),
+          event: 'seats.snapshot',
+          timestamp: new Date().toISOString(),
+          spaceId: snapshot.spaceId,
+          sessionId: snapshot.sessionId,
+          actorId: null,
+          version: snapshot.version,
+          payload: {
+            sessionId: snapshot.sessionId,
+            spaceId: snapshot.spaceId,
+            version: snapshot.version,
+            maxSpeakers: snapshot.maxSpeakers,
+            speakerCount: snapshot.speakerCount,
+            occupiedSeatCount: snapshot.occupiedSeatCount,
+            seats: snapshot.seats,
+          },
+        });
+      }
       return;
     }
 

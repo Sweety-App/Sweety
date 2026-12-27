@@ -453,14 +453,30 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
         headers: { authorization: `Bearer ${userA.accessToken}` },
       });
       expect(appBRes.statusCode, appBRes.body).toBe(200);
-      const appBData = (appBRes.json() as { data: { approved: boolean; seatNumber: number } }).data;
+      const appBData = (appBRes.json() as { data: { approved: boolean; seatNumber: number | null } }).data;
       expect(appBData.approved).toBe(true);
-      expect(appBData.seatNumber).toBe(1);
+      expect(appBData.seatNumber).toBeNull();
       expect(spies.updateParticipantPermissions).toHaveBeenCalledWith(
         expect.objectContaining({ livekitRoomName: session1.livekitRoomName, role: 'SPEAKER' }),
       );
 
-      // 11. User C requests speaker and User A approves -> C takes speaker seat 2
+      const initialSeatsRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sessions/${session1.id}/seats`,
+        headers: { authorization: `Bearer ${userA.accessToken}` },
+      });
+      const initialSeats = (initialSeatsRes.json() as { data: { seats: SessionSeatItem[] } }).data.seats;
+
+      // User B claims seat 1 directly via open seating without affecting speaker role
+      const claimBRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${session1.id}/seats/${initialSeats[1]!.id}/claim`,
+        headers: { authorization: `Bearer ${userB.accessToken}` },
+      });
+      expect(claimBRes.statusCode, claimBRes.body).toBe(200);
+      expect((claimBRes.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(1);
+
+      // 11. User C requests speaker and User A approves -> C becomes SPEAKER & claims seat 2
       const reqCRes = await app.inject({
         method: 'POST',
         url: `/api/v1/sessions/${session1.id}/speaker-requests`,
@@ -473,24 +489,36 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
         headers: { authorization: `Bearer ${userA.accessToken}` },
       });
       expect(appCRes.statusCode).toBe(200);
-      expect((appCRes.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(2);
+      const claimCRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${session1.id}/seats/${initialSeats[2]!.id}/claim`,
+        headers: { authorization: `Bearer ${userC.accessToken}` },
+      });
+      expect(claimCRes.statusCode).toBe(200);
+      expect((claimCRes.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(2);
 
-      // Listener D can take the next open seat under the ten-seat policy.
+      // Listener D takes open seat 3 and also gets speaker permission under independent seating/roles.
       const reqDRes = await app.inject({
         method: 'POST',
         url: `/api/v1/sessions/${session1.id}/speaker-requests`,
         headers: { authorization: `Bearer ${userD.accessToken}` },
       });
       const reqD = (reqDRes.json() as { data: { request: SessionSpeakerRequestItem } }).data.request;
-      const appDFail = await app.inject({
+      const appDOk = await app.inject({
         method: 'POST',
         url: `/api/v1/sessions/${session1.id}/speaker-requests/${reqD.id}/approve`,
         headers: { authorization: `Bearer ${userA.accessToken}` },
       });
-      expect(appDFail.statusCode, appDFail.body).toBe(200);
-      expect((appDFail.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(3);
+      expect(appDOk.statusCode, appDOk.body).toBe(200);
+      const claimDRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${session1.id}/seats/${initialSeats[3]!.id}/claim`,
+        headers: { authorization: `Bearer ${userD.accessToken}` },
+      });
+      expect(claimDRes.statusCode).toBe(200);
+      expect((claimDRes.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(3);
 
-      // Unlock all 10 seats on this test Space (Level 1 -> Level 12) before racing extra speakers 5..11.
+      // Unlock all 10 seats on this test Space (Level 1 -> Level 12) before racing extra members 4..9.
       await withTransaction(pool, async (client) => {
         await creditSpaceXpTx(client, {
           spaceId,
@@ -500,6 +528,13 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
           sessionId: session1.id,
         });
       });
+
+      const unlockedSeatsRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sessions/${session1.id}/seats`,
+        headers: { authorization: `Bearer ${userA.accessToken}` },
+      });
+      const unlockedSeats = (unlockedSeatsRes.json() as { data: { seats: SessionSeatItem[] } }).data.seats;
 
       const extraSpeakers = await Promise.all(
         ['E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M'].map((suffix) =>
@@ -516,54 +551,35 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
         expect(joined.statusCode, joined.body).toBe(200);
       }
 
-      for (const member of extraSpeakers.slice(0, 5)) {
-        const requestRes = await app.inject({
+      // First 5 extra members claim seats 4..8 directly (still Listener role cleanly)
+      for (let i = 0; i < 5; i += 1) {
+        const claimExtra = await app.inject({
           method: 'POST',
-          url: `/api/v1/sessions/${session1.id}/speaker-requests`,
-          headers: { authorization: `Bearer ${member.accessToken}` },
+          url: `/api/v1/sessions/${session1.id}/seats/${unlockedSeats[4 + i]!.id}/claim`,
+          headers: { authorization: `Bearer ${extraSpeakers[i]!.accessToken}` },
         });
-        const request = (requestRes.json() as { data: { request: SessionSpeakerRequestItem } }).data.request;
-        const approval = await app.inject({
-          method: 'POST',
-          url: `/api/v1/sessions/${session1.id}/speaker-requests/${request.id}/approve`,
-          headers: { authorization: `Bearer ${userA.accessToken}` },
-        });
-        expect(approval.statusCode, approval.body).toBe(200);
+        expect(claimExtra.statusCode, claimExtra.body).toBe(200);
       }
 
-      const finalSeatRequests = await Promise.all(
-        extraSpeakers.slice(5, 7).map(async (member) => {
-          const response = await app.inject({
-            method: 'POST',
-            url: `/api/v1/sessions/${session1.id}/speaker-requests`,
-            headers: { authorization: `Bearer ${member.accessToken}` },
-          });
-          return (response.json() as { data: { request: SessionSpeakerRequestItem } }).data.request;
-        }),
-      );
-      const lastSeatApprovals = await Promise.all(
-        finalSeatRequests.map((request) =>
+      // Two extra members concurrently race for the final remaining open seat 9 -> ONLY ONE succeeds [200, 409]!
+      const lastSeatClaims = await Promise.all(
+        extraSpeakers.slice(5, 7).map((member) =>
           app.inject({
             method: 'POST',
-            url: `/api/v1/sessions/${session1.id}/speaker-requests/${request.id}/approve`,
-            headers: { authorization: `Bearer ${userA.accessToken}` },
+            url: `/api/v1/sessions/${session1.id}/seats/${unlockedSeats[9]!.id}/claim`,
+            headers: { authorization: `Bearer ${member.accessToken}` },
           }),
         ),
       );
-      expect(lastSeatApprovals.map((response) => response.statusCode).sort()).toEqual([200, 409]);
+      expect(lastSeatClaims.map((response) => response.statusCode).sort()).toEqual([200, 409]);
 
-      const eleventhRequestRes = await app.inject({
+      // Attempt claiming already-occupied seat 1 -> 409 SEAT_TAKEN
+      const takenSeatAttempt = await app.inject({
         method: 'POST',
-        url: `/api/v1/sessions/${session1.id}/speaker-requests`,
+        url: `/api/v1/sessions/${session1.id}/seats/${unlockedSeats[1]!.id}/claim`,
         headers: { authorization: `Bearer ${extraSpeakers[8]!.accessToken}` },
       });
-      const eleventhRequest = (eleventhRequestRes.json() as { data: { request: SessionSpeakerRequestItem } }).data.request;
-      const eleventhApproval = await app.inject({
-        method: 'POST',
-        url: `/api/v1/sessions/${session1.id}/speaker-requests/${eleventhRequest.id}/approve`,
-        headers: { authorization: `Bearer ${userA.accessToken}` },
-      });
-      expect(eleventhApproval.statusCode).toBe(409);
+      expect(takenSeatAttempt.statusCode).toBe(409);
 
       // 12-14. User B leaves Session #1 -> seat 1 freed, C still active speaker, B remains Space MEMBER!
       const leaveBRes = await app.inject({
@@ -574,15 +590,15 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       });
       expect(leaveBRes.statusCode).toBe(200);
       expect((leaveBRes.json() as { data: { sessionEnded: boolean } }).data.sessionEnded).toBe(false);
-      const releasedSeatApproval = await app.inject({
+      const releasedSeatClaim = await app.inject({
         method: 'POST',
-        url: `/api/v1/sessions/${session1.id}/speaker-requests/${eleventhRequest.id}/approve`,
-        headers: { authorization: `Bearer ${userA.accessToken}` },
+        url: `/api/v1/sessions/${session1.id}/seats/${unlockedSeats[1]!.id}/claim`,
+        headers: { authorization: `Bearer ${extraSpeakers[8]!.accessToken}` },
       });
-      expect(releasedSeatApproval.statusCode, releasedSeatApproval.body).toBe(200);
-      expect((releasedSeatApproval.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(1);
+      expect(releasedSeatClaim.statusCode, releasedSeatClaim.body).toBe(200);
+      expect((releasedSeatClaim.json() as { data: { seatNumber: number } }).data.seatNumber).toBe(1);
 
-      // Verify the released seat was reassigned to the waiting listener.
+      // Verify the released seat is now occupied by extraSpeakers[8].
       const seatsRes = await app.inject({
         method: 'GET',
         url: `/api/v1/sessions/${session1.id}/seats`,

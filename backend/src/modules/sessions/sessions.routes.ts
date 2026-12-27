@@ -19,6 +19,10 @@ const sessionUserParamSchema = z.object({
   sessionId: z.string().uuid('Invalid session ID.'),
   userId: z.string().uuid('Invalid user ID.'),
 });
+const sessionSeatParamSchema = z.object({
+  sessionId: z.string().uuid('Invalid session ID.'),
+  seatId: z.string().uuid('Invalid seat ID.'),
+});
 const sessionRequestParamSchema = z.object({
   sessionId: z.string().uuid('Invalid session ID.'),
   requestId: z.string().uuid('Invalid request ID.'),
@@ -371,6 +375,8 @@ export function registerSessionRoutes(
       spaceId: session.spaceId,
       status: session.status,
       myRole: session.myRole,
+      myManagementRole: session.myManagementRole,
+      myStagePosition: session.myStagePosition,
       mySpaceRole: session.mySpaceRole,
       mySeatNumber: session.mySeatNumber,
       myMuted: session.myMuted,
@@ -396,14 +402,97 @@ export function registerSessionRoutes(
 
   app.get('/api/v1/sessions/:sessionId/seats', { preHandler: requireUserAuth }, async (request) => {
     const { sessionId } = sessionIdParamSchema.parse(request.params);
-    const session = await sessionsService.getSession(sessionId, request.authUser!.userId);
-    if (!session) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+    const snapshot = await sessionsService.getSeatsSnapshot(sessionId, request.authUser!.userId);
+    if (!snapshot) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
     return okResponse('Speaker seats loaded.', {
-      seats: session.seats,
-      maxSpeakers: session.maxSpeakers,
-      speakerCount: session.speakerCount,
+      seats: snapshot.seats,
+      maxSpeakers: snapshot.maxSpeakers,
+      speakerCount: snapshot.speakerCount,
+      occupiedSeatCount: snapshot.occupiedSeatCount,
+      version: snapshot.version,
     });
   });
+
+  app.post(
+    '/api/v1/sessions/:sessionId/seats/:seatId/claim',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId, seatId } = sessionSeatParamSchema.parse(request.params);
+      const res = await sessionsService.claimSeat({
+        sessionId,
+        userId: request.authUser!.userId,
+        seatId,
+      });
+      return okResponse(
+        res.noop ? 'You already occupy this seat.' : 'Seat occupied successfully.',
+        res,
+      );
+    },
+  );
+
+  app.post(
+    '/api/v1/sessions/:sessionId/seats/:seatId/switch',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId, seatId } = sessionSeatParamSchema.parse(request.params);
+      const res = await sessionsService.switchSeat({
+        sessionId,
+        userId: request.authUser!.userId,
+        seatId,
+      });
+      return okResponse(
+        res.noop ? 'You are already sitting in this seat.' : 'Seat changed successfully.',
+        res,
+      );
+    },
+  );
+
+  app.delete(
+    '/api/v1/sessions/:sessionId/seats/me',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId } = sessionIdParamSchema.parse(request.params);
+      const res = await sessionsService.leaveSeat({
+        sessionId,
+        userId: request.authUser!.userId,
+      });
+      return okResponse(res.noop ? 'You do not occupy a seat.' : 'Left seat successfully.', res);
+    },
+  );
+
+  app.post(
+    '/api/v1/sessions/:sessionId/seats/:seatId/remove',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId, seatId } = sessionSeatParamSchema.parse(request.params);
+      const res = await sessionsService.removeSeatOccupant({
+        sessionId,
+        actorUserId: request.authUser!.userId,
+        seatId,
+      });
+      return okResponse(
+        res.noop ? 'Seat is already empty.' : 'Seat occupant removed successfully.',
+        res,
+      );
+    },
+  );
+
+  app.delete(
+    '/api/v1/sessions/:sessionId/seats/:seatId',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId, seatId } = sessionSeatParamSchema.parse(request.params);
+      const res = await sessionsService.removeSeatOccupant({
+        sessionId,
+        actorUserId: request.authUser!.userId,
+        seatId,
+      });
+      return okResponse(
+        res.noop ? 'Seat is already empty.' : 'Seat occupant removed successfully.',
+        res,
+      );
+    },
+  );
 
   app.post('/api/v1/sessions/:sessionId/token', { preHandler: requireUserAuth }, async (request) => {
     const { sessionId } = sessionIdParamSchema.parse(request.params);
