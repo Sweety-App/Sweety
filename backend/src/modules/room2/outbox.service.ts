@@ -217,6 +217,9 @@ export async function processRoom2OutboxEvents(
               livekitRoomName,
               identity: payload.identity,
               role: payload.role as RoomRole | VoiceSessionRole,
+              ...(typeof payload.stagePosition === 'string'
+                ? { stagePosition: payload.stagePosition as 'SPEAKER' | 'LISTENER' }
+                : {}),
             });
           } else if (
             row.event_type === 'livekit.mute_participant' &&

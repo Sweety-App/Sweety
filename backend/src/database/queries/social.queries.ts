@@ -801,6 +801,7 @@ interface DmThreadRow {
   sort_ts: Date;
   last_message_at: Date | null;
   peer_id: string;
+  peer_public_profile_id: string | null;
   peer_username: string | null;
   peer_display_name: string;
   peer_avatar_id: string | null;
@@ -814,6 +815,7 @@ function mapDmThreadRow(r: DmThreadRow): DmThreadSummary {
     id: r.id,
     peer: {
       id: r.peer_id,
+      ...(r.peer_public_profile_id ? { publicProfileId: r.peer_public_profile_id } : {}),
       username: r.peer_username ?? '',
       displayName: r.peer_display_name,
       avatarId: resolveAvatarId(r.peer_avatar_id),
@@ -831,6 +833,7 @@ const DM_THREAD_SELECT = `
     COALESCE(c.last_message_at, c.created_at) AS sort_ts,
     c.last_message_at,
     peer.id AS peer_id,
+    peer.public_profile_id AS peer_public_profile_id,
     peer.username AS peer_username,
     peer_prof.display_name AS peer_display_name,
     peer_prof.avatar_id AS peer_avatar_id,

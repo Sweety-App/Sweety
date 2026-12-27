@@ -1696,4 +1696,184 @@ describe('Room 2.0 Architecture: Spaces, Voice Sessions, Families, Redis, LiveKi
       await app.close();
     }
   });
+
+  it('supports one-tap public Space join, host auto-join with LiveKit token, duplicate session protection, non-host 403, and private invite enforcement', async () => {
+    const env = makeTestEnv();
+    const redis = createInMemoryRedisProvider();
+    const { adapter } = makeLiveKitSpy(env);
+    const app = buildApp({
+      env,
+      pool,
+      checkReadiness: () => checkDbHealth(pool),
+      verifyFirebaseToken: verifyTestFirebaseToken,
+      livekitAdapter: adapter,
+      redisProvider: redis,
+    });
+    await app.ready();
+
+    try {
+      const host = await createCompletedUser(app, 'onetap_host', 'onetap_host', 'OneTap Host');
+      const member = await createCompletedUser(app, 'onetap_mem', 'onetap_mem', 'OneTap Member');
+      const outsider = await createCompletedUser(app, 'onetap_out', 'onetap_out', 'OneTap Outsider');
+
+      // 1. Host creates Public OPEN Space -> starts voice session -> joins via POST /sessions/:id/join (gets HOST LiveKit token + unmuted host role)
+      const createPub = await app.inject({
+        method: 'POST',
+        url: '/api/v1/spaces',
+        headers: { authorization: `Bearer ${host.accessToken}` },
+        payload: {
+          name: 'One Tap Lounge',
+          category: 'general',
+          spaceType: 'PUBLIC_PARTY',
+          visibility: 'PUBLIC',
+          settings: { joinPolicy: 'OPEN', allowGuestSessionJoin: false },
+        },
+      });
+      expect(createPub.statusCode, createPub.body).toBe(201);
+      const pubSpaceId = (createPub.json() as { data: { space: SpaceDetail } }).data.space.id;
+
+      // Normal member joins Public OPEN Space, cannot start session on idle Space (403)
+      const memberJoinSpace = await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${pubSpaceId}/join`,
+        headers: { authorization: `Bearer ${member.accessToken}` },
+        payload: {},
+      });
+      expect(memberJoinSpace.statusCode, memberJoinSpace.body).toBe(200);
+
+      const nonHostStart = await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${pubSpaceId}/sessions`,
+        headers: { authorization: `Bearer ${member.accessToken}` },
+        payload: { title: 'Unauthorized Start' },
+      });
+      expect(nonHostStart.statusCode).toBe(403);
+
+      // Host starts session -> automatically host on seat 0, unmuted -> joinSession returns HOST + LiveKit token
+      const startRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${pubSpaceId}/sessions`,
+        headers: { authorization: `Bearer ${host.accessToken}` },
+        payload: { title: 'One Tap Lounge Live' },
+      });
+      expect(startRes.statusCode, startRes.body).toBe(201);
+      const sessionId = (startRes.json() as { data: { session: VoiceSessionDetail } }).data.session.id;
+
+      const hostJoinTokenRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/join`,
+        headers: { authorization: `Bearer ${host.accessToken}` },
+        payload: {},
+      });
+      expect(hostJoinTokenRes.statusCode, hostJoinTokenRes.body).toBe(200);
+      const hostJoinData = (
+        hostJoinTokenRes.json() as {
+          data: { role: string; rtcToken: string; rtcUrl: string; session: VoiceSessionDetail };
+        }
+      ).data;
+      expect(hostJoinData.role).toBe('HOST');
+      expect(hostJoinData.session.myMuted).toBe(false);
+      expect(hostJoinData.session.mySeatNumber).toBe(0);
+      expect(hostJoinData.rtcToken.length).toBeGreaterThan(20);
+      expect(hostJoinData.rtcUrl).toBe(env.LIVEKIT_URL);
+
+      // Concurrent/duplicate start on same active Space rejects with 409 SESSION_ALREADY_ACTIVE, and active endpoint resolves same session
+      const dupStartRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${pubSpaceId}/sessions`,
+        headers: { authorization: `Bearer ${host.accessToken}` },
+        payload: { title: 'Duplicate Start Attempt' },
+      });
+      expect(dupStartRes.statusCode).toBe(409);
+      const dupJson = dupStartRes.json() as { code?: string; error?: { code?: string } };
+      expect(dupJson.error?.code ?? dupJson.code).toBe('SESSION_ALREADY_ACTIVE');
+
+      const activeLookup = await app.inject({
+        method: 'GET',
+        url: `/api/v1/spaces/${pubSpaceId}/sessions/active`,
+        headers: { authorization: `Bearer ${member.accessToken}` },
+      });
+      expect(activeLookup.statusCode).toBe(200);
+      expect((activeLookup.json() as { data: { session: { id: string } | null } }).data.session?.id).toBe(sessionId);
+
+      // Member enters live session directly and outsider blocked when allowGuestSessionJoin=false
+      const memberJoinSess = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/join`,
+        headers: { authorization: `Bearer ${member.accessToken}` },
+        payload: {},
+      });
+      expect(memberJoinSess.statusCode, memberJoinSess.body).toBe(200);
+
+      const outsiderJoinSess = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/join`,
+        headers: { authorization: `Bearer ${outsider.accessToken}` },
+        payload: {},
+      });
+      expect(outsiderJoinSess.statusCode).toBe(403);
+      const outsiderErrJson = outsiderJoinSess.json() as { code?: string; error?: { code?: string } };
+      expect(outsiderErrJson.error?.code ?? outsiderErrJson.code).toBe('SPACE_MEMBERSHIP_REQUIRED');
+
+      // 2. Private Space enforces approval/invite; accepting invite enables direct session entry
+      const createPriv = await app.inject({
+        method: 'POST',
+        url: '/api/v1/spaces',
+        headers: { authorization: `Bearer ${host.accessToken}` },
+        payload: {
+          name: 'Private Inner Club',
+          category: 'general',
+          spaceType: 'PRIVATE_PARTY',
+          visibility: 'PRIVATE',
+          settings: { joinPolicy: 'APPROVAL', allowGuestSessionJoin: false },
+        },
+      });
+      expect(createPriv.statusCode, createPriv.body).toBe(201);
+      const privSpaceId = (createPriv.json() as { data: { space: SpaceDetail } }).data.space.id;
+
+      const privStart = await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${privSpaceId}/sessions`,
+        headers: { authorization: `Bearer ${host.accessToken}` },
+        payload: { title: 'Private Stage' },
+      });
+      expect(privStart.statusCode).toBe(201);
+      const privSessId = (privStart.json() as { data: { session: VoiceSessionDetail } }).data.session.id;
+
+      const outsiderPrivJoin = await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${privSpaceId}/join`,
+        headers: { authorization: `Bearer ${outsider.accessToken}` },
+        payload: {},
+      });
+      expect(outsiderPrivJoin.statusCode).toBe(403);
+
+      const inviteRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${privSpaceId}/invitations`,
+        headers: { authorization: `Bearer ${host.accessToken}` },
+        payload: { targetUserId: outsider.userId, proposedRole: 'MEMBER' },
+      });
+      expect(inviteRes.statusCode, inviteRes.body).toBe(201);
+      const invId = (inviteRes.json() as { data: { invitation: { id: string } } }).data.invitation.id;
+
+      const acceptRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/invitations/${invId}/accept`,
+        headers: { authorization: `Bearer ${outsider.accessToken}` },
+        payload: {},
+      });
+      expect(acceptRes.statusCode, acceptRes.body).toBe(200);
+
+      const invitedJoinSess = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${privSessId}/join`,
+        headers: { authorization: `Bearer ${outsider.accessToken}` },
+        payload: {},
+      });
+      expect(invitedJoinSess.statusCode, invitedJoinSess.body).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
 });

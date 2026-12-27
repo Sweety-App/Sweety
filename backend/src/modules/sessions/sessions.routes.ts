@@ -7,7 +7,7 @@ import { HOST_LEAVE_POLICIES, ROOM_CHAT_MAX_LENGTH } from '../../types/contracts
 import { AppError } from '../../utils/errors.js';
 import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
 import { okResponse, sendCreated } from '../room2/response.js';
-import { SESSION_ROLES } from '../room2/room2.types.js';
+import { SESSION_ROLES, SESSION_STAGE_POSITIONS } from '../room2/room2.types.js';
 import type { SessionsService } from './sessions.service.js';
 import { recordSessionSpeakerHeartbeat } from '../tasks/tasks.queries.js';
 import { recordCloseFriendSignal } from '../social/close-friends.service.js';
@@ -68,6 +68,24 @@ const transferHostBodySchema = z
 const addCoHostBodySchema = z
   .object({
     userId: z.string().uuid('User ID must be a valid UUID.'),
+    permissions: z
+      .object({
+        canClearChat: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+const updateCoHostPermissionsBodySchema = z
+  .object({
+    canClearChat: z.boolean(),
+  })
+  .strict();
+
+const changeStagePositionBodySchema = z
+  .object({
+    stagePosition: z.enum(SESSION_STAGE_POSITIONS),
   })
   .strict();
 
@@ -499,6 +517,7 @@ export function registerSessionRoutes(
         actorUserId: request.authUser!.userId,
         targetUserId: body.userId,
         nextRole: 'CO_HOST',
+        coHostPermissions: body.permissions,
       });
       return okResponse('Co-host assigned successfully.', updated);
     },
@@ -515,8 +534,25 @@ export function registerSessionRoutes(
         actorUserId: request.authUser!.userId,
         targetUserId: body.userId,
         nextRole: 'CO_HOST',
+        coHostPermissions: body.permissions,
       });
       return okResponse('Host assigned successfully.', updated);
+    },
+  );
+
+  app.patch(
+    '/api/v1/sessions/:sessionId/hosts/:userId/permissions',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId, userId } = sessionUserParamSchema.parse(request.params);
+      const body = updateCoHostPermissionsBodySchema.parse(request.body);
+      const updated = await sessionsService.updateCoHostPermissions({
+        sessionId,
+        actorUserId: request.authUser!.userId,
+        targetUserId: userId,
+        canClearChat: body.canClearChat,
+      });
+      return okResponse('Co-host permissions updated successfully.', updated);
     },
   );
 
@@ -530,6 +566,7 @@ export function registerSessionRoutes(
         actorUserId: request.authUser!.userId,
         targetUserId: userId,
         nextRole: 'LISTENER',
+        stripManagementRole: true,
       });
       return okResponse('Co-host removed successfully.', updated);
     },
@@ -545,6 +582,7 @@ export function registerSessionRoutes(
         actorUserId: request.authUser!.userId,
         targetUserId: userId,
         nextRole: 'LISTENER',
+        stripManagementRole: true,
       });
       return okResponse('Co-host removed successfully.', updated);
     },
@@ -646,6 +684,7 @@ export function registerSessionRoutes(
         actorUserId: request.authUser!.userId,
         targetUserId: userId,
         nextRole: 'SPEAKER',
+        preserveManagementOnStageChange: true,
       });
       return okResponse('Participant promoted to speaker.', updated);
     },
@@ -661,8 +700,26 @@ export function registerSessionRoutes(
         actorUserId: request.authUser!.userId,
         targetUserId: userId,
         nextRole: 'LISTENER',
+        preserveManagementOnStageChange: true,
       });
       return okResponse('Participant demoted to listener.', updated);
+    },
+  );
+
+  app.patch(
+    '/api/v1/sessions/:sessionId/participants/:userId/stage',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId, userId } = sessionUserParamSchema.parse(request.params);
+      const body = changeStagePositionBodySchema.parse(request.body);
+      const updated = await sessionsService.changeParticipantRole({
+        sessionId,
+        actorUserId: request.authUser!.userId,
+        targetUserId: userId,
+        nextRole: body.stagePosition === 'SPEAKER' ? 'SPEAKER' : 'LISTENER',
+        preserveManagementOnStageChange: true,
+      });
+      return okResponse('Participant stage position updated.', updated);
     },
   );
 
@@ -691,6 +748,19 @@ export function registerSessionRoutes(
         return sendCreated(reply, 'Message sent.', { message: res.message });
       }
       return okResponse('Message delivered (idempotent replay).', { message: res.message });
+    },
+  );
+
+  app.post(
+    '/api/v1/sessions/:sessionId/messages/clear',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { sessionId } = sessionIdParamSchema.parse(request.params);
+      const cleared = await sessionsService.clearChat({
+        sessionId,
+        actorUserId: request.authUser!.userId,
+      });
+      return okResponse('Room chat cleared successfully.', cleared);
     },
   );
 

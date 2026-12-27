@@ -84,6 +84,7 @@ export function createLiveKitAdapter(env: AppEnv): LiveKitAdapter {
         participantIdentity: identity,
         username: input.username,
         role: input.role,
+        stagePosition: input.stagePosition,
         ttlSeconds: input.ttlSeconds,
       });
       return token;
@@ -106,6 +107,7 @@ export function createLiveKitAdapter(env: AppEnv): LiveKitAdapter {
       if (!enabled) return;
       const grants = resolveVoiceRoleGrants(input.role, {
         moderatorCanPublish: env.MODERATOR_CAN_PUBLISH_AUDIO,
+        stagePosition: input.stagePosition,
       });
       try {
         const client = getRoomService();

@@ -1,8 +1,11 @@
 import type { RoomRole } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
 import type {
+  CoHostPermissions,
   FamilyRole,
   Room2Permission,
+  SessionManagementRole,
+  SessionStagePosition,
   SpaceRole,
   SpaceVisibility,
   VoiceSessionRole,
@@ -97,6 +100,7 @@ const SESSION_ROLE_PERMISSIONS: Record<VoiceSessionRole, readonly Room2Permissio
     'session.chat.view',
     'session.chat.send',
     'session.chat.moderate',
+    'session.chat.clear',
   ],
   CO_HOST: [
     'space.session.end',
@@ -171,17 +175,35 @@ export function resolveSpacePermissions(
 }
 
 export function resolveSessionPermissions(
-  sessionRole: VoiceSessionRole | null,
+  sessionRole: VoiceSessionRole | SessionManagementRole | null,
   spaceRole: SpaceRole | null = null,
-  options: { moderatorCanPublish?: boolean } = {},
+  options: {
+    moderatorCanPublish?: boolean;
+    stagePosition?: SessionStagePosition | null;
+    coHostPermissions?: Partial<CoHostPermissions> | null;
+  } = {},
 ): Room2Permission[] {
   const perms = new Set<Room2Permission>();
   if (sessionRole) {
-    for (const p of SESSION_ROLE_PERMISSIONS[sessionRole]) {
+    const mappedKey: VoiceSessionRole =
+      sessionRole === 'MEMBER'
+        ? options.stagePosition === 'SPEAKER'
+          ? 'SPEAKER'
+          : 'LISTENER'
+        : sessionRole;
+    for (const p of SESSION_ROLE_PERMISSIONS[mappedKey]) {
       perms.add(p);
     }
-    if (sessionRole === 'MODERATOR' && options.moderatorCanPublish === false) {
+    if (mappedKey === 'CO_HOST' && options.coHostPermissions?.canClearChat === true) {
+      perms.add('session.chat.clear');
+    }
+    if (mappedKey === 'MODERATOR' && options.moderatorCanPublish === false) {
       perms.add('session.speakers.request');
+    }
+    if (options.stagePosition === 'LISTENER') {
+      perms.add('session.speakers.request');
+    } else if (options.stagePosition === 'SPEAKER') {
+      perms.delete('session.speakers.request');
     }
   }
   if (spaceRole === 'OWNER' || spaceRole === 'ADMIN') {
@@ -194,12 +216,14 @@ export function resolveSessionPermissions(
 
 export function combineSpaceAndSessionPermissions(
   spaceRole: SpaceRole | null,
-  sessionRole: VoiceSessionRole | null,
+  sessionRole: VoiceSessionRole | SessionManagementRole | null,
   options: {
     visibility?: SpaceVisibility;
     isFamily?: boolean;
     allowGuestSessionJoin?: boolean;
     moderatorCanPublish?: boolean;
+    stagePosition?: SessionStagePosition | null;
+    coHostPermissions?: Partial<CoHostPermissions> | null;
   } = {},
 ): Room2Permission[] {
   const combined = new Set<Room2Permission>([
@@ -230,8 +254,14 @@ export function normalizeToSessionRole(role: RoomRole | VoiceSessionRole): Voice
 
 export function resolveSessionLiveKitGrants(
   role: RoomRole | VoiceSessionRole,
-  options: { moderatorCanPublish?: boolean } = {},
+  options: { moderatorCanPublish?: boolean; stagePosition?: SessionStagePosition | null } = {},
 ): VoiceCapabilityGrants {
+  if (options.stagePosition === 'LISTENER') {
+    return { canPublish: false, canSubscribe: true, canPublishData: false };
+  }
+  if (options.stagePosition === 'SPEAKER') {
+    return { canPublish: true, canSubscribe: true, canPublishData: true };
+  }
   const sessionRole = normalizeToSessionRole(role);
   switch (sessionRole) {
     case 'HOST':
@@ -256,10 +286,14 @@ export function hasSpacePermission(
 }
 
 export function hasSessionPermission(
-  sessionRole: VoiceSessionRole | null,
+  sessionRole: VoiceSessionRole | SessionManagementRole | null,
   spaceRole: SpaceRole | null,
   permission: Room2Permission,
-  options?: { moderatorCanPublish?: boolean },
+  options?: {
+    moderatorCanPublish?: boolean;
+    stagePosition?: SessionStagePosition | null;
+    coHostPermissions?: Partial<CoHostPermissions> | null;
+  },
 ): boolean {
   return resolveSessionPermissions(sessionRole, spaceRole, options).includes(permission);
 }
@@ -276,12 +310,17 @@ export function assertSpacePermission(
 }
 
 export function assertSessionPermission(
-  sessionRole: VoiceSessionRole | null,
+  sessionRole: VoiceSessionRole | SessionManagementRole | null,
   spaceRole: SpaceRole | null,
   permission: Room2Permission,
   forbiddenMessage = 'You do not have permission to perform this Voice Session action.',
+  options?: {
+    moderatorCanPublish?: boolean;
+    stagePosition?: SessionStagePosition | null;
+    coHostPermissions?: Partial<CoHostPermissions> | null;
+  },
 ): void {
-  if (!hasSessionPermission(sessionRole, spaceRole, permission)) {
+  if (!hasSessionPermission(sessionRole, spaceRole, permission, options)) {
     throw new AppError(403, 'FORBIDDEN', forbiddenMessage);
   }
 }
@@ -354,23 +393,26 @@ export function mapFamilyRoleToSpaceRole(role: FamilyRole): SpaceRole {
 }
 
 export function assertCanModerateSessionTarget(input: {
-  actorSessionRole: VoiceSessionRole | null;
+  actorSessionRole: VoiceSessionRole | SessionManagementRole | null;
   actorSpaceRole: SpaceRole | null;
   actorUserId: string;
   targetUserId: string;
-  targetSessionRole: VoiceSessionRole;
+  targetSessionRole: VoiceSessionRole | SessionManagementRole;
   targetSpaceRole?: SpaceRole | null;
   requiredPermission: Room2Permission;
   nextRole?: VoiceSessionRole;
 }): void {
   const isSelf = input.actorUserId === input.targetUserId;
   if (isSelf) {
-    const isSelfMute =
-      input.requiredPermission === 'session.participants.mute';
-    const isSelfDemote =
-      input.requiredPermission === 'session.speakers.demote' &&
-      input.actorSessionRole !== 'HOST';
-    if (!isSelfMute && !isSelfDemote) {
+    const isSelfMute = input.requiredPermission === 'session.participants.mute';
+    const isSelfDemote = input.requiredPermission === 'session.speakers.demote';
+    const isSelfSeatClaim =
+      input.requiredPermission === 'session.speakers.promote' &&
+      (input.actorSessionRole === 'HOST' ||
+        input.actorSessionRole === 'CO_HOST' ||
+        input.actorSpaceRole === 'OWNER' ||
+        input.actorSpaceRole === 'ADMIN');
+    if (!isSelfMute && !isSelfDemote && !isSelfSeatClaim) {
       throw new AppError(403, 'FORBIDDEN', 'You cannot perform that moderation action on yourself.');
     }
     return;
@@ -395,7 +437,11 @@ export function assertCanModerateSessionTarget(input: {
   }
 
   if (
-    (input.nextRole === 'CO_HOST' || input.targetSessionRole === 'CO_HOST') &&
+    (input.nextRole === 'CO_HOST' ||
+      (input.targetSessionRole === 'CO_HOST' &&
+        input.requiredPermission !== 'session.speakers.demote' &&
+        input.requiredPermission !== 'session.speakers.promote' &&
+        input.requiredPermission !== 'session.participants.mute')) &&
     input.actorSessionRole !== 'HOST' &&
     input.actorSpaceRole !== 'OWNER'
   ) {

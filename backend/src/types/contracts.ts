@@ -388,6 +388,7 @@ export const submitReportSchema = z.object({
 
 export interface UserSummary {
   id: string;
+  publicProfileId?: string;
   username: string;
   displayName: string;
   avatarId: AvatarId;
@@ -702,7 +703,7 @@ export interface RoomChatMessage {
 
 export interface DmThreadSummary {
   id: string;
-  peer: UserSummary;
+  peer: UserSummary & { isOnline?: boolean };
   lastMessageBody: string | null;
   lastMessageAt: string | null;
   unreadCount: number;

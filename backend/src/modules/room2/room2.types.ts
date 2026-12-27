@@ -32,6 +32,16 @@ export const ACTIVE_SESSION_STATUSES: readonly VoiceSessionStatus[] = [
 export const SESSION_ROLES = ['HOST', 'CO_HOST', 'MODERATOR', 'SPEAKER', 'LISTENER'] as const;
 export type VoiceSessionRole = (typeof SESSION_ROLES)[number];
 
+export const SESSION_MANAGEMENT_ROLES = ['HOST', 'CO_HOST', 'MODERATOR', 'MEMBER'] as const;
+export type SessionManagementRole = (typeof SESSION_MANAGEMENT_ROLES)[number];
+
+export const SESSION_STAGE_POSITIONS = ['SPEAKER', 'LISTENER'] as const;
+export type SessionStagePosition = (typeof SESSION_STAGE_POSITIONS)[number];
+
+export interface CoHostPermissions {
+  canClearChat: boolean;
+}
+
 export const SESSION_PARTICIPANT_STATUSES = [
   'PENDING',
   'JOINED',
@@ -89,6 +99,7 @@ export const ROOM2_PERMISSIONS = [
   'session.chat.view',
   'session.chat.send',
   'session.chat.moderate',
+  'session.chat.clear',
 ] as const;
 export type Room2Permission = (typeof ROOM2_PERMISSIONS)[number];
 
@@ -109,6 +120,7 @@ export const ROOM2_EVENT_NAMES = [
   'space.join_request.created',
   'space.join_request.approved',
   'space.join_request.rejected',
+  'space.follow.updated',
   'family.announcement.created',
   'session.created',
   'session.started',
@@ -135,6 +147,7 @@ export const ROOM2_EVENT_NAMES = [
   'session.participant.removed',
   'session.chat.message_created',
   'session.chat.message_deleted',
+  'session.chat.cleared',
   'session.gift.delivered',
   'session.background_changed',
   'session.participants_count_changed',
@@ -161,6 +174,7 @@ export interface SpaceSettings {
 
 export interface UserMiniProfile {
   id: string;
+  publicProfileId?: string;
   username: string;
   displayName: string;
   avatarId: AvatarId;
@@ -168,6 +182,7 @@ export interface UserMiniProfile {
 
 export interface SpaceSummary {
   id: string;
+  publicSpaceId?: string;
   legacyRoomId: string | null;
   name: string;
   description: string | null;
@@ -181,6 +196,8 @@ export interface SpaceSummary {
   status: SpaceStatus;
   owner: UserMiniProfile;
   memberCount: number;
+  followerCount?: number;
+  isFollowing?: boolean;
   hasActiveSession: boolean;
   activeSessionId: string | null;
   activeSessionParticipantCount: number;
@@ -250,6 +267,7 @@ export interface SpaceJoinRequestItem {
 export interface VoiceSessionSummary {
   id: string;
   spaceId: string;
+  publicSpaceId?: string;
   legacyRoomId: string | null;
   title: string | null;
   status: VoiceSessionStatus;
@@ -282,6 +300,8 @@ export interface SessionSeatItem {
   assignedAt: string | null;
   occupant?: UserMiniProfile & {
     role: VoiceSessionRole;
+    managementRole?: SessionManagementRole;
+    stagePosition?: SessionStagePosition;
     hostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
     isMuted: boolean;
   };
@@ -292,10 +312,14 @@ export interface SessionParticipantItem {
   sessionId: string;
   spaceId: string;
   userId: string;
+  publicProfileId?: string;
   username: string;
   displayName: string;
   avatarId: AvatarId;
   role: VoiceSessionRole;
+  managementRole?: SessionManagementRole;
+  stagePosition?: SessionStagePosition;
+  coHostPermissions?: CoHostPermissions;
   hostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
   isHost?: boolean;
   spaceRole: SpaceRole | null;
@@ -318,13 +342,20 @@ export interface VoiceSessionDetail extends VoiceSessionSummary {
   spaceVisibility: SpaceVisibility;
   spaceLevel?: number;
   spaceXpTotal?: number;
+  spaceFollowerCount?: number;
+  myIsFollowingSpace?: boolean;
   host: UserMiniProfile;
   myRole: VoiceSessionRole | null;
+  myManagementRole?: SessionManagementRole | null;
+  myStagePosition?: SessionStagePosition | null;
+  myCoHostPermissions?: CoHostPermissions | null;
   myHostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
   mySpaceRole: SpaceRole | null;
   mySeatNumber: number | null;
   myMuted: boolean;
   myStatus: SessionParticipantStatus | null;
+  chatClearVersion?: number;
+  chatClearedAt?: string | null;
   permissions: Room2Permission[];
   seats: SessionSeatItem[];
   participants: SessionParticipantItem[];

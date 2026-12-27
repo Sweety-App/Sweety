@@ -53,18 +53,40 @@ export interface DmRoutesDeps {
 }
 
 export function registerDmRoutes(app: FastifyInstance, deps: DmRoutesDeps): void {
-  const { pool, env, realtimeHub } = deps;
+  const { pool, env, realtimeHub, redis } = deps;
   const requireUserAuth = createRequireUserAuth(pool, env, deps.redis, deps.verifyFirebaseToken);
+
+  const resolvePeerOnline = async (userId: string): Promise<boolean> => {
+    try {
+      if (!redis.enabled || !redis.isReady()) return false;
+      const prefix = redis.keyPrefix || env.REDIS_KEY_PREFIX || 'tweo';
+      const val = await redis.get(`${prefix}:presence:user:${userId}`);
+      return val !== null;
+    } catch {
+      return false;
+    }
+  };
 
   app.get('/api/v1/dm/threads', { preHandler: requireUserAuth }, async (request) => {
     const query = dmThreadsQuerySchema.parse(request.query);
-    return listDmThreadsPage(pool, request.authUser!.userId, query);
+    const page = await listDmThreadsPage(pool, request.authUser!.userId, query);
+    const threads = await Promise.all(
+      page.threads.map(async (t) => ({
+        ...t,
+        peer: {
+          ...t.peer,
+          isOnline: await resolvePeerOnline(t.peer.id),
+        },
+      })),
+    );
+    return { threads, nextCursor: page.nextCursor };
   });
 
   app.post('/api/v1/dm/threads', { preHandler: requireUserAuth }, async (request, reply) => {
     const body = openDmThreadSchema.parse(request.body);
     const thread = await openOrGetDmThread(pool, request.authUser!.userId, body.recipientId);
-    return reply.code(200).send({ thread });
+    const isOnline = await resolvePeerOnline(thread.peer.id);
+    return reply.code(200).send({ thread: { ...thread, peer: { ...thread.peer, isOnline } } });
   });
 
   app.get(
@@ -73,7 +95,12 @@ export function registerDmRoutes(app: FastifyInstance, deps: DmRoutesDeps): void
     async (request) => {
       const { threadId } = threadIdParamSchema.parse(request.params);
       const query = messageHistoryQuerySchema.parse(request.query);
-      return listDmMessages(pool, threadId, request.authUser!.userId, query);
+      const res = await listDmMessages(pool, threadId, request.authUser!.userId, query);
+      const isOnline = await resolvePeerOnline(res.thread.peer.id);
+      return {
+        ...res,
+        thread: { ...res.thread, peer: { ...res.thread.peer, isOnline } },
+      };
     },
   );
 

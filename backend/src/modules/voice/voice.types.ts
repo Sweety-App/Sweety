@@ -1,5 +1,5 @@
 import type { RoomModerationAction, RoomRole } from '../../types/contracts.js';
-import type { VoiceSessionRole } from '../room2/room2.types.js';
+import type { SessionStagePosition, VoiceSessionRole } from '../room2/room2.types.js';
 import { resolveSessionLiveKitGrants } from '../room2/permissions.service.js';
 
 export const LIVEKIT_DEFAULT_TOKEN_TTL_SECONDS = 600;
@@ -14,11 +14,11 @@ export interface VoiceRoleGrants {
 
 /**
  * Authoritative stage-and-audience permission mapping delegated to the centralized permission policy.
- * Listeners are strictly receive-only (`canPublish: false`, `canPublishData: false`).
+ * Listeners (and management roles currently in Audience) are strictly receive-only.
  */
 export function resolveVoiceRoleGrants(
   role: RoomRole | VoiceSessionRole,
-  options: { moderatorCanPublish?: boolean } = {},
+  options: { moderatorCanPublish?: boolean; stagePosition?: SessionStagePosition | null } = {},
 ): VoiceRoleGrants {
   return resolveSessionLiveKitGrants(role, options);
 }
@@ -42,6 +42,7 @@ export interface SignParticipantTokenInput {
   userId?: string;
   username: string;
   role: RoomRole | VoiceSessionRole;
+  stagePosition?: SessionStagePosition | null;
   ttlSeconds?: number;
 }
 
@@ -57,6 +58,7 @@ export interface LiveKitAdapter {
     livekitRoomName: string;
     identity: string;
     role: RoomRole | VoiceSessionRole;
+    stagePosition?: SessionStagePosition | null;
   }): Promise<void>;
   muteParticipantAudio?(input: {
     livekitRoomName: string;

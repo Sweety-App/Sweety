@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { AppEnv } from '../../config/env.js';
 import { type SqlExecutor, query, withTransaction } from '../../database/connection/pool.js';
 import { getAuthUserCore, getUserFollowCounts } from '../../database/queries/users.queries.js';
+import { allocatePublicProfileIdTx } from '../../database/queries/public-id.queries.js';
 import type { RedisProvider } from '../../providers/redis.provider.js';
 import type { UserMe } from '../../types/contracts.js';
 import { AppError, mapPgError } from '../../utils/errors.js';
@@ -416,12 +417,19 @@ async function syncOrCreateFirebaseUserInTx(
     }
 
     isNewUser = true;
+    const publicProfileId = await allocatePublicProfileIdTx(client);
     const createdRes = await client.query<{ id: string }>(
       `INSERT INTO users
-         (firebase_uid, email, email_verified, auth_provider, profile_completed, last_login_at)
-       VALUES ($1, $2, $3, $4, FALSE, now())
+         (firebase_uid, email, email_verified, auth_provider, public_profile_id, profile_completed, last_login_at)
+       VALUES ($1, $2, $3, $4, $5, FALSE, now())
        RETURNING id`,
-      [identity.firebaseUid, normalizedEmail, identity.emailVerified, identity.provider],
+      [
+        identity.firebaseUid,
+        normalizedEmail,
+        identity.emailVerified,
+        identity.provider,
+        publicProfileId,
+      ],
     );
     userId = createdRes.rows[0]!.id;
 

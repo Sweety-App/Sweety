@@ -8,10 +8,12 @@ import {
   createSpace,
   createSpaceInvitation,
   createSpaceJoinRequest,
+  followSpaceTx,
   getSpaceDetail,
   joinSpace,
   leaveSpace,
   listSpaceActivity,
+  listSpaceFollowers,
   listSpaceInvitations,
   listSpaceJoinRequests,
   listSpaceMembers,
@@ -21,6 +23,7 @@ import {
   respondToSpaceInvitation,
   reviewSpaceJoinRequest,
   transferSpaceOwnership,
+  unfollowSpaceTx,
   updateSpace,
 } from '../../database/queries/spaces.queries.js';
 import { processRoom2OutboxEvents } from '../room2/outbox.service.js';
@@ -136,6 +139,30 @@ export class SpacesService {
     await this.deps.redisLayer.presence.touchSpacePresence(spaceId, userId);
     await this.flushOutbox();
     return detail;
+  }
+
+  async followSpace(spaceId: string, userId: string) {
+    const res = await followSpaceTx(this.deps.pool, spaceId, userId);
+    await this.flushOutbox();
+    return res;
+  }
+
+  async unfollowSpace(spaceId: string, userId: string) {
+    const res = await unfollowSpaceTx(this.deps.pool, spaceId, userId);
+    await this.flushOutbox();
+    return res;
+  }
+
+  async listFollowers(spaceId: string, viewerUserId: string, options?: { cursor?: string; limit?: number }) {
+    const res = await listSpaceFollowers(this.deps.pool, spaceId, viewerUserId, options);
+    const onlineIds = await this.deps.redisLayer.presence.getSpaceOnlineUserIds(spaceId).catch(() => new Set<string>());
+    return {
+      followers: res.followers.map((f) => ({
+        ...f,
+        isOnline: onlineIds.has(f.userId),
+      })),
+      nextCursor: res.nextCursor,
+    };
   }
 
   async leaveSpace(spaceId: string, userId: string) {

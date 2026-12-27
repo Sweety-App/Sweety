@@ -15,6 +15,7 @@ import {
   withTransaction,
 } from '../connection/pool.js';
 import { sha256Hex } from './auth.queries.js';
+import { allocatePublicSpaceIdTx } from './public-id.queries.js';
 import { generateRawInviteToken } from './room-invitations.queries.js';
 import { hasBlockedRelationship } from './room-helpers.js';
 import {
@@ -87,6 +88,7 @@ function normalizeSettings(raw: unknown, spaceType: SpaceType, visibility: Space
 
 interface SpaceRow {
   id: string;
+  public_space_id?: string | null;
   legacy_room_id: string | null;
   name: string;
   description: string | null;
@@ -99,6 +101,7 @@ interface SpaceRow {
   visibility: SpaceVisibility;
   status: SpaceStatus;
   owner_user_id: string;
+  owner_public_profile_id?: string | null;
   owner_username: string | null;
   owner_display_name: string;
   owner_avatar_id: string | null;
@@ -108,6 +111,8 @@ interface SpaceRow {
   default_host_leave_policy: HostLeavePolicy;
   settings: unknown;
   member_count: number;
+  follower_count?: number;
+  is_following?: boolean;
   xp_total?: string | number;
   level?: number;
   version: string | number;
@@ -122,6 +127,7 @@ interface SpaceRow {
 function toSpaceSummary(row: SpaceRow): SpaceSummary {
   return {
     id: row.id,
+    ...(row.public_space_id ? { publicSpaceId: row.public_space_id } : {}),
     legacyRoomId: row.legacy_room_id,
     name: row.name,
     description: row.description,
@@ -135,11 +141,14 @@ function toSpaceSummary(row: SpaceRow): SpaceSummary {
     status: row.status,
     owner: {
       id: row.owner_user_id,
+      ...(row.owner_public_profile_id ? { publicProfileId: row.owner_public_profile_id } : {}),
       username: row.owner_username ?? '',
       displayName: row.owner_display_name,
       avatarId: resolveAvatarId(row.owner_avatar_id),
     },
     memberCount: Number(row.member_count ?? 0),
+    ...(row.follower_count !== undefined ? { followerCount: Number(row.follower_count) } : {}),
+    ...(row.is_following !== undefined ? { isFollowing: Boolean(row.is_following) } : {}),
     hasActiveSession: Boolean(row.active_session_id),
     activeSessionId: row.active_session_id,
     activeSessionParticipantCount: Number(row.active_session_participant_count ?? 0),
@@ -202,22 +211,32 @@ export async function syncSpaceMemberCountTx(client: PoolClient, spaceId: string
   return res.rows[0]?.cnt ?? 0;
 }
 
+const PUBLIC_SPACE_ID_REGEX = /^28\d{7}$/;
+
 export async function getSpaceDetail(
   db: SqlExecutor,
   spaceId: string,
   viewerUserId: string,
 ): Promise<SpaceDetail | null> {
+  const byPublicCode = PUBLIC_SPACE_ID_REGEX.test(spaceId.trim());
+  const lookupCondition = byPublicCode ? `s.public_space_id = $1` : `s.id = $1`;
+  const lookupParam = byPublicCode ? spaceId.trim() : spaceId;
+
   const res = await db.query<SpaceRow>(
     `SELECT
-       s.id, s.legacy_room_id, s.name, s.description, s.category, s.language,
+       s.id, s.public_space_id, s.legacy_room_id, s.name, s.description, s.category, s.language,
        s.cover_image_id, s.cover_image_url, s.background_code, s.space_type, s.visibility, s.status,
        s.owner_user_id,
+       u.public_profile_id AS owner_public_profile_id,
        u.username AS owner_username,
        COALESCE(up.display_name, u.username, 'User') AS owner_display_name,
        up.avatar_id AS owner_avatar_id,
        s.allow_multiple_active_sessions,
        s.default_max_speakers, s.default_max_participants, s.default_host_leave_policy,
-       s.settings, s.member_count, s.xp_total, s.level, s.version, s.created_at, s.updated_at,
+       s.settings, s.member_count,
+       (SELECT COUNT(*)::INT FROM space_followers sf WHERE sf.space_id = s.id) AS follower_count,
+       EXISTS (SELECT 1 FROM space_followers sf WHERE sf.space_id = s.id AND sf.user_id = $2) AS is_following,
+       s.xp_total, s.level, s.version, s.created_at, s.updated_at,
        vs.id AS active_session_id,
        COALESCE(vs.participant_count, 0) AS active_session_participant_count,
        sm.role AS my_role,
@@ -235,13 +254,13 @@ export async function getSpaceDetail(
        ORDER BY vs_inner.created_at DESC
        LIMIT 1
      ) vs ON TRUE
-     WHERE s.id = $1`,
-    [spaceId, viewerUserId],
+     WHERE ${lookupCondition}`,
+    [lookupParam, viewerUserId],
   );
   const row = res.rows[0];
   if (!row) return null;
 
-  const memberCheck = await getSpaceMembershipRow(db, spaceId, viewerUserId);
+  const memberCheck = await getSpaceMembershipRow(db, row.id, viewerUserId);
   if (memberCheck.isBanned) {
     throw new AppError(403, 'SPACE_BANNED', 'You have been removed from this Space.');
   }
@@ -257,7 +276,7 @@ export async function getSpaceDetail(
       `SELECT id FROM space_invitations
        WHERE space_id = $1 AND invitee_user_id = $2 AND status = 'PENDING' AND expires_at > now()
        LIMIT 1`,
-      [spaceId, viewerUserId],
+      [row.id, viewerUserId],
     );
     if ((invRes.rowCount ?? 0) === 0) {
       throw new AppError(
@@ -386,15 +405,18 @@ export async function createSpace(pool: Pool, input: CreateSpaceInput): Promise<
         }
       }
 
+      const publicSpaceId = await allocatePublicSpaceIdTx(client, input.ownerUserId);
+
       const insRes = await client.query<{ id: string }>(
         `INSERT INTO spaces (
-           name, description, category, language, cover_image_id, cover_image_url,
+           public_space_id, name, description, category, language, cover_image_id, cover_image_url,
            space_type, visibility, status, owner_user_id,
            default_max_speakers, default_max_participants, default_host_leave_policy, settings
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'ACTIVE', $9, $10, $11, $12, $13::jsonb)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'ACTIVE', $10, $11, $12, $13, $14::jsonb)
          RETURNING id`,
         [
+          publicSpaceId,
           input.name.trim(),
           input.description ?? null,
           input.category ?? 'general',
@@ -2161,15 +2183,19 @@ export async function listSpacesForDiscovery(
 
   const res = await db.query<SpaceRow>(
     `SELECT
-       s.id, s.legacy_room_id, s.name, s.description, s.category, s.language,
+       s.id, s.public_space_id, s.legacy_room_id, s.name, s.description, s.category, s.language,
        s.cover_image_id, s.cover_image_url, s.background_code, s.space_type, s.visibility, s.status,
        s.owner_user_id,
+       u.public_profile_id AS owner_public_profile_id,
        u.username AS owner_username,
        COALESCE(up.display_name, u.username, 'User') AS owner_display_name,
        up.avatar_id AS owner_avatar_id,
        s.allow_multiple_active_sessions,
        s.default_max_speakers, s.default_max_participants, s.default_host_leave_policy,
-       s.settings, s.member_count, s.xp_total, s.level, s.version, s.created_at, s.updated_at,
+       s.settings, s.member_count,
+       (SELECT COUNT(*)::INT FROM space_followers sf WHERE sf.space_id = s.id) AS follower_count,
+       EXISTS (SELECT 1 FROM space_followers sf WHERE sf.space_id = s.id AND sf.user_id = $1) AS is_following,
+       s.xp_total, s.level, s.version, s.created_at, s.updated_at,
        vs.id AS active_session_id,
        COALESCE(vs.participant_count, 0) AS active_session_participant_count,
        sm.role AS my_role,
@@ -2200,5 +2226,238 @@ export async function listSpacesForDiscovery(
     spaces: rows.map(toSpaceSummary),
     nextCursor:
       hasMore && last ? encodeCursor({ ts: last.updated_at.toISOString(), id: last.id }) : null,
+  };
+}
+
+/**
+ * Independent permanent Space Following (`space_followers`).
+ * Does NOT grant Space membership roles, bypass private approval, or join voice sessions.
+ */
+export async function followSpaceTx(
+  pool: Pool,
+  spaceId: string,
+  userId: string,
+): Promise<{ spaceId: string; followerCount: number; isFollowing: boolean; activeSessionId: string | null }> {
+  return withTransaction(pool, async (client) => {
+    const spRes = await client.query<{
+      id: string;
+      status: SpaceStatus;
+      visibility: SpaceVisibility;
+      owner_user_id: string;
+    }>(
+      `SELECT id, status, visibility, owner_user_id FROM spaces WHERE id = $1 FOR UPDATE`,
+      [spaceId],
+    );
+    const sp = spRes.rows[0];
+    if (!sp) throw new AppError(404, 'SPACE_NOT_FOUND', 'Space not found.');
+    if (sp.status !== 'ACTIVE') {
+      throw new AppError(409, 'SPACE_NOT_ACTIVE', 'This Space is currently inactive.');
+    }
+
+    const userRes = await client.query<{ status: string }>(`SELECT status FROM users WHERE id = $1`, [userId]);
+    if (!userRes.rows[0] || userRes.rows[0].status !== 'active') {
+      throw new AppError(403, 'ACCOUNT_RESTRICTED', 'Your account cannot follow Spaces.');
+    }
+    if (await hasBlockedRelationship(client, userId, sp.owner_user_id)) {
+      throw new AppError(403, 'SPACE_BLOCKED', 'You cannot follow this Space.');
+    }
+
+    const member = await getSpaceMembershipRow(client, spaceId, userId);
+    if (member.isBanned) {
+      throw new AppError(403, 'SPACE_BANNED', 'You are banned from this Space.');
+    }
+    if (sp.visibility !== 'PUBLIC' && !member.role) {
+      const inv = await client.query<{ id: string }>(
+        `SELECT id FROM space_invitations
+         WHERE space_id = $1 AND invitee_user_id = $2 AND status = 'PENDING' AND expires_at > now() LIMIT 1`,
+        [spaceId, userId],
+      );
+      if ((inv.rowCount ?? 0) === 0) {
+        throw new AppError(403, 'PRIVATE_SPACE_FORBIDDEN', 'Only members or invitees can follow this private Space.');
+      }
+    }
+
+    const ins = await client.query(
+      `INSERT INTO space_followers (space_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [spaceId, userId],
+    );
+
+    const cntRes = await client.query<{ cnt: number }>(
+      `SELECT COUNT(*)::INT AS cnt FROM space_followers WHERE space_id = $1`,
+      [spaceId],
+    );
+    const followerCount = cntRes.rows[0]?.cnt ?? 0;
+
+    const sessRes = await client.query<{ id: string }>(
+      `SELECT id FROM voice_sessions
+       WHERE space_id = $1 AND status IN ('CREATED', 'OPEN', 'LIVE', 'EMPTY', 'SUSPENDED')
+       ORDER BY created_at DESC LIMIT 1`,
+      [spaceId],
+    );
+    const activeSessionId = sessRes.rows[0]?.id ?? null;
+
+    if ((ins.rowCount ?? 0) > 0) {
+      const version = await bumpSpaceVersionTx(client, spaceId);
+      const eventId = await recordSpaceEventTx(client, {
+        spaceId,
+        actorId: userId,
+        targetUserId: userId,
+        eventType: 'space.follow.updated',
+        spaceVersion: version,
+        metadata: { followerCount, isFollowing: true },
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SPACE',
+        aggregateId: spaceId,
+        spaceId,
+        sessionId: activeSessionId,
+        eventType: 'ws.space.follow.updated',
+        targetUserId: userId,
+        payload: {
+          eventId,
+          actorId: userId,
+          version,
+          spaceId,
+          userId,
+          followerCount,
+          isFollowing: true,
+        },
+      });
+    }
+
+    return { spaceId, followerCount, isFollowing: true, activeSessionId };
+  });
+}
+
+export async function unfollowSpaceTx(
+  pool: Pool,
+  spaceId: string,
+  userId: string,
+): Promise<{ spaceId: string; followerCount: number; isFollowing: boolean; activeSessionId: string | null }> {
+  return withTransaction(pool, async (client) => {
+    const spRes = await client.query<{ id: string }>(
+      `SELECT id FROM spaces WHERE id = $1 FOR UPDATE`,
+      [spaceId],
+    );
+    if (!spRes.rows[0]) throw new AppError(404, 'SPACE_NOT_FOUND', 'Space not found.');
+
+    const del = await client.query(
+      `DELETE FROM space_followers WHERE space_id = $1 AND user_id = $2`,
+      [spaceId, userId],
+    );
+    const cntRes = await client.query<{ cnt: number }>(
+      `SELECT COUNT(*)::INT AS cnt FROM space_followers WHERE space_id = $1`,
+      [spaceId],
+    );
+    const followerCount = cntRes.rows[0]?.cnt ?? 0;
+
+    const sessRes = await client.query<{ id: string }>(
+      `SELECT id FROM voice_sessions
+       WHERE space_id = $1 AND status IN ('CREATED', 'OPEN', 'LIVE', 'EMPTY', 'SUSPENDED')
+       ORDER BY created_at DESC LIMIT 1`,
+      [spaceId],
+    );
+    const activeSessionId = sessRes.rows[0]?.id ?? null;
+
+    if ((del.rowCount ?? 0) > 0) {
+      const version = await bumpSpaceVersionTx(client, spaceId);
+      const eventId = await recordSpaceEventTx(client, {
+        spaceId,
+        actorId: userId,
+        targetUserId: userId,
+        eventType: 'space.follow.updated',
+        spaceVersion: version,
+        metadata: { followerCount, isFollowing: false },
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SPACE',
+        aggregateId: spaceId,
+        spaceId,
+        sessionId: activeSessionId,
+        eventType: 'ws.space.follow.updated',
+        targetUserId: userId,
+        payload: {
+          eventId,
+          actorId: userId,
+          version,
+          spaceId,
+          userId,
+          followerCount,
+          isFollowing: false,
+        },
+      });
+    }
+
+    return { spaceId, followerCount, isFollowing: false, activeSessionId };
+  });
+}
+
+export async function listSpaceFollowers(
+  db: SqlExecutor,
+  spaceId: string,
+  viewerUserId: string,
+  options: { cursor?: string; limit?: number } = {},
+): Promise<{
+  followers: Array<{
+    id: string;
+    userId: string;
+    publicProfileId?: string;
+    username: string;
+    displayName: string;
+    avatarId: string;
+    level: number;
+    followedAt: string;
+  }>;
+  nextCursor: string | null;
+}> {
+  const detail = await getSpaceDetail(db, spaceId, viewerUserId);
+  if (!detail) throw new AppError(404, 'SPACE_NOT_FOUND', 'Space not found.');
+
+  const limit = clampPageLimit(options.limit, 25, 50);
+  const cursor = decodeCursor(options.cursor);
+  const params: unknown[] = [detail.id, limit + 1];
+  let cursorSql = '';
+  if (cursor) {
+    params.push(new Date(cursor.ts), cursor.id);
+    cursorSql = `AND (sf.created_at, sf.user_id) < ($3::timestamptz, $4::uuid)`;
+  }
+
+  const res = await db.query<{
+    user_id: string;
+    public_profile_id: string | null;
+    username: string | null;
+    display_name: string;
+    avatar_id: string | null;
+    xp_level: number;
+    created_at: Date;
+  }>(
+    `SELECT sf.user_id, u.public_profile_id, u.username,
+            COALESCE(up.display_name, u.username, 'User') AS display_name,
+            up.avatar_id, COALESCE(u.xp_level, 1) AS xp_level, sf.created_at
+     FROM space_followers sf
+     JOIN users u ON u.id = sf.user_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     WHERE sf.space_id = $1 AND u.status = 'active' ${cursorSql}
+     ORDER BY sf.created_at DESC, sf.user_id DESC
+     LIMIT $2`,
+    params,
+  );
+
+  const hasMore = res.rows.length > limit;
+  const rows = hasMore ? res.rows.slice(0, limit) : res.rows;
+  const last = rows[rows.length - 1];
+
+  return {
+    followers: rows.map((r) => ({
+      id: r.user_id,
+      userId: r.user_id,
+      ...(r.public_profile_id ? { publicProfileId: r.public_profile_id } : {}),
+      username: r.username ?? '',
+      displayName: r.display_name,
+      avatarId: resolveAvatarId(r.avatar_id),
+      level: Number(r.xp_level ?? 1),
+      followedAt: r.created_at.toISOString(),
+    })),
+    nextCursor: hasMore && last ? encodeCursor({ ts: last.created_at.toISOString(), id: last.user_id }) : null,
   };
 }

@@ -20,6 +20,18 @@ const spaceIdParamSchema = z.object({
   spaceId: z.string().uuid('Invalid Space ID.'),
 });
 
+const spaceLookupParamSchema = z.object({
+  spaceId: z
+    .string()
+    .trim()
+    .refine(
+      (val) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val) ||
+        /^28\d{7}$/.test(val),
+      'Invalid Space ID or public Space code.',
+    ),
+});
+
 const memberParamSchema = z.object({
   spaceId: z.string().uuid('Invalid Space ID.'),
   userId: z.string().uuid('Invalid user ID.'),
@@ -217,7 +229,7 @@ export function registerSpaceRoutes(
   });
 
   app.get('/api/v1/spaces/:spaceId', { preHandler: requireUserAuth }, async (request) => {
-    const { spaceId } = spaceIdParamSchema.parse(request.params);
+    const { spaceId } = spaceLookupParamSchema.parse(request.params);
     const space = await spacesService.getSpace(spaceId, request.authUser!.userId);
     if (!space) throw new AppError(404, 'SPACE_NOT_FOUND', 'Space not found.');
     return okResponse('Space loaded successfully.', { space });
@@ -262,6 +274,25 @@ export function registerSpaceRoutes(
     const { spaceId } = spaceIdParamSchema.parse(request.params);
     await spacesService.leaveSpace(spaceId, request.authUser!.userId);
     return okResponse('Left Space successfully.', { spaceId, left: true });
+  });
+
+  app.post('/api/v1/spaces/:spaceId/follow', { preHandler: requireUserAuth }, async (request) => {
+    const { spaceId } = spaceIdParamSchema.parse(request.params);
+    const res = await spacesService.followSpace(spaceId, request.authUser!.userId);
+    return okResponse('Following Space.', res);
+  });
+
+  app.delete('/api/v1/spaces/:spaceId/follow', { preHandler: requireUserAuth }, async (request) => {
+    const { spaceId } = spaceIdParamSchema.parse(request.params);
+    const res = await spacesService.unfollowSpace(spaceId, request.authUser!.userId);
+    return okResponse('Unfollowed Space.', res);
+  });
+
+  app.get('/api/v1/spaces/:spaceId/followers', { preHandler: requireUserAuth }, async (request) => {
+    const { spaceId } = spaceIdParamSchema.parse(request.params);
+    const q = activityQuerySchema.parse(request.query);
+    const result = await spacesService.listFollowers(spaceId, request.authUser!.userId, q);
+    return okResponse('Space followers loaded successfully.', result);
   });
 
   app.patch(

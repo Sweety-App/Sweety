@@ -4,6 +4,7 @@ import type { LiveKitAdapter } from '../../providers/livekit.provider.js';
 import type { HostLeavePolicy } from '../../types/contracts.js';
 import {
   authorizeSessionLiveKitMember,
+  clearSessionChatTx,
   confirmMicActivationXp,
   createSessionSpeakerRequest,
   deleteSessionMessage,
@@ -26,11 +27,12 @@ import {
   reviewSessionSpeakerRequest,
   setSessionParticipantMute,
   startVoiceSessionTx,
+  updateCoHostPermissionsTx,
 } from '../../database/queries/sessions.queries.js';
 import { resolveSessionPermissions } from '../room2/permissions.service.js';
 import { processRoom2OutboxEvents } from '../room2/outbox.service.js';
 import type { Room2RedisLayer } from '../room2/redis.services.js';
-import type { VoiceSessionRole } from '../room2/room2.types.js';
+import type { CoHostPermissions, VoiceSessionRole } from '../room2/room2.types.js';
 import { LIVEKIT_DEFAULT_TOKEN_TTL_SECONDS } from '../voice/voice.types.js';
 
 export interface SessionsServiceDeps {
@@ -272,7 +274,7 @@ export class SessionsService {
       );
 
       // 8b. Evaluate listener milestones once Redis presence has been updated
-      if (joined.role === 'LISTENER') {
+      if (joined.stagePosition === 'LISTENER' || joined.role === 'LISTENER') {
         const rawOnlineIds = this.deps.redisLayer.connection.isAvailable()
           ? await this.deps.redisLayer.sessionPresence.getSessionOnlineUserIds(joined.session.id)
           : null;
@@ -395,14 +397,17 @@ export class SessionsService {
           userId,
           username: claim.username,
           role: claim.role,
+          stagePosition: claim.stagePosition,
           ttlSeconds: effectiveTtl,
         }),
     );
 
     const expiresAt = new Date(Date.now() + effectiveTtl * 1000).toISOString();
 
-    const permissions = resolveSessionPermissions(claim.role, null, {
+    const permissions = resolveSessionPermissions(claim.managementRole, null, {
       moderatorCanPublish: this.deps.env.MODERATOR_CAN_PUBLISH_AUDIO,
+      stagePosition: claim.stagePosition,
+      coHostPermissions: claim.coHostPermissions,
     });
 
     console.info("[TOKEN PERFORMANCE COMPLETE]", {
@@ -420,6 +425,9 @@ export class SessionsService {
       sessionId: claim.sessionId,
       spaceId: claim.spaceId,
       role: claim.role,
+      managementRole: claim.managementRole,
+      stagePosition: claim.stagePosition,
+      coHostPermissions: claim.coHostPermissions,
       permissions,
       expiresInSeconds: effectiveTtl,
       expiresAt,
@@ -431,6 +439,9 @@ export class SessionsService {
     actorUserId: string;
     targetUserId: string;
     nextRole: VoiceSessionRole;
+    preserveManagementOnStageChange?: boolean;
+    stripManagementRole?: boolean;
+    coHostPermissions?: Partial<CoHostPermissions>;
   }) {
     const opKey = `session:${input.sessionId}:role:${input.targetUserId}:${Date.now()}`;
     const res = await this.deps.redisLayer.locks.withLock(`session:${input.sessionId}`, async () => {
@@ -445,6 +456,7 @@ export class SessionsService {
             livekitRoomName: updated.livekitRoomName,
             identity: updated.targetIdentity,
             role: updated.nextRole,
+            stagePosition: updated.nextStagePosition,
           });
           await this.deps.pool.query(
             `UPDATE outbox_events SET status = 'processed', processed_at = now(), attempts = attempts + 1
@@ -457,6 +469,8 @@ export class SessionsService {
             targetUserId: input.targetUserId,
             actorUserId: input.actorUserId,
             previousRole: updated.previousRole,
+            previousManagementRole: updated.previousManagementRole,
+            previousStagePosition: updated.previousStagePosition,
             previousMuted: updated.previousMuted,
             operationKey: opKey,
           });
@@ -467,8 +481,8 @@ export class SessionsService {
     });
 
     if (
-      res.previousRole === 'LISTENER' &&
-      res.nextRole === 'SPEAKER' &&
+      res.previousStagePosition === 'LISTENER' &&
+      res.nextStagePosition === 'SPEAKER' &&
       res.seatNumber !== null
     ) {
       await confirmMicActivationXp(this.deps.pool, {
@@ -484,11 +498,36 @@ export class SessionsService {
       spaceId: res.spaceId,
       userId: input.targetUserId,
       previousRole: res.previousRole,
+      previousManagementRole: res.previousManagementRole,
+      previousStagePosition: res.previousStagePosition,
       role: res.nextRole,
-      hostDesignation: hostDesignationForRole(res.nextRole),
+      managementRole: res.nextManagementRole,
+      stagePosition: res.nextStagePosition,
+      coHostPermissions: res.coHostPermissions,
+      hostDesignation: hostDesignationForRole(
+        res.nextManagementRole === 'HOST' ||
+          res.nextManagementRole === 'CO_HOST' ||
+          res.nextManagementRole === 'MODERATOR'
+          ? res.nextManagementRole
+          : res.nextRole,
+      ),
       seatNumber: res.seatNumber,
       version: res.version,
     };
+  }
+
+  async updateCoHostPermissions(input: {
+    sessionId: string;
+    actorUserId: string;
+    targetUserId: string;
+    canClearChat: boolean;
+  }) {
+    const res = await this.deps.redisLayer.locks.withLock(`session:${input.sessionId}`, async () =>
+      updateCoHostPermissionsTx(this.deps.pool, input),
+    );
+    await this.deps.redisLayer.sessionStateCache.invalidate(input.sessionId);
+    await this.flushOutbox();
+    return res;
   }
 
   async heartbeat(input: {
@@ -620,11 +659,18 @@ export class SessionsService {
       const reviewed = await reviewSessionSpeakerRequest(this.deps.pool, input);
       if (reviewed.approved && reviewed.targetIdentity && this.deps.livekitAdapter.enabled) {
         const opKey = `session_req:${input.requestId}:approve`;
+        const promotedRole: VoiceSessionRole =
+          reviewed.managementRole === 'HOST' ||
+          reviewed.managementRole === 'CO_HOST' ||
+          reviewed.managementRole === 'MODERATOR'
+            ? reviewed.managementRole
+            : 'SPEAKER';
         try {
           await this.deps.livekitAdapter.updateParticipantPermissions({
             livekitRoomName: reviewed.livekitRoomName,
             identity: reviewed.targetIdentity,
-            role: 'SPEAKER',
+            role: promotedRole,
+            stagePosition: 'SPEAKER',
           });
           await this.deps.pool.query(
             `UPDATE outbox_events SET status = 'processed', processed_at = now(), attempts = attempts + 1
@@ -636,7 +682,9 @@ export class SessionsService {
             sessionId: input.sessionId,
             targetUserId: reviewed.targetUserId,
             actorUserId: input.reviewerUserId,
-            previousRole: 'LISTENER',
+            previousRole: reviewed.previousRole ?? 'LISTENER',
+            previousManagementRole: reviewed.managementRole,
+            previousStagePosition: 'LISTENER',
             previousMuted: true,
             operationKey: opKey,
           });
@@ -723,6 +771,29 @@ export class SessionsService {
       messageId: deleted.messageId,
     });
     return deleted;
+  }
+
+  async clearChat(input: { sessionId: string; actorUserId: string }) {
+    const res = await this.deps.redisLayer.locks.withLock(`session:${input.sessionId}`, async () =>
+      clearSessionChatTx(this.deps.pool, input),
+    );
+    await this.deps.redisLayer.sessionStateCache.invalidate(input.sessionId);
+    await this.deps.redisLayer.events.publish({
+      event: 'session.chat.cleared',
+      spaceId: res.spaceId,
+      sessionId: input.sessionId,
+      actorId: input.actorUserId,
+      payload: {
+        type: 'ROOM_CHAT_CLEARED',
+        sessionId: res.sessionId,
+        spaceId: res.spaceId,
+        clearVersion: res.clearVersion,
+        clearedAt: res.clearedAt,
+        clearedByUserId: res.clearedByUserId,
+        clearedCount: res.clearedCount,
+      },
+    });
+    return res;
   }
 
   async listMySessions(userId: string, activeOnly: boolean, options?: { cursor?: string; limit?: number }) {

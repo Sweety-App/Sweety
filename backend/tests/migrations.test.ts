@@ -91,6 +91,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0020_hybrid_auth_and_device_sessions.sql',
       '0021_auth_session_event_types.sql',
       '0022_tweo_unified_hosts_xp_and_seats.sql',
+      '0023_live_room_2_0_upgrade.sql',
     ]);
     expect(firstRun.alreadyApplied).toEqual([]);
 
@@ -119,6 +120,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0020_hybrid_auth_and_device_sessions.sql',
       '0021_auth_session_event_types.sql',
       '0022_tweo_unified_hosts_xp_and_seats.sql',
+      '0023_live_room_2_0_upgrade.sql',
     ]);
 
     const tablesRes = await testPool.query<{ table_name: string }>(

@@ -26,6 +26,7 @@ import {
   assertSessionPermission,
   assertSpacePermission,
   combineSpaceAndSessionPermissions,
+  hasSessionPermission,
 } from '../../modules/room2/permissions.service.js';
 import { syncSpeakerSegmentStateTx, recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries.js';
 import { recordCloseFriendSignalTx } from '../../modules/social/close-friends.service.js';
@@ -35,11 +36,14 @@ import {
   reconcileListenerMilestonesTx,
 } from '../../modules/xp/xp.service.js';
 import type {
+  CoHostPermissions,
   SessionConnectionState,
+  SessionManagementRole,
   SessionParticipantItem,
   SessionParticipantStatus,
   SessionSeatItem,
   SessionSpeakerRequestItem,
+  SessionStagePosition,
   SpaceRole,
   SpaceStatus,
   SpaceType,
@@ -56,10 +60,27 @@ import {
   unlockedSeatsForLevel,
 } from '../../modules/room2/capacity.js';
 
-export function hostDesignationForRole(role: VoiceSessionRole | null | undefined): 'PRIMARY' | 'CO_HOST' | null {
+export function hostDesignationForRole(role: VoiceSessionRole | SessionManagementRole | null | undefined): 'PRIMARY' | 'CO_HOST' | null {
   if (role === 'HOST') return 'PRIMARY';
   if (role === 'CO_HOST') return 'CO_HOST';
   return null;
+}
+
+export function toCompatSessionRole(
+  managementRole: SessionManagementRole,
+  stagePosition: SessionStagePosition,
+): VoiceSessionRole {
+  if (managementRole === 'HOST') return 'HOST';
+  if (managementRole === 'CO_HOST') return 'CO_HOST';
+  if (managementRole === 'MODERATOR') return 'MODERATOR';
+  return stagePosition === 'SPEAKER' ? 'SPEAKER' : 'LISTENER';
+}
+
+export function parseCoHostPermissions(raw: unknown): CoHostPermissions {
+  if (raw && typeof raw === 'object' && 'canClearChat' in raw) {
+    return { canClearChat: Boolean((raw as { canClearChat?: unknown }).canClearChat) };
+  }
+  return { canClearChat: false };
 }
 
 const ACTIVE_SESSION_PREDICATE =
@@ -86,6 +107,7 @@ export function assertValidSessionTransition(from: VoiceSessionStatus, to: Voice
 interface SessionRow {
   id: string;
   space_id: string;
+  public_space_id?: string | null;
   legacy_room_id: string | null;
   title: string | null;
   status: VoiceSessionStatus;
@@ -99,6 +121,8 @@ interface SessionRow {
   background_code?: string;
   activity_type?: string;
   space_level?: number;
+  chat_clear_version?: number;
+  chat_cleared_at?: Date | null;
   version: string | number;
   started_at: Date | null;
   live_at: Date | null;
@@ -112,6 +136,7 @@ function toSessionSummary(r: SessionRow): VoiceSessionSummary {
   return {
     id: r.id,
     spaceId: r.space_id,
+    ...(r.public_space_id ? { publicSpaceId: r.public_space_id } : {}),
     legacyRoomId: r.legacy_room_id,
     title: r.title,
     status: r.status,
@@ -126,6 +151,7 @@ function toSessionSummary(r: SessionRow): VoiceSessionSummary {
     participantCount: r.participant_count,
     speakerCount: Number(r.speaker_count ?? 0),
     backgroundCode: r.background_code ?? 'bg_free_01',
+    ...(r.chat_clear_version !== undefined ? { chatClearVersion: Number(r.chat_clear_version) } : {}),
     version: Number(r.version ?? 1),
     startedAt: r.started_at ? r.started_at.toISOString() : null,
     liveAt: r.live_at ? r.live_at.toISOString() : null,
@@ -167,20 +193,27 @@ export async function getSessionDetail(
       space_owner_id: string;
       space_settings: Record<string, unknown> | null;
       space_xp_total?: string | number;
+      space_follower_count?: number;
+      my_is_following_space?: boolean;
+      host_public_profile_id?: string | null;
       host_username: string | null;
       host_display_name: string;
       host_avatar_id: string | null;
     }
   >(
-    `SELECT vs.id, vs.space_id, vs.legacy_room_id, vs.title, vs.status, vs.livekit_room_name,
+    `SELECT vs.id, vs.space_id, sp.public_space_id, vs.legacy_room_id, vs.title, vs.status, vs.livekit_room_name,
             vs.host_user_id, vs.started_by_user_id, vs.max_speakers, vs.max_participants,
             vs.host_leave_policy, vs.participant_count, vs.background_code, vs.activity_type,
+            vs.chat_clear_version, vs.chat_cleared_at,
             sp.level AS space_level, sp.xp_total AS space_xp_total,
+            (SELECT COUNT(*)::INT FROM space_followers sf WHERE sf.space_id = vs.space_id) AS space_follower_count,
+            EXISTS (SELECT 1 FROM space_followers sf WHERE sf.space_id = vs.space_id AND sf.user_id = $2) AS my_is_following_space,
             vs.version, vs.started_at, vs.live_at,
             vs.last_activity_at, vs.ended_at, vs.created_at,
             (SELECT COUNT(*)::INT FROM session_seats ss WHERE ss.session_id = vs.id AND ss.occupant_user_id IS NOT NULL) AS speaker_count,
             sp.name AS space_name, sp.space_type, sp.visibility AS space_visibility,
             sp.owner_user_id AS space_owner_id, sp.settings AS space_settings,
+            hu.public_profile_id AS host_public_profile_id,
             hu.username AS host_username,
             COALESCE(hup.display_name, hu.username, 'User') AS host_display_name,
             hup.avatar_id AS host_avatar_id
@@ -189,7 +222,7 @@ export async function getSessionDetail(
      JOIN users hu ON hu.id = vs.host_user_id
      LEFT JOIN user_profiles hup ON hup.user_id = hu.id
      WHERE vs.id = $1`,
-    [sessionId],
+    [sessionId, viewerUserId],
   );
   const s = sRes.rows[0];
   if (!s) return null;
@@ -203,7 +236,11 @@ export async function getSessionDetail(
       session_id: string;
       space_id: string;
       user_id: string;
+      public_profile_id: string | null;
       role: VoiceSessionRole;
+      management_role: SessionManagementRole;
+      stage_position: SessionStagePosition;
+      co_host_permissions: unknown;
       space_role: SpaceRole | null;
       status: SessionParticipantStatus;
       connection_state: SessionConnectionState;
@@ -219,7 +256,8 @@ export async function getSessionDetail(
       display_name: string;
       avatar_id: string | null;
     }>(
-      `SELECT sp.id, sp.session_id, sp.space_id, sp.user_id, sp.role,
+      `SELECT sp.id, sp.session_id, sp.space_id, sp.user_id, u.public_profile_id, sp.role,
+              sp.management_role, sp.stage_position, sp.co_host_permissions,
               sm.role AS space_role,
               sp.status, sp.connection_state, sp.livekit_identity,
               ss.seat_number, sp.is_muted, sp.is_backgrounded, sp.last_seen_at, sp.disconnected_at,
@@ -232,7 +270,8 @@ export async function getSessionDetail(
        LEFT JOIN session_seats ss ON ss.session_id = sp.session_id AND ss.occupant_user_id = sp.user_id
        WHERE sp.session_id = $1 AND ${ACTIVE_SESSION_SP_PREDICATE}
        ORDER BY
-         CASE sp.role WHEN 'HOST' THEN 1 WHEN 'CO_HOST' THEN 2 WHEN 'MODERATOR' THEN 3 WHEN 'SPEAKER' THEN 4 ELSE 5 END ASC,
+         CASE sp.management_role WHEN 'HOST' THEN 1 WHEN 'CO_HOST' THEN 2 WHEN 'MODERATOR' THEN 3 ELSE 4 END ASC,
+         CASE sp.stage_position WHEN 'SPEAKER' THEN 1 ELSE 2 END ASC,
          COALESCE(ss.seat_number, 99) ASC,
          sp.joined_at ASC`,
       [sessionId],
@@ -246,16 +285,19 @@ export async function getSessionDetail(
       occupant_participant_id: string | null;
       is_locked: boolean;
       assigned_at: Date | null;
+      public_profile_id: string | null;
       username: string | null;
       display_name: string | null;
       avatar_id: string | null;
       role: VoiceSessionRole | null;
+      management_role: SessionManagementRole | null;
+      stage_position: SessionStagePosition | null;
       is_muted: boolean | null;
     }>(
       `SELECT ss.id, ss.session_id, ss.seat_number, ss.occupant_user_id, ss.occupant_participant_id,
               ss.is_locked, ss.assigned_at,
-              u.username, COALESCE(up.display_name, u.username) AS display_name, up.avatar_id,
-              sp.role, sp.is_muted
+              u.public_profile_id, u.username, COALESCE(up.display_name, u.username) AS display_name, up.avatar_id,
+              sp.role, sp.management_role, sp.stage_position, sp.is_muted
        FROM session_seats ss
        LEFT JOIN users u ON u.id = ss.occupant_user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -283,17 +325,23 @@ export async function getSessionDetail(
 
   const participants: SessionParticipantItem[] = partsRes.rows.map((p) => {
     const online = onlineUserIds.size > 0 ? onlineUserIds.has(p.user_id) : p.status !== 'DISCONNECTED' && p.disconnected_at === null;
+    const mgmt = p.management_role ?? (p.role === 'HOST' || p.role === 'CO_HOST' || p.role === 'MODERATOR' ? p.role : 'MEMBER');
+    const stage = p.stage_position ?? (p.seat_number !== null || p.role === 'SPEAKER' ? 'SPEAKER' : 'LISTENER');
     return {
       id: p.id,
       sessionId: p.session_id,
       spaceId: p.space_id,
       userId: p.user_id,
+      ...(p.public_profile_id ? { publicProfileId: p.public_profile_id } : {}),
       username: p.username ?? '',
       displayName: p.display_name,
       avatarId: resolveAvatarId(p.avatar_id),
       role: p.role,
-      hostDesignation: hostDesignationForRole(p.role),
-      isHost: p.role === 'HOST' || p.role === 'CO_HOST',
+      managementRole: mgmt,
+      stagePosition: stage,
+      ...(mgmt === 'CO_HOST' ? { coHostPermissions: parseCoHostPermissions(p.co_host_permissions) } : {}),
+      hostDesignation: hostDesignationForRole(mgmt),
+      isHost: mgmt === 'HOST' || mgmt === 'CO_HOST',
       spaceRole: p.space_role,
       status: p.status,
       connectionState: p.connection_state,
@@ -321,11 +369,14 @@ export async function getSessionDetail(
       ? {
         occupant: {
           id: st.occupant_user_id,
+          ...(st.public_profile_id ? { publicProfileId: st.public_profile_id } : {}),
           username: st.username ?? '',
           displayName: st.display_name ?? st.username ?? 'Speaker',
           avatarId: resolveAvatarId(st.avatar_id),
           role: st.role,
-          hostDesignation: hostDesignationForRole(st.role),
+          ...(st.management_role ? { managementRole: st.management_role } : {}),
+          ...(st.stage_position ? { stagePosition: st.stage_position } : {}),
+          hostDesignation: hostDesignationForRole(st.management_role ?? st.role),
           isMuted: Boolean(st.is_muted),
         },
       }
@@ -337,6 +388,20 @@ export async function getSessionDetail(
       ? s.space_settings.allowGuestSessionJoin
       : s.space_type === 'PUBLIC_PARTY';
 
+  const myManagementRole: SessionManagementRole | null = meActive
+    ? (meActive.management_role ??
+      (meActive.role === 'HOST' || meActive.role === 'CO_HOST' || meActive.role === 'MODERATOR'
+        ? meActive.role
+        : 'MEMBER'))
+    : null;
+  const myStagePosition: SessionStagePosition | null = meActive
+    ? (meActive.stage_position ??
+      (meActive.seat_number !== null || meActive.role === 'SPEAKER' ? 'SPEAKER' : 'LISTENER'))
+    : null;
+  const myCoHostPerms = meActive && myManagementRole === 'CO_HOST'
+    ? parseCoHostPermissions(meActive.co_host_permissions)
+    : null;
+
   return {
     ...toSessionSummary(s),
     spaceName: s.space_name,
@@ -344,23 +409,36 @@ export async function getSessionDetail(
     spaceVisibility: s.space_visibility,
     spaceLevel: Number(s.space_level ?? 1),
     spaceXpTotal: Number(s.space_xp_total ?? 0),
+    spaceFollowerCount: Number(s.space_follower_count ?? 0),
+    myIsFollowingSpace: Boolean(s.my_is_following_space),
     host: {
       id: s.host_user_id,
+      ...(s.host_public_profile_id ? { publicProfileId: s.host_public_profile_id } : {}),
       username: s.host_username ?? '',
       displayName: s.host_display_name,
       avatarId: resolveAvatarId(s.host_avatar_id),
     },
     myRole: meActive?.role ?? null,
-    myHostDesignation: hostDesignationForRole(meActive?.role ?? null),
+    myManagementRole,
+    myStagePosition,
+    ...(myCoHostPerms ? { myCoHostPermissions: myCoHostPerms } : {}),
+    myHostDesignation: hostDesignationForRole(myManagementRole),
     mySpaceRole: spaceMembership.role,
     mySeatNumber: meActive?.seat_number ?? null,
     myMuted: meActive?.is_muted ?? true,
     myStatus: meActive?.status ?? null,
-    permissions: combineSpaceAndSessionPermissions(spaceMembership.role, meActive?.role ?? null, {
-      visibility: s.space_visibility,
-      isFamily: s.space_type === 'FAMILY',
-      allowGuestSessionJoin,
-    }),
+    chatClearedAt: s.chat_cleared_at ? s.chat_cleared_at.toISOString() : null,
+    permissions: combineSpaceAndSessionPermissions(
+      spaceMembership.role,
+      myManagementRole ?? meActive?.role ?? null,
+      {
+        visibility: s.space_visibility,
+        isFamily: s.space_type === 'FAMILY',
+        allowGuestSessionJoin,
+        stagePosition: myStagePosition,
+        coHostPermissions: myCoHostPerms,
+      },
+    ),
     seats,
     participants,
   };
@@ -474,10 +552,10 @@ export async function startVoiceSessionTx(
       const lkIdentity = generateOpaqueParticipantIdentity();
       const partRes = await client.query<{ id: string }>(
         `INSERT INTO session_participants (
-           session_id, space_id, user_id, role, status, connection_state,
+           session_id, space_id, user_id, role, management_role, stage_position, status, connection_state,
            livekit_identity, is_muted, last_seen_at
          )
-         VALUES ($1, $2, $3, 'HOST', 'JOINED', 'CONNECTED', $4, FALSE, now())
+         VALUES ($1, $2, $3, 'HOST', 'HOST', 'SPEAKER', 'JOINED', 'CONNECTED', $4, FALSE, now())
          RETURNING id`,
         [sessionId, input.spaceId, input.starterUserId, lkIdentity],
       );
@@ -496,10 +574,17 @@ export async function startVoiceSessionTx(
         payload: { source: 'session_started', sessionId },
       });
 
+      // Claim the first available unlocked seat without reserving any permanent Host slot
       await client.query(
         `UPDATE session_seats
          SET occupant_user_id = $2, occupant_participant_id = $3, assigned_at = now(), updated_at = now()
-         WHERE session_id = $1 AND seat_number = 0`,
+         WHERE id = (
+           SELECT id FROM session_seats
+           WHERE session_id = $1 AND occupant_user_id IS NULL AND is_locked = FALSE
+           ORDER BY seat_number ASC
+           LIMIT 1
+           FOR UPDATE SKIP LOCKED
+         )`,
         [sessionId, input.starterUserId, hostPartId],
       );
 
@@ -662,9 +747,13 @@ export async function joinVoiceSession(
   session: VoiceSessionDetail;
   participantIdentity: string;
   role: VoiceSessionRole;
+  managementRole: SessionManagementRole;
+  stagePosition: SessionStagePosition;
 }> {
   let participantIdentity = '';
   let assignedRole: VoiceSessionRole = 'LISTENER';
+  let assignedManagementRole: SessionManagementRole = 'MEMBER';
+  let assignedStagePosition: SessionStagePosition = 'LISTENER';
 
   try {
     await withTransaction(pool, async (client) => {
@@ -675,6 +764,7 @@ export async function joinVoiceSession(
         status: VoiceSessionStatus;
         host_user_id: string;
         max_participants: number;
+        max_speakers: number;
         livekit_room_name: string;
         space_status: SpaceStatus;
         space_type: SpaceType;
@@ -688,6 +778,7 @@ export async function joinVoiceSession(
            vs.status,
            vs.host_user_id,
            vs.max_participants,
+           vs.max_speakers,
            vs.livekit_room_name,
            sp.status AS space_status,
            sp.space_type,
@@ -852,6 +943,8 @@ export async function joinVoiceSession(
       const existingPart = await client.query<{
         id: string;
         role: VoiceSessionRole;
+        management_role: SessionManagementRole;
+        stage_position: SessionStagePosition;
         livekit_identity: string;
       }>(
         `UPDATE session_participants
@@ -867,7 +960,7 @@ export async function joinVoiceSession(
          WHERE session_id = $1
            AND user_id = $2
            AND ${ACTIVE_SESSION_PREDICATE}
-         RETURNING id, role, livekit_identity`,
+         RETURNING id, role, management_role, stage_position, livekit_identity`,
         [sessionId, userId],
       );
 
@@ -876,6 +969,8 @@ export async function joinVoiceSession(
 
         participantIdentity = prev.livekit_identity;
         assignedRole = prev.role;
+        assignedManagementRole = prev.management_role ?? (prev.role === 'HOST' || prev.role === 'CO_HOST' || prev.role === 'MODERATOR' ? prev.role : 'MEMBER');
+        assignedStagePosition = prev.stage_position ?? (prev.role === 'LISTENER' ? 'LISTENER' : 'SPEAKER');
 
         if (
           sess.status === 'EMPTY' ||
@@ -917,11 +1012,32 @@ export async function joinVoiceSession(
         );
       }
 
-      // 6. Assign participant role and generate LiveKit identity.
-      assignedRole =
-        sess.host_user_id === userId ? 'HOST' : 'LISTENER';
-
+      // 6. Assign management authority and check ordinary speaker-seat availability.
+      const isHostJoiner = sess.host_user_id === userId;
+      assignedManagementRole = isHostJoiner ? 'HOST' : 'MEMBER';
+      assignedRole = isHostJoiner ? 'HOST' : 'LISTENER';
       participantIdentity = generateOpaqueParticipantIdentity();
+
+      let claimedSeat: { id: string; seat_number: number } | null = null;
+      if (isHostJoiner) {
+        const freeSeat = await client.query<{ id: string; seat_number: number }>(
+          `SELECT id, seat_number
+           FROM session_seats
+           WHERE session_id = $1
+             AND seat_number < $2
+             AND occupant_user_id IS NULL
+             AND is_locked = FALSE
+           ORDER BY seat_number ASC
+           LIMIT 1
+           FOR UPDATE SKIP LOCKED`,
+          [sessionId, sess.max_speakers],
+        );
+        claimedSeat = freeSeat.rows[0] ?? null;
+      }
+
+      // If all unlocked speaker seats are full, even HOST enters in Audience without stealing a seat.
+      assignedStagePosition = claimedSeat ? 'SPEAKER' : 'LISTENER';
+      const initialMuted = !claimedSeat;
 
       // 7. Insert new participant.
       const partRes = await client.query<{ id: string }>(
@@ -930,6 +1046,8 @@ export async function joinVoiceSession(
            space_id,
            user_id,
            role,
+           management_role,
+           stage_position,
            status,
            connection_state,
            livekit_identity,
@@ -941,10 +1059,12 @@ export async function joinVoiceSession(
            $2,
            $3,
            $4,
-           'JOINED',
-           'CONNECTED',
            $5,
            $6,
+           'JOINED',
+           'CONNECTED',
+           $7,
+           $8,
            now()
          )
          RETURNING id`,
@@ -953,15 +1073,17 @@ export async function joinVoiceSession(
           sess.space_id,
           userId,
           assignedRole,
+          assignedManagementRole,
+          assignedStagePosition,
           participantIdentity,
-          assignedRole === 'LISTENER',
+          initialMuted,
         ],
       );
 
       const partId = partRes.rows[0]!.id;
 
-      // 8. Assign host seat when applicable (Hosts always occupy an unlocked microphone seat).
-      if (assignedRole === 'HOST') {
+      // 8. Occupy the unified seat if one was available.
+      if (claimedSeat) {
         await client.query(
           `UPDATE session_seats
            SET
@@ -969,16 +1091,13 @@ export async function joinVoiceSession(
              occupant_participant_id = $3,
              assigned_at = now(),
              updated_at = now()
-           WHERE session_id = $1
-             AND seat_number = 0
-             AND occupant_user_id IS NULL
-             AND is_locked = FALSE`,
-          [sessionId, userId, partId],
+           WHERE id = $1`,
+          [claimedSeat.id, userId, partId],
         );
         await syncSpeakerSegmentStateTx(client, {
           sessionId,
           userId,
-          role: 'HOST',
+          role: assignedRole,
           shouldCountActiveSpeaker: true,
         });
       } else {
@@ -1152,6 +1271,8 @@ export async function joinVoiceSession(
     session: detail,
     participantIdentity,
     role: assignedRole,
+    managementRole: assignedManagementRole,
+    stagePosition: assignedStagePosition,
   };
 }
 
@@ -1205,9 +1326,11 @@ export async function leaveVoiceSession(
     const partRes = await client.query<{
       id: string;
       role: VoiceSessionRole;
+      management_role: SessionManagementRole;
+      stage_position: SessionStagePosition;
       livekit_identity: string;
     }>(
-      `SELECT id, role, livekit_identity
+      `SELECT id, role, management_role, stage_position, livekit_identity
        FROM session_participants
        WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}
        FOR UPDATE`,
@@ -1262,21 +1385,22 @@ export async function leaveVoiceSession(
     let newHostUserId: string | null = null;
     let newHostIdentity: string | null = null;
 
-    const wasHost = part.role === 'HOST' || sess.host_user_id === userId;
+    const wasHost = part.management_role === 'HOST' || part.role === 'HOST' || sess.host_user_id === userId;
     let endedReason = 'host_left';
     if (wasHost && sess.host_leave_policy === 'transfer') {
       // Strictly elect an eligible active JOINED CO_HOST; never promote an ordinary Listener or Speaker.
       const successorRes = await client.query<{
         id: string;
         user_id: string;
+        stage_position: SessionStagePosition;
         livekit_identity: string;
       }>(
-        `SELECT id, user_id, livekit_identity
+        `SELECT id, user_id, stage_position, livekit_identity
          FROM session_participants
          WHERE session_id = $1
            AND status = 'JOINED'
            AND left_at IS NULL
-           AND role = 'CO_HOST'
+           AND management_role = 'CO_HOST'
          ORDER BY joined_at ASC
          LIMIT 1
          FOR UPDATE`,
@@ -1288,7 +1412,7 @@ export async function leaveVoiceSession(
         newHostIdentity = nextHost.livekit_identity;
         await client.query(
           `UPDATE session_participants
-           SET role = 'HOST', is_muted = FALSE, role_updated_at = now(), role_updated_by = $2, updated_at = now()
+           SET role = 'HOST', management_role = 'HOST', role_updated_at = now(), role_updated_by = $2, updated_at = now()
            WHERE id = $1`,
           [nextHost.id, userId],
         );
@@ -1296,25 +1420,7 @@ export async function leaveVoiceSession(
           `UPDATE voice_sessions SET host_user_id = $2, updated_at = now() WHERE id = $1`,
           [sessionId, nextHost.user_id],
         );
-        // Reuse the co-host's existing Host seat (never duplicate seats).
-        const heldSeat = await client.query<{ id: string }>(
-          `SELECT id FROM session_seats WHERE session_id = $1 AND occupant_user_id = $2`,
-          [sessionId, nextHost.user_id],
-        );
-        if ((heldSeat.rowCount ?? 0) === 0) {
-          await client.query(
-            `UPDATE session_seats
-             SET occupant_user_id = $2, occupant_participant_id = $3, assigned_at = now(), updated_at = now()
-             WHERE id = (
-               SELECT id FROM session_seats
-               WHERE session_id = $1 AND occupant_user_id IS NULL AND is_locked = FALSE
-               ORDER BY seat_number ASC
-               LIMIT 1
-               FOR UPDATE SKIP LOCKED
-             )`,
-            [sessionId, nextHost.user_id, nextHost.id],
-          );
-        }
+        // Preserve the co-host's existing stage position & seat without displacing any other speaker.
         await enqueueRoom2OutboxTx(client, {
           aggregateType: 'SESSION',
           aggregateId: sessionId,
@@ -1327,6 +1433,7 @@ export async function leaveVoiceSession(
             livekitRoomName: sess.livekit_room_name,
             identity: nextHost.livekit_identity,
             role: 'HOST',
+            stagePosition: nextHost.stage_position,
           },
         });
       } else {
@@ -1638,6 +1745,9 @@ export async function authorizeSessionLiveKitMember(
   participantIdentity: string;
   username: string;
   role: VoiceSessionRole;
+  managementRole: SessionManagementRole;
+  stagePosition: SessionStagePosition;
+  coHostPermissions: CoHostPermissions;
 }> {
   const res = await db.query<{
     session_id: string;
@@ -1649,10 +1759,14 @@ export async function authorizeSessionLiveKitMember(
     username: string | null;
     user_status: string;
     role: VoiceSessionRole;
+    management_role: SessionManagementRole | null;
+    stage_position: SessionStagePosition | null;
+    co_host_permissions: unknown;
   }>(
     `SELECT vs.id AS session_id, vs.space_id, vs.status AS session_status,
             s.status AS space_status, vs.livekit_room_name,
-            sp.livekit_identity, u.username, u.status AS user_status, sp.role
+            sp.livekit_identity, u.username, u.status AS user_status,
+            sp.role, sp.management_role, sp.stage_position, sp.co_host_permissions
      FROM voice_sessions vs
      JOIN spaces s ON s.id = vs.space_id
      JOIN users u ON u.id = $2
@@ -1684,6 +1798,12 @@ export async function authorizeSessionLiveKitMember(
     throw new AppError(403, 'NOT_SESSION_PARTICIPANT', 'Join the voice session before requesting an audio token.');
   }
 
+  const managementRole: SessionManagementRole =
+    row.management_role ??
+    (row.role === 'HOST' || row.role === 'CO_HOST' || row.role === 'MODERATOR' ? row.role : 'MEMBER');
+  const stagePosition: SessionStagePosition =
+    row.stage_position ?? (row.role === 'LISTENER' ? 'LISTENER' : 'SPEAKER');
+
   return {
     sessionId: row.session_id,
     spaceId: row.space_id,
@@ -1691,6 +1811,9 @@ export async function authorizeSessionLiveKitMember(
     participantIdentity: row.livekit_identity,
     username: row.username ?? 'user',
     role: row.role,
+    managementRole,
+    stagePosition,
+    coHostPermissions: parseCoHostPermissions(row.co_host_permissions),
   };
 }
 
@@ -1701,6 +1824,9 @@ export async function mutateSessionParticipantRoleTx(
     actorUserId: string;
     targetUserId: string;
     nextRole: VoiceSessionRole;
+    preserveManagementOnStageChange?: boolean;
+    stripManagementRole?: boolean;
+    coHostPermissions?: Partial<CoHostPermissions>;
     operationKey?: string;
   },
 ): Promise<{
@@ -1709,9 +1835,14 @@ export async function mutateSessionParticipantRoleTx(
   livekitRoomName: string;
   targetIdentity: string;
   previousRole: VoiceSessionRole;
+  previousManagementRole: SessionManagementRole;
+  previousStagePosition: SessionStagePosition;
   previousMuted: boolean;
   previousSeatNumber: number | null;
   nextRole: VoiceSessionRole;
+  nextManagementRole: SessionManagementRole;
+  nextStagePosition: SessionStagePosition;
+  coHostPermissions: CoHostPermissions;
   seatNumber: number | null;
   version: number;
 }> {
@@ -1734,18 +1865,24 @@ export async function mutateSessionParticipantRoleTx(
     }
 
     const actorSpace = await getSpaceMembershipRow(client, sess.space_id, input.actorUserId);
-    const actorPart = await client.query<{ role: VoiceSessionRole }>(
-      `SELECT role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+    const actorPart = await client.query<{
+      role: VoiceSessionRole;
+      management_role: SessionManagementRole;
+    }>(
+      `SELECT role, management_role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
       [input.sessionId, input.actorUserId],
     );
     const targetPart = await client.query<{
       id: string;
       role: VoiceSessionRole;
+      management_role: SessionManagementRole;
+      stage_position: SessionStagePosition;
+      co_host_permissions: unknown;
       status: SessionParticipantStatus;
       is_muted: boolean;
       livekit_identity: string;
     }>(
-      `SELECT id, role, status, is_muted, livekit_identity
+      `SELECT id, role, management_role, stage_position, co_host_permissions, status, is_muted, livekit_identity
        FROM session_participants
        WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}
        FOR UPDATE`,
@@ -1756,11 +1893,27 @@ export async function mutateSessionParticipantRoleTx(
       throw new AppError(404, 'PARTICIPANT_NOT_FOUND', 'Target user is not active in this session.');
     }
 
+    const actorMgmt =
+      actorPart.rows[0]?.management_role ??
+      (actorPart.rows[0]?.role === 'HOST' || actorPart.rows[0]?.role === 'CO_HOST' || actorPart.rows[0]?.role === 'MODERATOR'
+        ? actorPart.rows[0].role
+        : actorPart.rows[0]?.role ?? null);
+    const targetMgmt: SessionManagementRole =
+      target.management_role ??
+      (target.role === 'HOST' || target.role === 'CO_HOST' || target.role === 'MODERATOR'
+        ? target.role
+        : 'MEMBER');
+    const targetStage: SessionStagePosition =
+      target.stage_position ?? (target.role === 'LISTENER' ? 'LISTENER' : 'SPEAKER');
+    const existingCoHostPerms = parseCoHostPermissions(target.co_host_permissions);
+
     const requiredPermission =
       input.nextRole === 'SPEAKER'
         ? 'session.speakers.promote'
         : input.nextRole === 'LISTENER'
-          ? 'session.speakers.demote'
+          ? input.stripManagementRole
+            ? 'session.co_hosts.manage'
+            : 'session.speakers.demote'
           : input.nextRole === 'CO_HOST'
             ? 'session.co_hosts.manage'
             : input.nextRole === 'HOST'
@@ -1768,53 +1921,14 @@ export async function mutateSessionParticipantRoleTx(
               : 'session.participants.change_role';
 
     assertCanModerateSessionTarget({
-      actorSessionRole: actorPart.rows[0]?.role ?? null,
+      actorSessionRole: actorMgmt,
       actorSpaceRole: actorSpace.role,
       actorUserId: input.actorUserId,
       targetUserId: input.targetUserId,
-      targetSessionRole: target.role,
+      targetSessionRole: targetMgmt,
       requiredPermission,
       nextRole: input.nextRole,
     });
-
-    if (input.nextRole === 'HOST') {
-      if (target.role !== 'CO_HOST' || target.status !== 'JOINED') {
-        throw new AppError(
-          409,
-          'TARGET_MUST_BE_CO_HOST',
-          'Primary host ownership can only be transferred to an active co-host.',
-        );
-      }
-      // Demote current primary HOST to CO_HOST cleanly first (stays in existing Host seat)
-      await client.query(
-        `UPDATE session_participants
-         SET role = 'CO_HOST', role_updated_at = now(), role_updated_by = $2, updated_at = now()
-         WHERE session_id = $1 AND role = 'HOST' AND ${ACTIVE_SESSION_PREDICATE}`,
-        [input.sessionId, input.actorUserId],
-      );
-      await client.query(
-        `UPDATE voice_sessions SET host_user_id = $2, updated_at = now() WHERE id = $1`,
-        [input.sessionId, input.targetUserId],
-      );
-    }
-
-    if (input.nextRole === 'CO_HOST' && target.role !== 'HOST' && target.role !== 'CO_HOST') {
-      const hostCntRes = await client.query<{ cnt: number }>(
-        `SELECT COUNT(*)::INT AS cnt
-         FROM session_participants
-         WHERE session_id = $1
-           AND role IN ('HOST', 'CO_HOST')
-           AND ${ACTIVE_SESSION_PREDICATE}`,
-        [input.sessionId],
-      );
-      if ((hostCntRes.rows[0]?.cnt ?? 0) >= MAX_SESSION_HOSTS) {
-        throw new AppError(
-          409,
-          'MAX_HOSTS_REACHED',
-          `Maximum ${MAX_SESSION_HOSTS} concurrent hosts (1 primary host and 3 co-hosts) are allowed.`,
-        );
-      }
-    }
 
     const prevSeatRes = await client.query<{ seat_number: number }>(
       `SELECT seat_number FROM session_seats WHERE session_id = $1 AND occupant_user_id = $2`,
@@ -1822,15 +1936,62 @@ export async function mutateSessionParticipantRoleTx(
     );
     const previousSeatNumber = prevSeatRes.rows[0]?.seat_number ?? null;
 
-    let seatNumber: number | null = null;
-    if (input.nextRole === 'LISTENER') {
+    let nextManagementRole: SessionManagementRole = targetMgmt;
+    let nextStagePosition: SessionStagePosition = targetStage;
+    let nextCoHostPerms: CoHostPermissions = existingCoHostPerms;
+    let seatNumber: number | null = previousSeatNumber;
+    let nextMuted = target.is_muted;
+
+    if (input.nextRole === 'HOST') {
+      if (targetMgmt !== 'CO_HOST' || target.status !== 'JOINED') {
+        throw new AppError(
+          409,
+          'TARGET_MUST_BE_CO_HOST',
+          'Primary host ownership can only be transferred to an active co-host.',
+        );
+      }
+      // Demote current primary HOST to CO_HOST while keeping their existing stage position and seat untouched.
       await client.query(
-        `UPDATE session_seats
-         SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
-         WHERE session_id = $1 AND occupant_user_id = $2`,
+        `UPDATE session_participants
+         SET role = 'CO_HOST', management_role = 'CO_HOST', role_updated_at = now(), role_updated_by = $2, updated_at = now()
+         WHERE session_id = $1 AND management_role = 'HOST' AND ${ACTIVE_SESSION_PREDICATE}`,
+        [input.sessionId, input.actorUserId],
+      );
+      await client.query(
+        `UPDATE voice_sessions SET host_user_id = $2, updated_at = now() WHERE id = $1`,
         [input.sessionId, input.targetUserId],
       );
-    } else if (input.nextRole === 'SPEAKER' || input.nextRole === 'HOST' || input.nextRole === 'CO_HOST') {
+      nextManagementRole = 'HOST';
+      nextCoHostPerms = { canClearChat: true };
+    } else if (input.nextRole === 'CO_HOST') {
+      if (targetMgmt !== 'HOST' && targetMgmt !== 'CO_HOST') {
+        const hostCntRes = await client.query<{ cnt: number }>(
+          `SELECT COUNT(*)::INT AS cnt
+           FROM session_participants
+           WHERE session_id = $1
+             AND management_role IN ('HOST', 'CO_HOST')
+             AND ${ACTIVE_SESSION_PREDICATE}`,
+          [input.sessionId],
+        );
+        if ((hostCntRes.rows[0]?.cnt ?? 0) >= MAX_SESSION_HOSTS) {
+          throw new AppError(
+            409,
+            'MAX_HOSTS_REACHED',
+            `Maximum ${MAX_SESSION_HOSTS} concurrent hosts (1 primary host and 3 co-hosts) are allowed.`,
+          );
+        }
+      }
+      nextManagementRole = 'CO_HOST';
+      nextCoHostPerms =
+        input.coHostPermissions !== undefined
+          ? { canClearChat: Boolean(input.coHostPermissions.canClearChat) }
+          : existingCoHostPerms;
+      // Assigning CO_HOST management role NEVER automatically claims or steals a speaker seat.
+    } else if (input.nextRole === 'MODERATOR') {
+      nextManagementRole = 'MODERATOR';
+      nextCoHostPerms = { canClearChat: false };
+    } else if (input.nextRole === 'SPEAKER') {
+      nextManagementRole = input.stripManagementRole ? 'MEMBER' : targetMgmt;
       if (previousSeatNumber !== null) {
         seatNumber = previousSeatNumber;
       } else {
@@ -1861,23 +2022,61 @@ export async function mutateSessionParticipantRoleTx(
           [freeSeat.rows[0].id, input.targetUserId, target.id],
         );
       }
+      nextStagePosition = 'SPEAKER';
+      nextMuted = false;
+    } else if (input.nextRole === 'LISTENER') {
+      if (input.stripManagementRole) {
+        nextManagementRole = 'MEMBER';
+        nextCoHostPerms = { canClearChat: false };
+      } else {
+        // Stage demotion preserves management authority (HOST / CO_HOST / MODERATOR remain authorized in Audience).
+        nextManagementRole = input.preserveManagementOnStageChange === false ? 'MEMBER' : targetMgmt;
+        if (nextManagementRole === 'MEMBER') {
+          nextCoHostPerms = { canClearChat: false };
+        }
+      }
+      nextStagePosition = 'LISTENER';
+      seatNumber = null;
+      nextMuted = true;
+      await client.query(
+        `UPDATE session_seats
+         SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
+         WHERE session_id = $1 AND occupant_user_id = $2`,
+        [input.sessionId, input.targetUserId],
+      );
     }
 
-    const nextMuted = input.nextRole === 'LISTENER' ? true : false;
+    const compatNextRole = toCompatSessionRole(nextManagementRole, nextStagePosition);
+
     await client.query(
       `UPDATE session_participants
-       SET role = $2, is_muted = $3, role_updated_at = now(), role_updated_by = $4, updated_at = now()
+       SET role = $2,
+           management_role = $3,
+           stage_position = $4,
+           co_host_permissions = $5::jsonb,
+           is_muted = $6,
+           role_updated_at = now(),
+           role_updated_by = $7,
+           updated_at = now()
        WHERE id = $1`,
-      [target.id, input.nextRole, nextMuted, input.actorUserId],
+      [
+        target.id,
+        compatNextRole,
+        nextManagementRole,
+        nextStagePosition,
+        JSON.stringify(nextCoHostPerms),
+        nextMuted,
+        input.actorUserId,
+      ],
     );
 
     await syncSpeakerSegmentStateTx(client, {
       sessionId: input.sessionId,
       userId: input.targetUserId,
-      role: input.nextRole,
-      shouldCountActiveSpeaker: input.nextRole !== 'LISTENER' && !nextMuted,
+      role: compatNextRole,
+      shouldCountActiveSpeaker: nextStagePosition === 'SPEAKER' && !nextMuted,
     });
-    if (input.nextRole === 'LISTENER') {
+    if (nextStagePosition === 'LISTENER') {
       await awardVerifiedActiveMicTimeXpTx(client, {
         sessionId: input.sessionId,
         spaceId: sess.space_id,
@@ -1887,15 +2086,15 @@ export async function mutateSessionParticipantRoleTx(
 
     const version = await bumpSessionVersionTx(client, input.sessionId);
     const evtName =
-      input.nextRole === 'HOST'
+      nextManagementRole === 'HOST' && targetMgmt !== 'HOST'
         ? 'session.host.changed'
-        : input.nextRole === 'CO_HOST' && target.role !== 'CO_HOST'
+        : nextManagementRole === 'CO_HOST' && targetMgmt !== 'CO_HOST'
           ? 'session.host.co_host_added'
-          : input.nextRole === 'LISTENER' && target.role === 'CO_HOST'
+          : input.stripManagementRole && targetMgmt === 'CO_HOST' && nextManagementRole === 'MEMBER'
             ? 'session.host.co_host_removed'
-            : input.nextRole === 'SPEAKER'
+            : nextStagePosition === 'SPEAKER' && targetStage === 'LISTENER'
               ? 'session.speaker.promoted'
-              : input.nextRole === 'LISTENER' && target.role === 'SPEAKER'
+              : nextStagePosition === 'LISTENER' && targetStage === 'SPEAKER'
                 ? 'session.speaker.demoted'
                 : 'session.participant.role_changed';
 
@@ -1906,7 +2105,13 @@ export async function mutateSessionParticipantRoleTx(
       targetUserId: input.targetUserId,
       eventType: evtName,
       sessionVersion: version,
-      metadata: { previousRole: target.role, nextRole: input.nextRole, seatNumber },
+      metadata: {
+        previousRole: target.role,
+        nextRole: compatNextRole,
+        managementRole: nextManagementRole,
+        stagePosition: nextStagePosition,
+        seatNumber,
+      },
     });
     await recordModerationActionTx(client, {
       scopeType: 'SESSION',
@@ -1914,8 +2119,8 @@ export async function mutateSessionParticipantRoleTx(
       sessionId: input.sessionId,
       actorUserId: input.actorUserId,
       targetUserId: input.targetUserId,
-      action: `role:${input.nextRole}`,
-      metadata: { previousRole: target.role, seatNumber },
+      action: `role:${compatNextRole}:${nextStagePosition}`,
+      metadata: { previousRole: target.role, managementRole: nextManagementRole, seatNumber },
     });
     await enqueueRoom2OutboxTx(client, {
       aggregateType: 'SESSION',
@@ -1929,7 +2134,8 @@ export async function mutateSessionParticipantRoleTx(
       payload: {
         livekitRoomName: sess.livekit_room_name,
         identity: target.livekit_identity,
-        role: input.nextRole,
+        role: compatNextRole,
+        stagePosition: nextStagePosition,
       },
     });
     await enqueueRoom2OutboxTx(client, {
@@ -1945,8 +2151,10 @@ export async function mutateSessionParticipantRoleTx(
         version,
         userId: input.targetUserId,
         previousRole: target.role,
-        nextRole: input.nextRole,
-        hostDesignation: hostDesignationForRole(input.nextRole),
+        nextRole: compatNextRole,
+        managementRole: nextManagementRole,
+        stagePosition: nextStagePosition,
+        hostDesignation: hostDesignationForRole(nextManagementRole),
         seatNumber,
       },
     });
@@ -1957,10 +2165,104 @@ export async function mutateSessionParticipantRoleTx(
       livekitRoomName: sess.livekit_room_name,
       targetIdentity: target.livekit_identity,
       previousRole: target.role,
+      previousManagementRole: targetMgmt,
+      previousStagePosition: targetStage,
       previousMuted: target.is_muted,
       previousSeatNumber,
-      nextRole: input.nextRole,
+      nextRole: compatNextRole,
+      nextManagementRole,
+      nextStagePosition,
+      coHostPermissions: nextCoHostPerms,
       seatNumber,
+      version,
+    };
+  });
+}
+
+export async function updateCoHostPermissionsTx(
+  pool: Pool,
+  input: {
+    sessionId: string;
+    actorUserId: string;
+    targetUserId: string;
+    canClearChat: boolean;
+  },
+): Promise<{
+  sessionId: string;
+  spaceId: string;
+  userId: string;
+  coHostPermissions: CoHostPermissions;
+  version: number;
+}> {
+  return withTransaction(pool, async (client) => {
+    const sessRes = await client.query<{ id: string; space_id: string; status: VoiceSessionStatus }>(
+      `SELECT id, space_id, status FROM voice_sessions WHERE id = $1 FOR UPDATE`,
+      [input.sessionId],
+    );
+    const sess = sessRes.rows[0];
+    if (!sess) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+    if (sess.status === 'CLOSED') throw new AppError(410, 'SESSION_ENDED', 'Session has ended.');
+
+    const actorSpace = await getSpaceMembershipRow(client, sess.space_id, input.actorUserId);
+    const actorPart = await client.query<{ role: VoiceSessionRole; management_role: SessionManagementRole }>(
+      `SELECT role, management_role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+      [input.sessionId, input.actorUserId],
+    );
+    const actorMgmt = actorPart.rows[0]?.management_role ?? actorPart.rows[0]?.role ?? null;
+    if (actorMgmt !== 'HOST' && actorSpace.role !== 'OWNER') {
+      throw new AppError(403, 'FORBIDDEN', 'Only the primary Host or Space Owner can update Co-host permissions.');
+    }
+
+    const targetPart = await client.query<{ id: string; management_role: SessionManagementRole }>(
+      `SELECT id, management_role FROM session_participants
+       WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE} FOR UPDATE`,
+      [input.sessionId, input.targetUserId],
+    );
+    const target = targetPart.rows[0];
+    if (!target) throw new AppError(404, 'PARTICIPANT_NOT_FOUND', 'Target user is not in this session.');
+    if (target.management_role !== 'CO_HOST') {
+      throw new AppError(409, 'TARGET_NOT_CO_HOST', 'Permissions can only be customized for Co-hosts.');
+    }
+
+    const nextPerms: CoHostPermissions = { canClearChat: Boolean(input.canClearChat) };
+    await client.query(
+      `UPDATE session_participants
+       SET co_host_permissions = $2::jsonb, role_updated_at = now(), role_updated_by = $3, updated_at = now()
+       WHERE id = $1`,
+      [target.id, JSON.stringify(nextPerms), input.actorUserId],
+    );
+
+    const version = await bumpSessionVersionTx(client, input.sessionId);
+    const evtId = await recordSessionEventTx(client, {
+      sessionId: input.sessionId,
+      spaceId: sess.space_id,
+      actorId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      eventType: 'session.participant.role_changed',
+      sessionVersion: version,
+      metadata: { coHostPermissions: nextPerms },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SESSION',
+      aggregateId: input.sessionId,
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      eventType: 'ws.session.participant.role_changed',
+      targetUserId: input.targetUserId,
+      payload: {
+        eventId: evtId,
+        actorId: input.actorUserId,
+        version,
+        userId: input.targetUserId,
+        coHostPermissions: nextPerms,
+      },
+    });
+
+    return {
+      sessionId: input.sessionId,
+      spaceId: sess.space_id,
+      userId: input.targetUserId,
+      coHostPermissions: nextPerms,
       version,
     };
   });
@@ -1973,6 +2275,8 @@ export async function revertSessionRoleAfterLiveKitFailure(
     targetUserId: string;
     actorUserId: string;
     previousRole: VoiceSessionRole;
+    previousManagementRole?: SessionManagementRole;
+    previousStagePosition?: SessionStagePosition;
     previousMuted: boolean;
     operationKey?: string;
   },
@@ -1985,13 +2289,21 @@ export async function revertSessionRoleAfterLiveKitFailure(
     );
     const part = partRes.rows[0];
     if (!part) return;
+    const prevMgmt: SessionManagementRole =
+      input.previousManagementRole ??
+      (input.previousRole === 'HOST' || input.previousRole === 'CO_HOST' || input.previousRole === 'MODERATOR'
+        ? input.previousRole
+        : 'MEMBER');
+    const prevStage: SessionStagePosition =
+      input.previousStagePosition ?? (input.previousRole === 'LISTENER' ? 'LISTENER' : 'SPEAKER');
     await client.query(
       `UPDATE session_participants
-       SET role = $2, is_muted = $3, role_updated_at = now(), role_updated_by = $4, updated_at = now()
+       SET role = $2, management_role = $3, stage_position = $4, is_muted = $5,
+           role_updated_at = now(), role_updated_by = $6, updated_at = now()
        WHERE id = $1`,
-      [part.id, input.previousRole, input.previousMuted, input.actorUserId],
+      [part.id, input.previousRole, prevMgmt, prevStage, input.previousMuted, input.actorUserId],
     );
-    if (input.previousRole === 'LISTENER') {
+    if (prevStage === 'LISTENER') {
       await client.query(
         `UPDATE session_seats
          SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
@@ -2027,16 +2339,18 @@ export async function setSessionParticipantMute(
     if (sess.status === 'CLOSED') throw new AppError(410, 'SESSION_ENDED', 'Session has ended.');
 
     const actorSpace = await getSpaceMembershipRow(client, sess.space_id, input.actorUserId);
-    const actorPart = await client.query<{ role: VoiceSessionRole }>(
-      `SELECT role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+    const actorPart = await client.query<{ role: VoiceSessionRole; management_role: SessionManagementRole }>(
+      `SELECT role, management_role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
       [input.sessionId, input.actorUserId],
     );
     const targetPart = await client.query<{
       id: string;
       role: VoiceSessionRole;
+      management_role: SessionManagementRole;
+      stage_position: SessionStagePosition;
       livekit_identity: string;
     }>(
-      `SELECT id, role, livekit_identity FROM session_participants
+      `SELECT id, role, management_role, stage_position, livekit_identity FROM session_participants
        WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE} FOR UPDATE`,
       [input.sessionId, input.targetUserId],
     );
@@ -2044,13 +2358,17 @@ export async function setSessionParticipantMute(
     if (!target) throw new AppError(404, 'PARTICIPANT_NOT_FOUND', 'Target user is not in this session.');
 
     assertCanModerateSessionTarget({
-      actorSessionRole: actorPart.rows[0]?.role ?? null,
+      actorSessionRole: actorPart.rows[0]?.management_role ?? actorPart.rows[0]?.role ?? null,
       actorSpaceRole: actorSpace.role,
       actorUserId: input.actorUserId,
       targetUserId: input.targetUserId,
-      targetSessionRole: target.role,
+      targetSessionRole: target.management_role ?? target.role,
       requiredPermission: 'session.participants.mute',
     });
+
+    if (!input.muted && target.stage_position === 'LISTENER') {
+      throw new AppError(409, 'SPEAKER_SEAT_REQUIRED', 'Join an open speaker seat before unmuting your microphone.');
+    }
 
     await client.query(`UPDATE session_participants SET is_muted = $2, updated_at = now() WHERE id = $1`, [
       target.id,
@@ -2061,7 +2379,7 @@ export async function setSessionParticipantMute(
       sessionId: input.sessionId,
       userId: input.targetUserId,
       role: target.role,
-      shouldCountActiveSpeaker: target.role !== 'LISTENER' && !input.muted,
+      shouldCountActiveSpeaker: target.stage_position === 'SPEAKER' && !input.muted,
     });
     const version = await bumpSessionVersionTx(client, input.sessionId);
     const evtName = input.muted ? 'session.participant.muted' : 'session.participant.unmuted';
@@ -2406,6 +2724,8 @@ export async function reviewSessionSpeakerRequest(
   livekitRoomName: string;
   approved: boolean;
   seatNumber: number | null;
+  managementRole?: SessionManagementRole;
+  previousRole?: VoiceSessionRole;
   version: number;
 }> {
   return withTransaction(pool, async (client) => {
@@ -2423,12 +2743,12 @@ export async function reviewSessionSpeakerRequest(
     if (sess.status === 'CLOSED') throw new AppError(410, 'SESSION_ENDED', 'Session has ended.');
 
     const actorSpace = await getSpaceMembershipRow(client, sess.space_id, input.reviewerUserId);
-    const actorPart = await client.query<{ role: VoiceSessionRole }>(
-      `SELECT role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+    const actorPart = await client.query<{ role: VoiceSessionRole; management_role: SessionManagementRole }>(
+      `SELECT role, management_role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
       [input.sessionId, input.reviewerUserId],
     );
     assertSessionPermission(
-      actorPart.rows[0]?.role ?? null,
+      actorPart.rows[0]?.management_role ?? actorPart.rows[0]?.role ?? null,
       actorSpace.role,
       input.approve ? 'session.speakers.approve' : 'session.speakers.reject',
     );
@@ -2487,8 +2807,12 @@ export async function reviewSessionSpeakerRequest(
       };
     }
 
-    const targetPart = await client.query<{ id: string; livekit_identity: string }>(
-      `SELECT id, livekit_identity FROM session_participants
+    const targetPart = await client.query<{
+      id: string;
+      management_role: SessionManagementRole;
+      livekit_identity: string;
+    }>(
+      `SELECT id, management_role, livekit_identity FROM session_participants
        WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE} FOR UPDATE`,
       [input.sessionId, req.user_id],
     );
@@ -2514,6 +2838,7 @@ export async function reviewSessionSpeakerRequest(
     }
     const seatNumber = freeSeat.rows[0].seat_number;
 
+    const promotedCompatRole = toCompatSessionRole(part.management_role ?? 'MEMBER', 'SPEAKER');
     await client.query(
       `UPDATE session_seats
        SET occupant_user_id = $2, occupant_participant_id = $3, assigned_at = now(), updated_at = now()
@@ -2522,14 +2847,14 @@ export async function reviewSessionSpeakerRequest(
     );
     await client.query(
       `UPDATE session_participants
-       SET role = 'SPEAKER', is_muted = FALSE, role_updated_at = now(), role_updated_by = $2, updated_at = now()
+       SET role = $2, stage_position = 'SPEAKER', is_muted = FALSE, role_updated_at = now(), role_updated_by = $3, updated_at = now()
        WHERE id = $1`,
-      [part.id, input.reviewerUserId],
+      [part.id, promotedCompatRole, input.reviewerUserId],
     );
     await syncSpeakerSegmentStateTx(client, {
       sessionId: input.sessionId,
       userId: req.user_id,
-      role: 'SPEAKER',
+      role: promotedCompatRole,
       shouldCountActiveSpeaker: true,
     });
     await client.query(
@@ -2548,7 +2873,7 @@ export async function reviewSessionSpeakerRequest(
       targetUserId: req.user_id,
       eventType: 'session.speaker.approved',
       sessionVersion: version,
-      metadata: { requestId: req.id, seatNumber },
+      metadata: { requestId: req.id, seatNumber, managementRole: part.management_role },
     });
     await enqueueRoom2OutboxTx(client, {
       aggregateType: 'SESSION',
@@ -2562,7 +2887,8 @@ export async function reviewSessionSpeakerRequest(
       payload: {
         livekitRoomName: sess.livekit_room_name,
         identity: part.livekit_identity,
-        role: 'SPEAKER',
+        role: promotedCompatRole,
+        stagePosition: 'SPEAKER',
       },
     });
     await enqueueRoom2OutboxTx(client, {
@@ -2579,6 +2905,8 @@ export async function reviewSessionSpeakerRequest(
         userId: req.user_id,
         requestId: req.id,
         seatNumber,
+        managementRole: part.management_role,
+        stagePosition: 'SPEAKER',
       },
     });
 
@@ -2589,6 +2917,8 @@ export async function reviewSessionSpeakerRequest(
       livekitRoomName: sess.livekit_room_name,
       approved: true,
       seatNumber,
+      managementRole: part.management_role ?? 'MEMBER',
+      previousRole: toCompatSessionRole(part.management_role ?? 'MEMBER', 'LISTENER'),
       version,
     };
   });
@@ -2600,8 +2930,14 @@ export async function listSessionMessages(
   viewerUserId: string,
   options: { cursor?: string; after?: string; limit?: number } = {},
 ) {
-  const sessRes = await db.query<{ space_id: string; visibility: SpaceVisibility }>(
-    `SELECT vs.space_id, sp.visibility FROM voice_sessions vs JOIN spaces sp ON sp.id = vs.space_id WHERE vs.id = $1`,
+  const sessRes = await db.query<{
+    space_id: string;
+    visibility: SpaceVisibility;
+    chat_clear_version: number;
+    chat_cleared_at: Date | null;
+  }>(
+    `SELECT vs.space_id, sp.visibility, vs.chat_clear_version, vs.chat_cleared_at
+     FROM voice_sessions vs JOIN spaces sp ON sp.id = vs.space_id WHERE vs.id = $1`,
     [sessionId],
   );
   const sess = sessRes.rows[0];
@@ -2617,11 +2953,11 @@ export async function listSessionMessages(
 
   const limit = clampPageLimit(options.limit, 30, 50);
   const cursor = decodeCursor(options.cursor);
-  const params: unknown[] = [sessionId, viewerUserId, limit + 1];
+  const params: unknown[] = [sessionId, viewerUserId, limit + 1, sess.chat_cleared_at ?? null];
   let cursorSql = '';
   if (cursor) {
     params.push(new Date(cursor.ts), cursor.id);
-    cursorSql = `AND (rm.created_at, rm.id) < ($4::timestamptz, $5::uuid)`;
+    cursorSql = `AND (rm.created_at, rm.id) < ($5::timestamptz, $6::uuid)`;
   }
 
   const res = await db.query<{
@@ -2630,17 +2966,29 @@ export async function listSessionMessages(
     kind: 'text' | 'gift' | 'system';
     body: string;
     created_at: Date;
+    public_profile_id: string | null;
     username: string | null;
     display_name: string;
     avatar_id: string | null;
+    management_role: SessionManagementRole | null;
+    stage_position: SessionStagePosition | null;
   }>(
     `SELECT rm.id, rm.sender_user_id, rm.kind, rm.body, rm.created_at,
-            u.username, COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id
+            u.public_profile_id, u.username, COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id,
+            sp.management_role, sp.stage_position
      FROM room_messages rm
      JOIN users u ON u.id = rm.sender_user_id
      LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN LATERAL (
+       SELECT management_role, stage_position
+       FROM session_participants s_part
+       WHERE s_part.session_id = $1 AND s_part.user_id = rm.sender_user_id
+       ORDER BY (s_part.left_at IS NULL) DESC, s_part.updated_at DESC
+       LIMIT 1
+     ) sp ON TRUE
      WHERE rm.session_id = $1
        AND rm.deleted_at IS NULL
+       AND ($4::timestamptz IS NULL OR rm.created_at > $4::timestamptz)
        AND NOT EXISTS (
          SELECT 1 FROM user_blocks ub
          WHERE (ub.blocker_user_id = $2 AND ub.blocked_user_id = rm.sender_user_id)
@@ -2663,15 +3011,20 @@ export async function listSessionMessages(
       sessionId,
       sender: {
         id: m.sender_user_id,
+        ...(m.public_profile_id ? { publicProfileId: m.public_profile_id } : {}),
         username: m.username ?? '',
         displayName: m.display_name,
         avatarId: resolveAvatarId(m.avatar_id),
+        ...(m.management_role ? { managementRole: m.management_role } : {}),
+        ...(m.stage_position ? { stagePosition: m.stage_position } : {}),
       },
       kind: m.kind,
       body: m.body,
       createdAt: m.created_at.toISOString(),
     })),
     nextCursor: hasMore && oldest ? encodeCursor({ ts: oldest.created_at.toISOString(), id: oldest.id }) : null,
+    chatClearVersion: Number(sess.chat_clear_version ?? 0),
+    chatClearedAt: sess.chat_cleared_at ? sess.chat_cleared_at.toISOString() : null,
   };
 }
 
@@ -2690,11 +3043,17 @@ export async function postSessionMessage(
       throw new AppError(410, 'SESSION_ENDED', 'Cannot send chat messages after session ends.');
     }
 
-    const partRes = await client.query<{ id: string }>(
-      `SELECT id FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+    const partRes = await client.query<{
+      id: string;
+      management_role: SessionManagementRole;
+      stage_position: SessionStagePosition;
+    }>(
+      `SELECT id, management_role, stage_position FROM session_participants
+       WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
       [input.sessionId, input.senderUserId],
     );
-    if ((partRes.rowCount ?? 0) === 0) {
+    const senderPart = partRes.rows[0];
+    if (!senderPart) {
       throw new AppError(403, 'NOT_SESSION_PARTICIPANT', 'Join the voice session before sending messages.');
     }
 
@@ -2709,16 +3068,17 @@ export async function postSessionMessage(
           id: string;
           body: string;
           created_at: Date;
+          public_profile_id: string | null;
           username: string | null;
           display_name: string;
           avatar_id: string | null;
         }>(
-          `SELECT rm.id, rm.body, rm.created_at, u.username,
+          `SELECT rm.id, rm.body, rm.created_at, u.public_profile_id, u.username,
                   COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id
            FROM room_messages rm
            JOIN users u ON u.id = rm.sender_user_id
            LEFT JOIN user_profiles up ON up.user_id = u.id
-           WHERE rm.id = $1`,
+           WHERE rm.id = $1 AND rm.deleted_at IS NULL`,
           [existing.rows[0].resource_id],
         );
         if (prev.rows[0]) {
@@ -2731,9 +3091,12 @@ export async function postSessionMessage(
               sessionId: input.sessionId,
               sender: {
                 id: input.senderUserId,
+                ...(m.public_profile_id ? { publicProfileId: m.public_profile_id } : {}),
                 username: m.username ?? '',
                 displayName: m.display_name,
                 avatarId: resolveAvatarId(m.avatar_id),
+                managementRole: senderPart.management_role,
+                stagePosition: senderPart.stage_position,
               },
               kind: 'text' as const,
               body: m.body,
@@ -2756,13 +3119,18 @@ export async function postSessionMessage(
       await client.query(
         `INSERT INTO api_idempotency_keys (user_id, scope, idempotency_key, resource_id, response_payload)
          VALUES ($1, 'session_message', $2, $3, '{}'::jsonb)
-         ON CONFLICT DO NOTHING`,
+         ON CONFLICT (user_id, scope, idempotency_key) DO UPDATE SET resource_id = EXCLUDED.resource_id`,
         [input.senderUserId, `${input.sessionId}:${input.idempotencyKey}`.slice(0, 128), msgRow.id],
       );
     }
 
-    const userRes = await client.query<{ username: string | null; display_name: string; avatar_id: string | null }>(
-      `SELECT u.username, COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id
+    const userRes = await client.query<{
+      public_profile_id: string | null;
+      username: string | null;
+      display_name: string;
+      avatar_id: string | null;
+    }>(
+      `SELECT u.public_profile_id, u.username, COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id
        FROM users u LEFT JOIN user_profiles up ON up.user_id = u.id WHERE u.id = $1`,
       [input.senderUserId],
     );
@@ -2775,14 +3143,133 @@ export async function postSessionMessage(
         sessionId: input.sessionId,
         sender: {
           id: input.senderUserId,
+          ...(u.public_profile_id ? { publicProfileId: u.public_profile_id } : {}),
           username: u.username ?? '',
           displayName: u.display_name,
           avatarId: resolveAvatarId(u.avatar_id),
+          managementRole: senderPart.management_role,
+          stagePosition: senderPart.stage_position,
         },
         kind: 'text' as const,
         body: input.body.trim(),
         createdAt: msgRow.created_at.toISOString(),
       },
+    };
+  });
+}
+
+export async function clearSessionChatTx(
+  pool: Pool,
+  input: { sessionId: string; actorUserId: string },
+): Promise<{
+  sessionId: string;
+  spaceId: string;
+  clearVersion: number;
+  clearedAt: string;
+  clearedByUserId: string;
+  clearedCount: number;
+}> {
+  return withTransaction(pool, async (client) => {
+    const sessRes = await client.query<{
+      id: string;
+      space_id: string;
+      status: VoiceSessionStatus;
+      chat_clear_version: number;
+    }>(
+      `SELECT id, space_id, status, chat_clear_version
+       FROM voice_sessions
+       WHERE id = $1
+       FOR UPDATE`,
+      [input.sessionId],
+    );
+    const sess = sessRes.rows[0];
+    if (!sess) {
+      throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
+    }
+    if (sess.status === 'CLOSED') {
+      throw new AppError(410, 'SESSION_ENDED', 'Cannot clear chat after a voice session has ended.');
+    }
+
+    const partRes = await client.query<{
+      id: string;
+      management_role: SessionManagementRole;
+      stage_position: SessionStagePosition;
+      co_host_permissions: unknown;
+    }>(
+      `SELECT id, management_role, stage_position, co_host_permissions
+       FROM session_participants
+       WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+      [input.sessionId, input.actorUserId],
+    );
+    const part = partRes.rows[0];
+    if (!part) {
+      throw new AppError(403, 'NOT_SESSION_PARTICIPANT', 'Join this voice session before clearing chat.');
+    }
+
+    const allowed = hasSessionPermission(part.management_role, null, 'session.chat.clear', {
+      stagePosition: part.stage_position,
+      coHostPermissions: parseCoHostPermissions(part.co_host_permissions),
+    });
+    if (!allowed) {
+      throw new AppError(
+        403,
+        'FORBIDDEN',
+        'Only the Host or an explicitly authorized Co-host can clear room chat.',
+      );
+    }
+
+    const tsRes = await client.query<{ now_ts: Date }>(`SELECT clock_timestamp() AS now_ts`);
+    const clearedDate = tsRes.rows[0]!.now_ts;
+    const nextVersion = Number(sess.chat_clear_version ?? 0) + 1;
+
+    await client.query(
+      `UPDATE voice_sessions
+       SET chat_clear_version = $2,
+           chat_cleared_at = $3,
+           chat_cleared_by = $4,
+           updated_at = now()
+       WHERE id = $1`,
+      [input.sessionId, nextVersion, clearedDate, input.actorUserId],
+    );
+
+    const delRes = await client.query(
+      `UPDATE room_messages
+       SET deleted_at = $2, deleted_by = $3
+       WHERE session_id = $1
+         AND deleted_at IS NULL
+         AND created_at <= $2`,
+      [input.sessionId, clearedDate, input.actorUserId],
+    );
+
+    const sessionVersion = await bumpSessionVersionTx(client, input.sessionId);
+    await recordSessionEventTx(client, {
+      sessionId: input.sessionId,
+      spaceId: sess.space_id,
+      actorId: input.actorUserId,
+      eventType: 'session.chat.cleared',
+      sessionVersion,
+      metadata: {
+        clearVersion: nextVersion,
+        clearedAt: clearedDate.toISOString(),
+        clearedCount: delRes.rowCount ?? 0,
+      },
+    });
+    await recordModerationActionTx(client, {
+      scopeType: 'SESSION',
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      actorUserId: input.actorUserId,
+      action: 'chat:clear',
+      metadata: { clearVersion: nextVersion, clearedCount: delRes.rowCount ?? 0 },
+    });
+
+    return {
+      sessionId: input.sessionId,
+      spaceId: sess.space_id,
+      clearVersion: nextVersion,
+      clearedAt: clearedDate.toISOString(),
+      clearedByUserId: input.actorUserId,
+      clearedCount: delRes.rowCount ?? 0,
     };
   });
 }
@@ -3197,16 +3684,20 @@ export async function processVoiceSessionWebhookEventTx(
       id: string;
       user_id: string;
       role: VoiceSessionRole;
+      stage_position: SessionStagePosition;
       is_backgrounded: boolean;
     }>(
-      `SELECT id, user_id, role, COALESCE(is_backgrounded, FALSE) AS is_backgrounded
+      `SELECT id, user_id, role, stage_position, COALESCE(is_backgrounded, FALSE) AS is_backgrounded
        FROM session_participants
        WHERE session_id = $1 AND ${ACTIVE_SESSION_PREDICATE} AND livekit_identity = $2 LIMIT 1`,
       [sess.id, event.participantIdentity],
     );
     const part = partRes.rows[0];
     if (!part) return { duplicate: false, applied: false, reason: 'member_not_active' };
-    if (event.event === 'track_published' && (part.role === 'LISTENER' || part.is_backgrounded)) {
+    if (
+      event.event === 'track_published' &&
+      (part.role === 'LISTENER' || part.stage_position === 'LISTENER' || part.is_backgrounded)
+    ) {
       await enqueueRoom2OutboxTx(client, {
         aggregateType: 'SESSION',
         aggregateId: sess.id,
@@ -3217,7 +3708,12 @@ export async function processVoiceSessionWebhookEventTx(
         targetIdentity: event.participantIdentity,
         payload: part.is_backgrounded
           ? { livekitRoomName: sess.livekit_room_name, identity: event.participantIdentity, muted: true }
-          : { livekitRoomName: sess.livekit_room_name, identity: event.participantIdentity, role: 'LISTENER' },
+          : {
+              livekitRoomName: sess.livekit_room_name,
+              identity: event.participantIdentity,
+              role: part.role,
+              stagePosition: 'LISTENER',
+            },
       });
       return {
         duplicate: false,

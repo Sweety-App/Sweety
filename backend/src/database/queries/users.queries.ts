@@ -27,6 +27,7 @@ import { recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries
 
 interface UserMeRow {
   id: string;
+  public_profile_id: string | null;
   firebase_uid: string | null;
   email: string | null;
   email_verified: boolean;
@@ -52,6 +53,7 @@ interface UserMeRow {
 export function toUserMeDto(row: UserMeRow): UserMe {
   return {
     id: row.id,
+    ...(row.public_profile_id ? { publicProfileId: row.public_profile_id } : {}),
     firebaseUid: row.firebase_uid,
     email: row.email,
     emailVerified: row.email_verified,
@@ -82,6 +84,7 @@ export async function getAuthUserCore(db: SqlExecutor, userId: string): Promise<
     db,
     `SELECT
        u.id,
+       u.public_profile_id,
        u.firebase_uid,
        u.email,
        u.email_verified,
@@ -130,6 +133,7 @@ export async function getUserMe(db: SqlExecutor, userId: string): Promise<UserMe
     db,
     `SELECT
        u.id,
+       u.public_profile_id,
        u.firebase_uid,
        u.email,
        u.email_verified,
@@ -280,6 +284,7 @@ export async function updateMyProfile(
 
 interface PublicProfileRow {
   id: string;
+  public_profile_id: string | null;
   username: string | null;
   display_name: string;
   bio: string;
@@ -315,6 +320,7 @@ export async function getPublicUserProfile(
     db,
     `SELECT
        u.id,
+       u.public_profile_id,
        u.username,
        up.display_name,
        up.bio,
@@ -445,6 +451,7 @@ export async function getPublicUserProfile(
 
   return {
     id: row.id,
+    ...(row.public_profile_id ? { publicProfileId: row.public_profile_id } : {}),
     username: row.username ?? '',
     displayName: row.display_name,
     bio: isBlocked ? '' : row.bio,
@@ -539,10 +546,12 @@ export async function searchUsers(
 ): Promise<{ users: UserSummary[]; nextCursor: string | null }> {
   const limit = clampPageLimit(options.limit, DISCOVER_DEFAULT_LIMIT, DISCOVER_MAX_LIMIT);
   const cursor = decodeCursor(options.cursor);
-  const pattern = `%${escapeLikePattern(searchTerm)}%`;
+  const trimmed = searchTerm.trim();
+  const pattern = `%${escapeLikePattern(trimmed)}%`;
 
   const res = await query<{
     id: string;
+    public_profile_id: string | null;
     username: string;
     display_name: string;
     avatar_id: string;
@@ -554,6 +563,7 @@ export async function searchUsers(
     db,
     `SELECT
        u.id,
+       u.public_profile_id,
        u.username,
        up.display_name,
        up.avatar_id,
@@ -579,7 +589,11 @@ export async function searchUsers(
        AND u.profile_completed = TRUE
        AND u.username IS NOT NULL
        AND u.id <> $1
-       AND (u.username ILIKE $2 ESCAPE '\\' OR up.display_name ILIKE $2 ESCAPE '\\')
+       AND (
+         u.username ILIKE $2 ESCAPE '\\'
+         OR up.display_name ILIKE $2 ESCAPE '\\'
+         OR COALESCE(u.public_profile_id, '') ILIKE $2 ESCAPE '\\'
+       )
        AND NOT EXISTS (
          SELECT 1 FROM user_blocks b
          WHERE (b.blocker_user_id = $1 AND b.blocked_user_id = u.id)
@@ -607,6 +621,7 @@ export async function searchUsers(
       const friendRequestId = r.outgoing_request_id ?? r.incoming_request_id ?? null;
       return {
         id: r.id,
+        ...(r.public_profile_id ? { publicProfileId: r.public_profile_id } : {}),
         username: r.username,
         displayName: r.display_name,
         avatarId: resolveAvatarId(r.avatar_id),
