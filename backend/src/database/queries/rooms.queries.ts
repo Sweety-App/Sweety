@@ -1032,3 +1032,130 @@ export async function insertRoomMessage(
   const res = await insertRoomMessageResult(pool, input);
   return res.message;
 }
+
+
+type RoomSystemMessageRow = {
+  id: string;
+  body: string;
+  created_at: Date;
+  cursor_ts: string;
+  username: string | null;
+  display_name: string;
+  avatar_id: string | null;
+};
+
+export async function insertRoomSystemMessage(
+  pool: Pool,
+  input: {
+    roomId: string;
+    userId: string;
+    body: string;
+    idempotencyKey: string;
+  },
+): Promise<{
+  message: RoomChatMessage;
+  created: boolean;
+  cursor: string;
+}> {
+  return withTransaction(pool, async (client) => {
+    const result = await client.query<RoomSystemMessageRow>(
+      `WITH inserted AS (
+        INSERT INTO room_messages (
+          room_id,
+          sender_user_id,
+          kind,
+          body,
+          idempotency_key
+        )
+        VALUES ($1, $2, 'system', $3, $4)
+        ON CONFLICT (room_id, sender_user_id, idempotency_key)
+        WHERE idempotency_key IS NOT NULL
+        DO NOTHING
+        RETURNING id, body, created_at, sender_user_id
+      )
+      SELECT
+        i.id,
+        i.body,
+        i.created_at,
+        to_char(
+          i.created_at AT TIME ZONE 'UTC',
+          'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+        ) AS cursor_ts,
+        u.username,
+        up.display_name,
+        up.avatar_id
+      FROM inserted i
+      JOIN users u ON u.id = i.sender_user_id
+      JOIN user_profiles up ON up.user_id = u.id`,
+      [
+        input.roomId,
+        input.userId,
+        input.body,
+        input.idempotencyKey,
+      ],
+    );
+
+    let row: RoomSystemMessageRow | undefined = result.rows[0];
+
+    // Check whether this system message already exists.
+    if (!row) {
+      const existing = await client.query<RoomSystemMessageRow>(
+        `SELECT
+          m.id,
+          m.body,
+          m.created_at,
+          to_char(
+            m.created_at AT TIME ZONE 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+          ) AS cursor_ts,
+          u.username,
+          up.display_name,
+          up.avatar_id
+        FROM room_messages m
+        JOIN users u ON u.id = m.sender_user_id
+        JOIN user_profiles up ON up.user_id = u.id
+        WHERE m.room_id = $1
+          AND m.sender_user_id = $2
+          AND m.idempotency_key = $3`,
+        [
+          input.roomId,
+          input.userId,
+          input.idempotencyKey,
+        ],
+      );
+
+      row = existing.rows[0];
+
+      if (!row) {
+        throw new AppError(
+          500,
+          'ROOM_SYSTEM_MESSAGE_FAILED',
+          'Could not save room system message.',
+        );
+      }
+    }
+
+    const message: RoomChatMessage = {
+      id: row.id,
+      roomId: input.roomId,
+      kind: 'system',
+      sender: {
+        id: input.userId,
+        username: row.username ?? '',
+        displayName: row.display_name,
+        avatarId: resolveAvatarId(row.avatar_id),
+      },
+      body: row.body,
+      createdAt: row.created_at.toISOString(),
+    };
+
+    return {
+      message,
+      created: result.rows.length > 0,
+      cursor: encodeCursor({
+        ts: row.cursor_ts,
+        id: row.id,
+      }),
+    };
+  });
+}

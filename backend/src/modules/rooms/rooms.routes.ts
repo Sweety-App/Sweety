@@ -30,6 +30,7 @@ import {
   resolveRoomInviteLink,
   revokeRoomInviteLink,
   transferHostOwnership,
+  insertRoomSystemMessage
 } from '../../database/queries/rooms.queries.js';
 import { createRequireUserAuth } from '../../middleware/auth.middleware.js';
 import type { FirebaseTokenVerifier } from '../auth/auth.model.js';
@@ -145,6 +146,25 @@ export interface RoomRoutesDeps {
 export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): void {
   const { pool, env, livekitAdapter, realtimeHub, roomPresence, roomEventBus, room2RedisLayer } = deps;
   const requireUserAuth = createRequireUserAuth(pool, env, deps.redis, deps.verifyFirebaseToken);
+
+  const publishSystemMessage = async (input: {
+    roomId: string;
+    userId: string;
+    body: string;
+    idempotencyKey: string;
+  }) => {
+    const result = await insertRoomSystemMessage(pool, input);
+
+    if (result.created && realtimeHub) {
+      await realtimeHub.broadcastRoomMessage(
+        input.roomId,
+        result.message,
+        result.cursor,
+      );
+    }
+
+    return result;
+  };
 
   const createRoomRateLimit =
     env.NODE_ENV === 'test'
@@ -301,6 +321,31 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
       { roomId: room.id, userId: request.authUser!.userId },
     );
 
+    // Create and broadcast the room-joined system message.
+    const userResult = await pool.query<{
+      username: string | null;
+      display_name: string;
+    }>(
+      `SELECT u.username, up.display_name
+   FROM users u
+   JOIN user_profiles up ON up.user_id = u.id
+   WHERE u.id = $1
+   LIMIT 1`,
+      [request.authUser!.userId],
+    );
+
+    const displayName =
+      userResult.rows[0]?.display_name ||
+      userResult.rows[0]?.username ||
+      'Someone';
+
+    await publishSystemMessage({
+      roomId: room.id,
+      userId: request.authUser!.userId,
+      body: `${displayName} joined your room.`,
+      idempotencyKey: `system:join:${room.id}:${request.authUser!.userId}:${idempotencyKey ?? room.version ?? 1}`,
+    });
+
     if (roomEventBus) {
       const ver = room.version ?? 1;
       await roomEventBus.publish({
@@ -344,39 +389,112 @@ export function registerRoomRoutes(app: FastifyInstance, deps: RoomRoutesDeps): 
     { preHandler: requireUserAuth },
     async (request, reply) => {
       const { roomId } = roomIdParamSchema.parse(request.params);
+
       if (request.body !== undefined) {
         emptyLifecycleActionSchema.parse(request.body);
       }
-      await roomPresence?.clearAllUserConnectionsInRoom(roomId, request.authUser!.userId).catch(() => { });
-      const leftOutcome = await leaveRoom(pool, roomId, request.authUser!.userId);
-      realtimeHub?.unsubscribeUserFromRoom(request.authUser!.userId, roomId, 'left');
+
+      const userId = request.authUser!.userId;
+
+      // 1. Fetch the user's active membership before leaving.
+      const participantResult = await pool.query<{
+        id: string;
+        username: string | null;
+        display_name: string;
+      }>(
+        `SELECT
+         rp.id,
+         u.username,
+         up.display_name
+       FROM room_participants rp
+       JOIN users u
+         ON u.id = rp.user_id
+       JOIN user_profiles up
+         ON up.user_id = u.id
+       WHERE rp.room_id = $1
+         AND rp.user_id = $2
+         AND rp.left_at IS NULL
+         AND rp.status IN ('pending', 'joined')
+       ORDER BY rp.joined_at DESC
+       LIMIT 1`,
+        [roomId, userId],
+      );
+
+      const participant = participantResult.rows[0];
+
+      const displayName =
+        participant?.display_name ||
+        participant?.username ||
+        'Someone';
+
+      const membershipId = participant?.id;
+
+      // 2. Clear all active connections.
+      await roomPresence
+        ?.clearAllUserConnectionsInRoom(roomId, userId)
+        .catch(() => { });
+
+      // 3. Perform the actual leave operation.
+      const leftOutcome = await leaveRoom(pool, roomId, userId);
+
+      // 4. Remove the user from realtime room subscriptions.
+      realtimeHub?.unsubscribeUserFromRoom(userId, roomId, 'left');
+
+      // 5. Save and broadcast the system chat message exactly once.
+      // This is outside the roomEventBus condition so it also works
+      // when roomEventBus is not configured.
+      if (leftOutcome.left && membershipId) {
+        await publishSystemMessage({
+          roomId,
+          userId,
+          body: `${displayName} left your room.`,
+          idempotencyKey: `system:leave:${roomId}:${membershipId}`,
+        });
+      }
+
+      // 6. Publish room lifecycle events.
       if (leftOutcome.left && roomEventBus) {
-        const roomSnap = await getRoomDetail(pool, roomId, request.authUser!.userId).catch(() => null);
+        const roomSnap = await getRoomDetail(
+          pool,
+          roomId,
+          userId,
+        ).catch(() => null);
+
         const ver = roomSnap?.version ?? 1;
+
         await roomEventBus.publish({
           type: 'participant.left',
           roomId,
           version: ver,
           data: {
-            userId: request.authUser!.userId,
+            userId,
             reason: 'explicit_leave',
             remainingParticipants: leftOutcome.remainingParticipants,
           },
         });
+
         await roomEventBus.publish({
           type: 'room.participants_updated',
           roomId,
           version: ver,
-          data: { reason: 'participant_left' },
+          data: {
+            reason: 'participant_left',
+          },
         });
+
         await roomEventBus.publish({
           type: 'room.capacity_updated',
           roomId,
           version: ver,
-          data: { participantCount: leftOutcome.remainingParticipants },
+          data: {
+            participantCount: leftOutcome.remainingParticipants,
+          },
         });
       }
+
+      // 7. Synchronize the legacy room projection.
       await syncLegacyRoomProjection(pool, roomId).catch(() => { });
+
       return reply.code(204).send();
     },
   );

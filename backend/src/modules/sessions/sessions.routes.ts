@@ -63,12 +63,6 @@ const changeSessionRoleBodySchema = z
   })
   .strict();
 
-const transferHostBodySchema = z
-  .object({
-    targetUserId: z.string().uuid('Target user ID must be a valid UUID.'),
-  })
-  .strict();
-
 const addCoHostBodySchema = z
   .object({
     userId: z.string().uuid('User ID must be a valid UUID.'),
@@ -342,7 +336,7 @@ export function registerSessionRoutes(
           signalType: heartbeat.deltaSeconds > 0 ? 'voice_interaction' : 'voice_co_presence',
           dedupKey: `hb:${sessionId}:${bucket}`,
           metadata: { sessionId },
-        }).catch(() => {});
+        }).catch(() => { });
       }
     }
 
@@ -563,35 +557,32 @@ export function registerSessionRoutes(
     },
   );
 
+  // Permanent Owner transfer is intentionally disabled. Keep this legacy route
+  // registered so older clients receive a clear error instead of a 404.
   app.post(
     '/api/v1/sessions/:sessionId/host/transfer',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { sessionId } = sessionIdParamSchema.parse(request.params);
-      const body = transferHostBodySchema.parse(request.body);
-      const updated = await sessionsService.changeParticipantRole({
-        sessionId,
-        actorUserId: request.authUser!.userId,
-        targetUserId: body.targetUserId,
-        nextRole: 'HOST',
-      });
-      return okResponse('Session host transferred successfully.', updated);
+      sessionIdParamSchema.parse(request.params);
+      throw new AppError(
+        409,
+        'HOST_TRANSFER_DISABLED',
+        'The permanent Owner of a voice session cannot be transferred.',
+      );
     },
   );
 
+  // Legacy alias: primary Owner transfer is disabled as well.
   app.post(
     '/api/v1/sessions/:sessionId/transfer-primary-host',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { sessionId } = sessionIdParamSchema.parse(request.params);
-      const body = transferHostBodySchema.parse(request.body);
-      const updated = await sessionsService.changeParticipantRole({
-        sessionId,
-        actorUserId: request.authUser!.userId,
-        targetUserId: body.targetUserId,
-        nextRole: 'HOST',
-      });
-      return okResponse('Primary host transferred successfully.', updated);
+      sessionIdParamSchema.parse(request.params);
+      throw new AppError(
+        409,
+        'HOST_TRANSFER_DISABLED',
+        'The permanent Owner of a voice session cannot be transferred.',
+      );
     },
   );
 

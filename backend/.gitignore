@@ -6,3 +6,5 @@ storage/
 .env.local
 coverage/
 *.log
+
+/tests/*

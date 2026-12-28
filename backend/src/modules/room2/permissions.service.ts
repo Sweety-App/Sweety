@@ -109,6 +109,7 @@ const SESSION_ROLE_PERMISSIONS: Record<VoiceSessionRole, readonly Room2Permissio
     'session.participants.mute',
     'session.participants.remove',
     'session.participants.change_role',
+    'session.co_hosts.manage',
     'session.speakers.approve',
     'session.speakers.reject',
     'session.speakers.promote',
@@ -116,6 +117,7 @@ const SESSION_ROLE_PERMISSIONS: Record<VoiceSessionRole, readonly Room2Permissio
     'session.chat.view',
     'session.chat.send',
     'session.chat.moderate',
+    'session.chat.clear',
   ],
   MODERATOR: [
     'session.participants.view',
@@ -193,9 +195,6 @@ export function resolveSessionPermissions(
         : sessionRole;
     for (const p of SESSION_ROLE_PERMISSIONS[mappedKey]) {
       perms.add(p);
-    }
-    if (mappedKey === 'CO_HOST' && options.coHostPermissions?.canClearChat === true) {
-      perms.add('session.chat.clear');
     }
     if (mappedKey === 'MODERATOR' && options.moderatorCanPublish === false) {
       perms.add('session.speakers.request');
@@ -443,9 +442,10 @@ export function assertCanModerateSessionTarget(input: {
         input.requiredPermission !== 'session.speakers.promote' &&
         input.requiredPermission !== 'session.participants.mute')) &&
     input.actorSessionRole !== 'HOST' &&
+    input.actorSessionRole !== 'CO_HOST' &&
     input.actorSpaceRole !== 'OWNER'
   ) {
-    throw new AppError(403, 'FORBIDDEN', 'Only the session host or Space owner can manage co-hosts.');
+    throw new AppError(403, 'FORBIDDEN', 'Only the session Owner or an Admin can manage Admin assignments.');
   }
 
   if (
