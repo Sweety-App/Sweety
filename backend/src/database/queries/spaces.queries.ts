@@ -364,7 +364,10 @@ export async function getSpaceDetail(
   };
 }
 
-export async function createSpace(pool: Pool, input: CreateSpaceInput): Promise<SpaceDetail> {
+export async function createSpace(
+  pool: Pool,
+  input: CreateSpaceInput,
+): Promise<SpaceDetail & { alreadyOwned: boolean }> {
   const spaceType: SpaceType = input.spaceType ?? 'PUBLIC_PARTY';
   const visibility: SpaceVisibility =
     input.visibility ?? (spaceType === 'PUBLIC_PARTY' ? 'PUBLIC' : 'PRIVATE');
@@ -373,6 +376,7 @@ export async function createSpace(pool: Pool, input: CreateSpaceInput): Promise<
   const settings = normalizeSettings(input.settings, spaceType, visibility);
 
   let createdId = '';
+  let alreadyOwned = false;
   try {
     await withTransaction(pool, async (client) => {
       if (input.idempotencyKey) {
@@ -387,14 +391,31 @@ export async function createSpace(pool: Pool, input: CreateSpaceInput): Promise<
         }
       }
 
+      // Serialize Space creation per owner so concurrent requests cannot create duplicates.
       const ownerCheck = await client.query<{ status: string }>(
-        `SELECT status FROM users WHERE id = $1`,
+        `SELECT status FROM users WHERE id = $1 FOR UPDATE`,
         [input.ownerUserId],
       );
       if (!ownerCheck.rows[0] || ownerCheck.rows[0].status !== 'active') {
         throw new AppError(403, 'ACCOUNT_RESTRICTED', 'Your account cannot create Spaces.');
       }
 
+      // Every user owns one permanent Space. Reuse it instead of creating another.
+      const ownedSpaceRes = await client.query<{ id: string }>(
+        `SELECT id
+         FROM spaces
+         WHERE owner_user_id = $1 AND status = 'ACTIVE'
+         ORDER BY created_at ASC
+         LIMIT 1`,
+        [input.ownerUserId],
+      );
+      if (ownedSpaceRes.rows[0]) {
+        createdId = ownedSpaceRes.rows[0].id;
+        alreadyOwned = true;
+        return;
+      }
+
+      // Keep the configured limit check as an additional safeguard.
       if (input.maxOwnedLimit) {
         const countRes = await client.query<{ cnt: number }>(
           `SELECT COUNT(*)::INT AS cnt FROM spaces WHERE owner_user_id = $1 AND status = 'ACTIVE'`,
@@ -492,7 +513,7 @@ export async function createSpace(pool: Pool, input: CreateSpaceInput): Promise<
 
   const detail = await getSpaceDetail(pool, createdId, input.ownerUserId);
   if (!detail) throw new AppError(404, 'SPACE_NOT_FOUND', 'Space not found.');
-  return detail;
+  return { ...detail, alreadyOwned };
 }
 
 export async function updateSpace(
