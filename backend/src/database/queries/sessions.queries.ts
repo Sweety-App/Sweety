@@ -170,7 +170,23 @@ async function enqueueParticipantPermissionSyncTx(
     stagePosition: SessionStagePosition;
   },
 ): Promise<void> {
-  const member = await getSpaceMembershipRow(client, input.spaceId, input.userId);
+  const member = await getSpaceMembershipRow(
+    client,
+    input.spaceId,
+    input.userId,
+  );
+
+  if (
+    member.isBanned ||
+    !member.role ||
+    !['OWNER', 'ADMIN'].includes(member.role)
+  ) {
+    throw new AppError(
+      403,
+      'SPACE_SESSION_START_FORBIDDEN',
+      'Only the Space owner or an admin can start a voice session.',
+    );
+  }
   await enqueueRoom2OutboxTx(client, {
     aggregateType: 'SESSION', aggregateId: input.sessionId, spaceId: input.spaceId,
     sessionId: input.sessionId, eventType: 'livekit.update_participant',
