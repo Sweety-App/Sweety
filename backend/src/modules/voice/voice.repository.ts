@@ -4,26 +4,76 @@ import { withTransaction } from '../../database/connection/pool.js';
 import { authorizeLiveKitTokenForMember } from '../../database/queries/room-lifecycle.queries.js';
 import { recordRoomEventTx } from '../../database/queries/room-helpers.js';
 import type { RoomRole } from '../../types/contracts.js';
+import { logMicAuthDiag } from '../room2/permissions.service.js';
 import { type AuthorizedVoiceTokenClaim, resolveVoiceRoleGrants } from './voice.types.js';
 
 export async function authorizeVoiceRoomMember(
   db: SqlExecutor,
   roomId: string,
   userId: string,
+  options: { moderatorCanPublish?: boolean } = {},
 ): Promise<AuthorizedVoiceTokenClaim> {
   const member = await authorizeLiveKitTokenForMember(db, roomId, userId);
-  const grants = resolveVoiceRoleGrants(member.role, {
-    spaceRole: member.spaceRole,
-  });
-  return {
+
+  logMicAuthDiag({
+    stage: 'DB_AUTH_RESULT',
+    userId,
     roomId,
+    spaceId: member.spaceId,
+    sessionId: member.sessionId,
+    spaceRole: member.spaceRole,
+    sessionRole: member.role,
+    stagePosition: member.stagePosition,
+    managementRole: member.managementRole,
+    moderatorCanPublish: options.moderatorCanPublish,
+    source: 'authorizeVoiceRoomMember',
+  });
+
+  const grants = resolveVoiceRoleGrants(member.role, {
+    moderatorCanPublish: options.moderatorCanPublish,
+    spaceRole: member.spaceRole,
+    managementRole: member.managementRole,
+    stagePosition: member.stagePosition,
+    diagContext: {
+      userId,
+      roomId,
+      spaceId: member.spaceId,
+      sessionId: member.sessionId,
+      source: 'authorizeVoiceRoomMember',
+    },
+  });
+
+  const claim: AuthorizedVoiceTokenClaim = {
+    roomId,
+    spaceId: member.spaceId,
+    sessionId: member.sessionId,
     livekitRoomName: member.livekitRoomName,
     participantId: member.participantIdentity,
     username: member.username,
     role: member.role,
     spaceRole: member.spaceRole,
+    managementRole: member.managementRole,
+    stagePosition: member.stagePosition,
     canPublishAudio: grants.canPublish,
   };
+
+  logMicAuthDiag({
+    stage: 'BACKEND_AUTH_CLAIM',
+    userId,
+    roomId,
+    spaceId: claim.spaceId,
+    sessionId: claim.sessionId,
+    spaceRole: claim.spaceRole,
+    sessionRole: claim.role,
+    stagePosition: claim.stagePosition,
+    managementRole: claim.managementRole,
+    canPublish: grants.canPublish,
+    canSubscribe: grants.canSubscribe,
+    canPublishData: grants.canPublishData,
+    source: 'authorizeVoiceRoomMember',
+  });
+
+  return claim;
 }
 
 export async function revertParticipantRoleAfterSfuFailure(

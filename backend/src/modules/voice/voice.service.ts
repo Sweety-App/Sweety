@@ -29,12 +29,16 @@ export async function issueVoiceRoomToken(
   deps: VoiceServiceDeps,
   input: { roomId: string; userId: string; ttlSeconds?: number },
 ): Promise<VoiceTokenResponse> {
-  const claim = await authorizeVoiceRoomMember(deps.pool, input.roomId, input.userId);
+  const claim = await authorizeVoiceRoomMember(deps.pool, input.roomId, input.userId, {
+    moderatorCanPublish: deps.env.MODERATOR_CAN_PUBLISH_AUDIO,
+  });
   const expiresInSeconds = input.ttlSeconds ?? LIVEKIT_DEFAULT_TOKEN_TTL_SECONDS;
   const rtcToken = await deps.livekitAdapter.signParticipantToken({
     livekitRoomName: claim.livekitRoomName,
     identity: claim.participantId,
     userId: input.userId,
+    spaceId: claim.spaceId,
+    sessionId: claim.sessionId,
     username: claim.username,
     role: claim.role,
     managementRole: claim.managementRole,
@@ -58,8 +62,12 @@ export async function issueVoiceRoomToken(
     livekitUrl: deps.env.LIVEKIT_URL,
     participantId: claim.participantId,
     livekitRoomName: claim.livekitRoomName,
+    ...(claim.spaceId !== undefined ? { spaceId: claim.spaceId } : {}),
+    ...(claim.sessionId !== undefined ? { sessionId: claim.sessionId } : {}),
     role: claim.role,
     ...(claim.spaceRole !== undefined ? { spaceRole: claim.spaceRole } : {}),
+    ...(claim.managementRole !== undefined ? { managementRole: claim.managementRole } : {}),
+    ...(claim.stagePosition !== undefined ? { stagePosition: claim.stagePosition } : {}),
     canPublishAudio: grants.canPublish,
     expiresInSeconds,
     expiresAt: new Date(Date.now() + expiresInSeconds * 1000).toISOString(),

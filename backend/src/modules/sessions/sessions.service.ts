@@ -34,7 +34,7 @@ import {
   switchSessionSeatTx,
   updateCoHostPermissionsTx,
 } from '../../database/queries/sessions.queries.js';
-import { resolveSessionPermissions } from '../room2/permissions.service.js';
+import { logMicAuthDiag, resolveSessionPermissions } from '../room2/permissions.service.js';
 import { processRoom2OutboxEvents } from '../room2/outbox.service.js';
 import type { Room2RedisLayer } from '../room2/redis.services.js';
 import type { CoHostPermissions, VoiceSessionRole } from '../room2/room2.types.js';
@@ -130,7 +130,9 @@ export class SessionsService {
 
   async getSession(sessionId: string, viewerUserId: string) {
     const onlineIds = await this.deps.redisLayer.sessionPresence.getSessionOnlineUserIds(sessionId);
-    const detail = await getSessionDetail(this.deps.pool, sessionId, viewerUserId, onlineIds);
+    const detail = await getSessionDetail(this.deps.pool, sessionId, viewerUserId, onlineIds, {
+      moderatorCanPublish: this.deps.env.MODERATOR_CAN_PUBLISH_AUDIO,
+    });
     if (detail) {
       await this.deps.redisLayer.sessionStateCache.set(sessionId, {
         id: detail.id,
@@ -215,6 +217,7 @@ export class SessionsService {
           input.userId,
           {
             idempotencyKey: input.idempotencyKey,
+            moderatorCanPublish: this.deps.env.MODERATOR_CAN_PUBLISH_AUDIO,
           }
         )
       );
@@ -387,8 +390,27 @@ export class SessionsService {
     // 1. Measure PostgreSQL authorization
     const claim = await measure(
       "POSTGRES_AUTHORIZE_LIVEKIT_MEMBER",
-      () => authorizeSessionLiveKitMember(this.deps.pool, sessionId, userId),
+      () =>
+        authorizeSessionLiveKitMember(this.deps.pool, sessionId, userId, {
+          moderatorCanPublish: this.deps.env.MODERATOR_CAN_PUBLISH_AUDIO,
+        }),
     );
+
+    logMicAuthDiag({
+      stage: "BACKEND_AUTH_CLAIM",
+      userId,
+      spaceId: claim.spaceId,
+      sessionId: claim.sessionId,
+      spaceRole: claim.spaceRole,
+      sessionRole: claim.role,
+      stagePosition: claim.stagePosition,
+      managementRole: claim.managementRole,
+      moderatorCanPublish: this.deps.env.MODERATOR_CAN_PUBLISH_AUDIO,
+      canPublish: claim.canPublishAudio,
+      canSubscribe: true,
+      canPublishData: claim.canPublishAudio,
+      source: "SessionsService.issueToken",
+    });
 
     const effectiveTtl = ttlSeconds ?? LIVEKIT_DEFAULT_TOKEN_TTL_SECONDS;
 
@@ -400,6 +422,8 @@ export class SessionsService {
           livekitRoomName: claim.livekitRoomName,
           identity: claim.participantIdentity,
           userId,
+          spaceId: claim.spaceId,
+          sessionId: claim.sessionId,
           username: claim.username,
           role: claim.role,
           managementRole: claim.managementRole,
@@ -580,7 +604,10 @@ export class SessionsService {
     targetUserId: string;
     muted: boolean;
   }) {
-    const res = await setSessionParticipantMute(this.deps.pool, input);
+    const res = await setSessionParticipantMute(this.deps.pool, {
+      ...input,
+      moderatorCanPublish: this.deps.env.MODERATOR_CAN_PUBLISH_AUDIO,
+    });
     if (this.deps.livekitAdapter.enabled) {
       const isSelfSync = input.actorUserId === input.targetUserId;
       try {
@@ -677,6 +704,8 @@ export class SessionsService {
             livekitRoomName: reviewed.livekitRoomName,
             identity: reviewed.targetIdentity,
             role: promotedRole,
+            managementRole: reviewed.managementRole,
+            spaceRole: reviewed.spaceRole,
             stagePosition: 'SPEAKER',
           });
           await this.deps.pool.query(

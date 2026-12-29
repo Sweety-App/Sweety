@@ -100,25 +100,12 @@ export function resolveLiveKitRoleGrants(
   role: RoomRole,
   options: ResolveRoomPermissionsOptions = {},
 ): RoomVoiceGrants {
-  if (
-    options.moderatorCanPublish !== undefined ||
-    options.stagePosition !== undefined ||
-    options.spaceRole !== undefined ||
-    options.managementRole !== undefined
-  ) {
-    return resolveSessionLiveKitGrants(role, {
-      moderatorCanPublish: options.moderatorCanPublish,
-      stagePosition: options.stagePosition,
-      spaceRole: options.spaceRole,
-      managementRole: options.managementRole,
-    });
-  }
-  const perms = resolveRoomPermissions(role, options);
-  return {
-    canPublish: perms.canPublishAudio,
-    canSubscribe: perms.canSubscribe,
-    canPublishData: perms.canPublishData,
-  };
+  return resolveSessionLiveKitGrants(role, {
+    moderatorCanPublish: options.moderatorCanPublish,
+    stagePosition: options.stagePosition,
+    spaceRole: options.spaceRole,
+    managementRole: options.managementRole,
+  });
 }
 
 export function assertCanReviewSpeakerRequests(role: RoomRole | null): void {

@@ -178,7 +178,10 @@ export class SpacesService {
     targetUserId: string;
     nextRole: SpaceRole;
   }) {
-    const res = await changeSpaceMemberRole(this.deps.pool, input);
+    const res = await changeSpaceMemberRole(this.deps.pool, {
+      ...input,
+      moderatorCanPublish: this.deps.env.MODERATOR_CAN_PUBLISH_AUDIO,
+    });
     if (res.affectedSessionIds.length > 0) {
       await Promise.all(
         res.affectedSessionIds.map((sessionId) =>

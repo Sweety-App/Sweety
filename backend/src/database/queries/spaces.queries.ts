@@ -1129,6 +1129,7 @@ export async function changeSpaceMemberRole(
     actorUserId: string;
     targetUserId: string;
     nextRole: SpaceRole;
+    moderatorCanPublish?: boolean;
   },
 ): Promise<{ userId: string; role: SpaceRole; spaceVersion: number; affectedSessionIds: string[] }> {
   return withTransaction(pool, async (client) => {
@@ -1234,9 +1235,16 @@ export async function changeSpaceMemberRole(
     for (const row of activeSessionsRes.rows) {
       affectedSessionIds.push(row.session_id);
       const nextGrants = resolveSessionLiveKitGrants(row.role, {
+        moderatorCanPublish: input.moderatorCanPublish,
         managementRole: row.management_role,
         spaceRole: input.nextRole,
         stagePosition: row.stage_position,
+        diagContext: {
+          userId: input.targetUserId,
+          spaceId: input.spaceId,
+          sessionId: row.session_id,
+          source: 'changeSpaceMemberRole',
+        },
       });
       if (!nextGrants.canPublish && !row.is_muted) {
         await client.query(

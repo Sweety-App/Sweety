@@ -17,6 +17,49 @@ export interface VoiceCapabilityGrants {
   canPublishData: boolean;
 }
 
+export interface MicAuthDiagPayload {
+  stage:
+    | 'DB_AUTH_RESULT'
+    | 'BACKEND_AUTH_CLAIM'
+    | 'PERMISSION_RESOLVER_INPUT'
+    | 'PERMISSION_RESOLVER_OUTPUT'
+    | 'LIVEKIT_TOKEN_GRANT';
+  userId?: string | null;
+  spaceId?: string | null;
+  sessionId?: string | null;
+  roomId?: string | null;
+  spaceRole?: SpaceRole | null;
+  sessionRole?: RoomRole | VoiceSessionRole | string | null;
+  stagePosition?: SessionStagePosition | null;
+  managementRole?: SessionManagementRole | null;
+  moderatorCanPublish?: boolean;
+  canPublish?: boolean;
+  canSubscribe?: boolean;
+  canPublishData?: boolean;
+  source?: string;
+}
+
+export function logMicAuthDiag(payload: MicAuthDiagPayload): void {
+  console.info('[MIC_AUTH_DIAG]', {
+    stage: payload.stage,
+    userId: payload.userId ?? null,
+    spaceId: payload.spaceId ?? null,
+    sessionId: payload.sessionId ?? null,
+    ...(payload.roomId ? { roomId: payload.roomId } : {}),
+    spaceRole: payload.spaceRole ?? null,
+    sessionRole: payload.sessionRole ?? null,
+    stagePosition: payload.stagePosition ?? null,
+    managementRole: payload.managementRole ?? null,
+    ...(payload.moderatorCanPublish !== undefined
+      ? { moderatorCanPublish: payload.moderatorCanPublish }
+      : {}),
+    ...(payload.canPublish !== undefined ? { canPublish: payload.canPublish } : {}),
+    ...(payload.canSubscribe !== undefined ? { canSubscribe: payload.canSubscribe } : {}),
+    ...(payload.canPublishData !== undefined ? { canPublishData: payload.canPublishData } : {}),
+    ...(payload.source ? { source: payload.source } : {}),
+  });
+}
+
 const SPACE_ROLE_PERMISSIONS: Record<SpaceRole, readonly Room2Permission[]> = {
   OWNER: [
     'space.view',
@@ -206,6 +249,7 @@ export function resolveSessionPermissions(
       options.stagePosition === 'LISTENER' &&
       spaceRole !== 'OWNER' &&
       spaceRole !== 'ADMIN' &&
+      !(spaceRole === 'MODERATOR' && (options.moderatorCanPublish ?? true)) &&
       sessionRole !== 'HOST' &&
       sessionRole !== 'CO_HOST'
     ) {
@@ -214,6 +258,7 @@ export function resolveSessionPermissions(
       options.stagePosition === 'SPEAKER' ||
       spaceRole === 'OWNER' ||
       spaceRole === 'ADMIN' ||
+      (spaceRole === 'MODERATOR' && (options.moderatorCanPublish ?? true)) ||
       sessionRole === 'HOST' ||
       sessionRole === 'CO_HOST'
     ) {
@@ -274,37 +319,79 @@ export function resolveSessionLiveKitGrants(
     stagePosition?: SessionStagePosition | null;
     spaceRole?: SpaceRole | null;
     managementRole?: SessionManagementRole | null;
+    diagContext?: {
+      userId?: string | null;
+      spaceId?: string | null;
+      sessionId?: string | null;
+      roomId?: string | null;
+      source?: string;
+    };
   } = {},
 ): VoiceCapabilityGrants {
-  // Space OWNER and ADMIN hold direct microphone publishing rights regardless of stagePosition or default role.
-  if (options.spaceRole === 'OWNER' || options.spaceRole === 'ADMIN') {
-    return { canPublish: true, canSubscribe: true, canPublishData: true };
-  }
-
-  // Session HOST and CO_HOST retain microphone publishing rights regardless of stagePosition.
-  if (options.managementRole === 'HOST' || options.managementRole === 'CO_HOST') {
-    return { canPublish: true, canSubscribe: true, canPublishData: true };
-  }
-
   const sessionRole = normalizeToSessionRole(role);
-  switch (sessionRole) {
-    case 'HOST':
-    case 'CO_HOST':
-    case 'SPEAKER':
-      return { canPublish: true, canSubscribe: true, canPublishData: true };
-    case 'MODERATOR': {
-      if (options.stagePosition === 'LISTENER') {
-        return { canPublish: false, canSubscribe: true, canPublishData: false };
-      }
-      const canPublish = options.moderatorCanPublish ?? true;
-      return { canPublish, canSubscribe: true, canPublishData: canPublish };
-    }
-    case 'LISTENER':
-      if (options.stagePosition === 'SPEAKER') {
-        return { canPublish: true, canSubscribe: true, canPublishData: true };
-      }
-      return { canPublish: false, canSubscribe: true, canPublishData: false };
+  if (options.diagContext) {
+    logMicAuthDiag({
+      stage: 'PERMISSION_RESOLVER_INPUT',
+      userId: options.diagContext.userId,
+      spaceId: options.diagContext.spaceId,
+      sessionId: options.diagContext.sessionId,
+      roomId: options.diagContext.roomId,
+      spaceRole: options.spaceRole ?? null,
+      sessionRole,
+      stagePosition: options.stagePosition ?? null,
+      managementRole: options.managementRole ?? null,
+      moderatorCanPublish: options.moderatorCanPublish,
+      source: options.diagContext.source,
+    });
   }
+
+  let grants: VoiceCapabilityGrants;
+  // 1. Space OWNER and ADMIN in this Space always have direct mic publishing access regardless of stagePosition.
+  if (options.spaceRole === 'OWNER' || options.spaceRole === 'ADMIN') {
+    grants = { canPublish: true, canSubscribe: true, canPublishData: true };
+  } else if (options.managementRole === 'HOST' || options.managementRole === 'CO_HOST') {
+    // 2. Session HOST and CO_HOST retain microphone publishing access regardless of stagePosition.
+    grants = { canPublish: true, canSubscribe: true, canPublishData: true };
+  } else if (sessionRole === 'HOST' || sessionRole === 'CO_HOST' || sessionRole === 'SPEAKER') {
+    // 3. Explicit HOST, CO_HOST, and SPEAKER session roles are allowed to publish.
+    grants = { canPublish: true, canSubscribe: true, canPublishData: true };
+  } else if (options.spaceRole === 'MODERATOR') {
+    // 4a. Permanent Space MODERATOR follows configured moderator publishing policy.
+    const canPublish = options.stagePosition === 'SPEAKER' || (options.moderatorCanPublish ?? true);
+    grants = { canPublish, canSubscribe: true, canPublishData: canPublish };
+  } else if (sessionRole === 'MODERATOR') {
+    // 4b. Session MODERATOR follows configured policy unless explicitly placed into LISTENER audience.
+    const canPublish =
+      options.stagePosition === 'LISTENER' ? false : (options.moderatorCanPublish ?? true);
+    grants = { canPublish, canSubscribe: true, canPublishData: canPublish };
+  } else if (options.stagePosition === 'SPEAKER') {
+    // 5. Explicit stage speaker promotion grants mic publishing even for MEMBER/GUEST.
+    grants = { canPublish: true, canSubscribe: true, canPublishData: true };
+  } else {
+    // 6. Regular MEMBER or GUEST with LISTENER role/stagePosition stays receive-only.
+    grants = { canPublish: false, canSubscribe: true, canPublishData: false };
+  }
+
+  if (options.diagContext) {
+    logMicAuthDiag({
+      stage: 'PERMISSION_RESOLVER_OUTPUT',
+      userId: options.diagContext.userId,
+      spaceId: options.diagContext.spaceId,
+      sessionId: options.diagContext.sessionId,
+      roomId: options.diagContext.roomId,
+      spaceRole: options.spaceRole ?? null,
+      sessionRole,
+      stagePosition: options.stagePosition ?? null,
+      managementRole: options.managementRole ?? null,
+      moderatorCanPublish: options.moderatorCanPublish,
+      canPublish: grants.canPublish,
+      canSubscribe: grants.canSubscribe,
+      canPublishData: grants.canPublishData,
+      source: options.diagContext.source,
+    });
+  }
+
+  return grants;
 }
 
 export function hasSpacePermission(

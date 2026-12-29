@@ -1,6 +1,7 @@
 import { AccessToken, type ClaimGrants, TokenVerifier } from 'livekit-server-sdk';
 import type { AppEnv } from '../../../config/env.js';
 import type { RoomRole } from '../../../types/contracts.js';
+import { logMicAuthDiag } from '../../room2/permissions.service.js';
 import type {
   SessionManagementRole,
   SessionStagePosition,
@@ -14,6 +15,9 @@ export interface MintLiveKitAccessTokenInput {
   env: AppEnv;
   livekitRoomName: string;
   participantIdentity: string;
+  userId?: string;
+  spaceId?: string | null;
+  sessionId?: string | null;
   username: string;
   role: RoomRole | VoiceSessionRole;
   managementRole?: SessionManagementRole | null;
@@ -41,6 +45,27 @@ export async function mintLiveKitAccessToken(
     stagePosition: input.stagePosition,
     spaceRole: input.spaceRole,
     managementRole: input.managementRole,
+    diagContext: {
+      userId: input.userId ?? null,
+      spaceId: input.spaceId ?? null,
+      sessionId: input.sessionId ?? null,
+      source: 'mintLiveKitAccessToken',
+    },
+  });
+
+  logMicAuthDiag({
+    stage: 'LIVEKIT_TOKEN_GRANT',
+    userId: input.userId ?? null,
+    spaceId: input.spaceId ?? null,
+    sessionId: input.sessionId ?? null,
+    spaceRole: input.spaceRole ?? null,
+    sessionRole: input.role,
+    stagePosition: input.stagePosition ?? null,
+    managementRole: input.managementRole ?? null,
+    canPublish: grants.canPublish,
+    canSubscribe: grants.canSubscribe,
+    canPublishData: grants.canPublishData,
+    source: 'mintLiveKitAccessToken',
   });
 
   const token = new AccessToken(input.env.LIVEKIT_API_KEY, input.env.LIVEKIT_API_SECRET, {

@@ -1,6 +1,10 @@
 import type { Pool, PoolClient } from 'pg';
 import type { LiveKitAdapter, LiveKitWebhookEvent } from '../../providers/livekit.provider.js';
-import type { SpaceRole } from '../../modules/room2/room2.types.js';
+import type {
+  SessionManagementRole,
+  SessionStagePosition,
+  SpaceRole,
+} from '../../modules/room2/room2.types.js';
 import { assertCanEndRoom, assertCanTransferHost } from '../../modules/rooms/room-permissions.service.js';
 import type {
   CoverImageId,
@@ -1277,31 +1281,72 @@ export async function authorizeLiveKitTokenForMember(
   participantIdentity: string;
   username: string;
   role: RoomRole;
+  spaceId: string | null;
+  sessionId: string | null;
   spaceRole: SpaceRole | null;
+  managementRole: SessionManagementRole;
+  stagePosition: SessionStagePosition;
 }> {
   const member = await requireActiveRoomMembership(db, roomId, userId, {
     allowedRoomStatuses: ['live'],
     requireMember: true,
     notMemberMessage: 'Join the room before requesting an audio token.',
   });
-  const spaceRoleRes = await query<{ role: SpaceRole }>(
+  const linkedRes = await query<{
+    space_id: string | null;
+    session_id: string | null;
+    space_role: SpaceRole | null;
+    management_role: SessionManagementRole | null;
+    stage_position: SessionStagePosition | null;
+  }>(
     db,
-    `SELECT sm.role
+    `SELECT s.id AS space_id,
+            vs.id AS session_id,
+            sm.role AS space_role,
+            sp.management_role,
+            sp.stage_position
      FROM spaces s
-     JOIN space_members sm
+     LEFT JOIN space_members sm
        ON sm.space_id = s.id
       AND sm.user_id = $2
       AND sm.status = 'ACTIVE'
+     LEFT JOIN voice_sessions vs
+       ON vs.space_id = s.id
+      AND vs.status IN ('CREATED', 'OPEN', 'LIVE', 'EMPTY', 'SUSPENDED')
+     LEFT JOIN session_participants sp
+       ON sp.session_id = vs.id
+      AND sp.user_id = $2
+      AND sp.left_at IS NULL
+      AND sp.status IN ('PENDING', 'JOINED', 'DISCONNECTED')
      WHERE s.legacy_room_id = $1
+     ORDER BY vs.created_at DESC NULLS LAST
      LIMIT 1`,
     [roomId, userId],
   );
+  const linked = linkedRes.rows[0];
+  const spaceId = linked?.space_id ?? null;
+  const sessionId = linked?.session_id ?? null;
+  const spaceRole = linked?.space_role ?? null;
+  const managementRole: SessionManagementRole =
+    linked?.management_role ??
+    (member.role === 'host'
+      ? 'HOST'
+      : member.role === 'moderator'
+        ? 'MODERATOR'
+        : 'MEMBER');
+  const stagePosition: SessionStagePosition =
+    linked?.stage_position ?? (member.role === 'listener' ? 'LISTENER' : 'SPEAKER');
+
   return {
     livekitRoomName: member.livekitRoomName,
     participantIdentity: member.livekitIdentity!,
     username: member.username,
     role: member.role!,
-    spaceRole: spaceRoleRes.rows[0]?.role ?? null,
+    spaceId,
+    sessionId,
+    spaceRole,
+    managementRole,
+    stagePosition,
   };
 }
 
