@@ -114,6 +114,7 @@ export const ROOM2_EVENT_NAMES = [
   'space.member.joined',
   'space.member.left',
   'space.member.removed',
+  'space.member.unbanned',
   'space.member.role_changed',
   'space.invitation.created',
   'space.invitation.accepted',
@@ -231,6 +232,7 @@ export interface SpaceMemberItem {
   id: string;
   spaceId: string;
   userId: string;
+  publicProfileId?: string;
   username: string;
   displayName: string;
   avatarId: AvatarId;
@@ -239,6 +241,23 @@ export interface SpaceMemberItem {
   isOnline: boolean;
   joinedAt: string;
   roleUpdatedAt: string | null;
+}
+
+export interface SpaceBannedMemberItem {
+  id: string;
+  spaceId: string;
+  userId: string;
+  publicProfileId?: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  previousRole: SpaceRole;
+  isPermanent: boolean;
+  banExpiresAt: string | null;
+  banReason: string | null;
+  bannedAt: string | null;
+  bannedBy: string | null;
+  bannedByName: string | null;
 }
 
 export interface SpaceInvitationItem {
@@ -307,6 +326,7 @@ export interface SessionSeatItem {
     role: VoiceSessionRole;
     managementRole?: SessionManagementRole;
     stagePosition?: SessionStagePosition;
+    spaceRole?: SpaceRole | null;
     hostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
     isMuted: boolean;
   };
@@ -356,6 +376,7 @@ export interface VoiceSessionDetail extends VoiceSessionSummary {
   myCoHostPermissions?: CoHostPermissions | null;
   myHostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
   mySpaceRole: SpaceRole | null;
+  myCanPublishAudio?: boolean;
   mySeatNumber: number | null;
   myMuted: boolean;
   myStatus: SessionParticipantStatus | null;

@@ -4,7 +4,7 @@ import { withTransaction } from '../../database/connection/pool.js';
 import { authorizeLiveKitTokenForMember } from '../../database/queries/room-lifecycle.queries.js';
 import { recordRoomEventTx } from '../../database/queries/room-helpers.js';
 import type { RoomRole } from '../../types/contracts.js';
-import type { AuthorizedVoiceTokenClaim } from './voice.types.js';
+import { type AuthorizedVoiceTokenClaim, resolveVoiceRoleGrants } from './voice.types.js';
 
 export async function authorizeVoiceRoomMember(
   db: SqlExecutor,
@@ -12,12 +12,17 @@ export async function authorizeVoiceRoomMember(
   userId: string,
 ): Promise<AuthorizedVoiceTokenClaim> {
   const member = await authorizeLiveKitTokenForMember(db, roomId, userId);
+  const grants = resolveVoiceRoleGrants(member.role, {
+    spaceRole: member.spaceRole,
+  });
   return {
     roomId,
     livekitRoomName: member.livekitRoomName,
     participantId: member.participantIdentity,
     username: member.username,
     role: member.role,
+    spaceRole: member.spaceRole,
+    canPublishAudio: grants.canPublish,
   };
 }
 

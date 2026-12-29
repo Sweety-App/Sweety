@@ -37,12 +37,18 @@ export async function issueVoiceRoomToken(
     userId: input.userId,
     username: claim.username,
     role: claim.role,
+    managementRole: claim.managementRole,
+    spaceRole: claim.spaceRole,
+    stagePosition: claim.stagePosition,
     ttlSeconds: expiresInSeconds,
   });
 
   // Verify role capabilities cleanly via centralized policy
-  resolveLiveKitRoleGrants(claim.role, {
+  const grants = resolveLiveKitRoleGrants(claim.role, {
     moderatorCanPublish: deps.env.MODERATOR_CAN_PUBLISH_AUDIO,
+    spaceRole: claim.spaceRole,
+    managementRole: claim.managementRole,
+    stagePosition: claim.stagePosition,
   });
 
   return {
@@ -53,6 +59,8 @@ export async function issueVoiceRoomToken(
     participantId: claim.participantId,
     livekitRoomName: claim.livekitRoomName,
     role: claim.role,
+    ...(claim.spaceRole !== undefined ? { spaceRole: claim.spaceRole } : {}),
+    canPublishAudio: grants.canPublish,
     expiresInSeconds,
     expiresAt: new Date(Date.now() + expiresInSeconds * 1000).toISOString(),
   };

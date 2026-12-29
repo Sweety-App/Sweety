@@ -1,7 +1,12 @@
 import { AccessToken, type ClaimGrants, TokenVerifier } from 'livekit-server-sdk';
 import type { AppEnv } from '../../../config/env.js';
 import type { RoomRole } from '../../../types/contracts.js';
-import type { SessionStagePosition, VoiceSessionRole } from '../../room2/room2.types.js';
+import type {
+  SessionManagementRole,
+  SessionStagePosition,
+  SpaceRole,
+  VoiceSessionRole,
+} from '../../room2/room2.types.js';
 import { resolveVoiceRoleGrants } from '../voice.types.js';
 import { clampLiveKitTokenTtl } from '../voice.validation.js';
 
@@ -11,6 +16,8 @@ export interface MintLiveKitAccessTokenInput {
   participantIdentity: string;
   username: string;
   role: RoomRole | VoiceSessionRole;
+  managementRole?: SessionManagementRole | null;
+  spaceRole?: SpaceRole | null;
   stagePosition?: SessionStagePosition | null;
   ttlSeconds?: number;
 }
@@ -32,13 +39,21 @@ export async function mintLiveKitAccessToken(
   const grants = resolveVoiceRoleGrants(input.role, {
     moderatorCanPublish: input.env.MODERATOR_CAN_PUBLISH_AUDIO,
     stagePosition: input.stagePosition,
+    spaceRole: input.spaceRole,
+    managementRole: input.managementRole,
   });
 
   const token = new AccessToken(input.env.LIVEKIT_API_KEY, input.env.LIVEKIT_API_SECRET, {
     identity: input.participantIdentity,
     name: input.username,
     ttl: ttlSeconds,
-    metadata: JSON.stringify({ role: input.role, stagePosition: input.stagePosition ?? null }),
+    metadata: JSON.stringify({
+      role: input.role,
+      managementRole: input.managementRole ?? null,
+      spaceRole: input.spaceRole ?? null,
+      stagePosition: input.stagePosition ?? null,
+      canPublishAudio: grants.canPublish,
+    }),
   });
 
   token.addGrant({

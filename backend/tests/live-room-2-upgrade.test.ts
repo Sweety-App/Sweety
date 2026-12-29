@@ -457,7 +457,7 @@ describe('Tweo Live Room 2.0 Production Upgrade Integration', () => {
       expect(leaveHostSeatRes.statusCode, leaveHostSeatRes.body).toBe(200);
       expect(unwrap<{ occupied: boolean }>(leaveHostSeatRes).occupied).toBe(false);
 
-      // Re-minting LiveKit token for Audience HOST must enforce `canPublish: false`
+      // Host retains LiveKit publish permissions as OWNER / HOST even when unseated in Audience
       const audienceTokenRes = await app.inject({
         method: 'POST',
         url: `/api/v1/sessions/${sessionId}/token`,
@@ -466,13 +466,23 @@ describe('Tweo Live Room 2.0 Production Upgrade Integration', () => {
       expect(audienceTokenRes.statusCode, audienceTokenRes.body).toBe(200);
       const audienceJwt = unwrap<{ rtcToken: string }>(audienceTokenRes).rtcToken;
       const decodedAudienceClaims = decodeJwt(audienceJwt) as { video?: { canPublish?: boolean } };
-      expect(decodedAudienceClaims.video?.canPublish).toBe(false);
+      expect(decodedAudienceClaims.video?.canPublish).toBe(true);
 
-      // Audience Host must be blocked from unmuting while in Audience
+      // Regular unseated LISTENER without stage seat or admin role must have canPublish = false and be blocked from unmuting
+      const listenerTokenRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/token`,
+        headers: { authorization: `Bearer ${regularListener.accessToken}` },
+      });
+      expect(listenerTokenRes.statusCode, listenerTokenRes.body).toBe(200);
+      const listenerJwt = unwrap<{ rtcToken: string }>(listenerTokenRes).rtcToken;
+      const decodedListenerClaims = decodeJwt(listenerJwt) as { video?: { canPublish?: boolean } };
+      expect(decodedListenerClaims.video?.canPublish).toBe(false);
+
       const audienceUnmute = await app.inject({
         method: 'POST',
-        url: `/api/v1/sessions/${sessionId}/participants/${host.userId}/unmute`,
-        headers: { authorization: `Bearer ${host.accessToken}` },
+        url: `/api/v1/sessions/${sessionId}/participants/${regularListener.userId}/unmute`,
+        headers: { authorization: `Bearer ${regularListener.accessToken}` },
         payload: {},
       });
       expect(audienceUnmute.statusCode).toBe(409);

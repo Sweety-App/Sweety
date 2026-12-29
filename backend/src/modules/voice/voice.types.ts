@@ -1,5 +1,10 @@
 import type { RoomModerationAction, RoomRole } from '../../types/contracts.js';
-import type { SessionStagePosition, VoiceSessionRole } from '../room2/room2.types.js';
+import type {
+  SessionManagementRole,
+  SessionStagePosition,
+  SpaceRole,
+  VoiceSessionRole,
+} from '../room2/room2.types.js';
 import { resolveSessionLiveKitGrants } from '../room2/permissions.service.js';
 
 export const LIVEKIT_DEFAULT_TOKEN_TTL_SECONDS = 600;
@@ -18,7 +23,12 @@ export interface VoiceRoleGrants {
  */
 export function resolveVoiceRoleGrants(
   role: RoomRole | VoiceSessionRole,
-  options: { moderatorCanPublish?: boolean; stagePosition?: SessionStagePosition | null } = {},
+  options: {
+    moderatorCanPublish?: boolean;
+    stagePosition?: SessionStagePosition | null;
+    spaceRole?: SpaceRole | null;
+    managementRole?: SessionManagementRole | null;
+  } = {},
 ): VoiceRoleGrants {
   return resolveSessionLiveKitGrants(role, options);
 }
@@ -42,6 +52,8 @@ export interface SignParticipantTokenInput {
   userId?: string;
   username: string;
   role: RoomRole | VoiceSessionRole;
+  managementRole?: SessionManagementRole | null;
+  spaceRole?: SpaceRole | null;
   stagePosition?: SessionStagePosition | null;
   ttlSeconds?: number;
 }
@@ -58,6 +70,8 @@ export interface LiveKitAdapter {
     livekitRoomName: string;
     identity: string;
     role: RoomRole | VoiceSessionRole;
+    managementRole?: SessionManagementRole | null;
+    spaceRole?: SpaceRole | null;
     stagePosition?: SessionStagePosition | null;
   }): Promise<void>;
   muteParticipantAudio?(input: {
@@ -83,6 +97,10 @@ export interface AuthorizedVoiceTokenClaim {
   participantId: string;
   username: string;
   role: RoomRole;
+  spaceRole?: SpaceRole | null;
+  managementRole?: SessionManagementRole | null;
+  stagePosition?: SessionStagePosition | null;
+  canPublishAudio?: boolean;
 }
 
 export interface VoiceTokenResponse {
@@ -93,6 +111,8 @@ export interface VoiceTokenResponse {
   participantId: string;
   livekitRoomName: string;
   role: RoomRole;
+  spaceRole?: SpaceRole | null;
+  canPublishAudio?: boolean;
   expiresInSeconds: number;
   expiresAt: string;
 }

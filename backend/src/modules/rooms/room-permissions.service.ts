@@ -1,5 +1,10 @@
 import type { RoomModerationAction, RoomPermissionSet, RoomRole } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
+import type {
+  SessionManagementRole,
+  SessionStagePosition,
+  SpaceRole,
+} from '../room2/room2.types.js';
 import { resolveSessionLiveKitGrants } from '../room2/permissions.service.js';
 
 export * from '../room2/permissions.service.js';
@@ -7,6 +12,9 @@ export * from '../room2/permissions.service.js';
 export interface ResolveRoomPermissionsOptions {
   seatIndex?: number | null;
   moderatorCanPublish?: boolean;
+  stagePosition?: SessionStagePosition | null;
+  spaceRole?: SpaceRole | null;
+  managementRole?: SessionManagementRole | null;
 }
 
 export interface RoomVoiceGrants {
@@ -92,9 +100,17 @@ export function resolveLiveKitRoleGrants(
   role: RoomRole,
   options: ResolveRoomPermissionsOptions = {},
 ): RoomVoiceGrants {
-  if (options.moderatorCanPublish !== undefined) {
+  if (
+    options.moderatorCanPublish !== undefined ||
+    options.stagePosition !== undefined ||
+    options.spaceRole !== undefined ||
+    options.managementRole !== undefined
+  ) {
     return resolveSessionLiveKitGrants(role, {
       moderatorCanPublish: options.moderatorCanPublish,
+      stagePosition: options.stagePosition,
+      spaceRole: options.spaceRole,
+      managementRole: options.managementRole,
     });
   }
   const perms = resolveRoomPermissions(role, options);

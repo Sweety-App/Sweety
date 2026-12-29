@@ -402,6 +402,8 @@ export class SessionsService {
           userId,
           username: claim.username,
           role: claim.role,
+          managementRole: claim.managementRole,
+          spaceRole: claim.spaceRole,
           stagePosition: claim.stagePosition,
           ttlSeconds: effectiveTtl,
         }),
@@ -409,7 +411,7 @@ export class SessionsService {
 
     const expiresAt = new Date(Date.now() + effectiveTtl * 1000).toISOString();
 
-    const permissions = resolveSessionPermissions(claim.managementRole, null, {
+    const permissions = resolveSessionPermissions(claim.managementRole, claim.spaceRole, {
       moderatorCanPublish: this.deps.env.MODERATOR_CAN_PUBLISH_AUDIO,
       stagePosition: claim.stagePosition,
       coHostPermissions: claim.coHostPermissions,
@@ -432,6 +434,8 @@ export class SessionsService {
       role: claim.role,
       managementRole: claim.managementRole,
       stagePosition: claim.stagePosition,
+      spaceRole: claim.spaceRole,
+      canPublishAudio: claim.canPublishAudio,
       coHostPermissions: claim.coHostPermissions,
       permissions,
       expiresInSeconds: effectiveTtl,
@@ -461,6 +465,8 @@ export class SessionsService {
             livekitRoomName: updated.livekitRoomName,
             identity: updated.targetIdentity,
             role: updated.nextRole,
+            managementRole: updated.nextManagementRole,
+            spaceRole: updated.targetSpaceRole,
             stagePosition: updated.nextStagePosition,
           });
           await this.deps.pool.query(

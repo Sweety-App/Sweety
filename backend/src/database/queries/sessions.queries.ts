@@ -14,7 +14,11 @@ import {
 import {
   generateOpaqueParticipantIdentity,
 } from './room-helpers.js';
-import { getSpaceMembershipRow } from './spaces.queries.js';
+import {
+  assertNotSpaceBanned,
+  buildSpaceBanError,
+  getSpaceMembershipRow,
+} from './spaces.queries.js';
 import {
   bumpSessionVersionTx,
   enqueueRoom2OutboxTx,
@@ -27,6 +31,7 @@ import {
   assertSpacePermission,
   combineSpaceAndSessionPermissions,
   hasSessionPermission,
+  resolveSessionLiveKitGrants,
 } from '../../modules/room2/permissions.service.js';
 import { syncSpeakerSegmentStateTx, recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries.js';
 import { recordCloseFriendSignalTx } from '../../modules/social/close-friends.service.js';
@@ -79,10 +84,12 @@ export function toCompatSessionRole(
 async function fetchSeatOccupantProfileTx(
   client: PoolClient,
   input: {
+    spaceId?: string;
     userId: string;
     role: VoiceSessionRole;
     managementRole: SessionManagementRole;
     stagePosition: SessionStagePosition;
+    spaceRole?: SpaceRole | null;
     isMuted: boolean;
   },
 ): Promise<NonNullable<SessionSeatItem['occupant']>> {
@@ -91,12 +98,15 @@ async function fetchSeatOccupantProfileTx(
     username: string | null;
     display_name: string | null;
     avatar_id: string | null;
+    space_role: SpaceRole | null;
   }>(
-    `SELECT u.public_profile_id, u.username, COALESCE(up.display_name, u.username) AS display_name, up.avatar_id
+    `SELECT u.public_profile_id, u.username, COALESCE(up.display_name, u.username) AS display_name, up.avatar_id,
+            sm.role AS space_role
      FROM users u
      LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN space_members sm ON sm.space_id = $2 AND sm.user_id = u.id AND sm.status = 'ACTIVE'
      WHERE u.id = $1`,
-    [input.userId],
+    [input.userId, input.spaceId ?? null],
   );
   const u = userRes.rows[0];
   return {
@@ -108,6 +118,7 @@ async function fetchSeatOccupantProfileTx(
     role: input.role,
     managementRole: input.managementRole,
     stagePosition: input.stagePosition,
+    spaceRole: input.spaceRole !== undefined ? input.spaceRole : (u?.space_role ?? null),
     hostDesignation: hostDesignationForRole(input.managementRole ?? input.role),
     isMuted: input.isMuted,
   };
@@ -308,6 +319,7 @@ export async function getSessionDetail(
        WHERE sp.session_id = $1 AND ${ACTIVE_SESSION_SP_PREDICATE}
        ORDER BY
          CASE sp.management_role WHEN 'HOST' THEN 1 WHEN 'CO_HOST' THEN 2 WHEN 'MODERATOR' THEN 3 ELSE 4 END ASC,
+         CASE WHEN sm.role = 'ADMIN' THEN 0 ELSE 1 END ASC,
          CASE sp.stage_position WHEN 'SPEAKER' THEN 1 ELSE 2 END ASC,
          COALESCE(ss.seat_number, 99) ASC,
          sp.joined_at ASC`,
@@ -329,25 +341,25 @@ export async function getSessionDetail(
       role: VoiceSessionRole | null;
       management_role: SessionManagementRole | null;
       stage_position: SessionStagePosition | null;
+      space_role: SpaceRole | null;
       is_muted: boolean | null;
     }>(
       `SELECT ss.id, ss.session_id, ss.seat_number, ss.occupant_user_id, ss.occupant_participant_id,
               ss.is_locked, ss.assigned_at,
               u.public_profile_id, u.username, COALESCE(up.display_name, u.username) AS display_name, up.avatar_id,
-              sp.role, sp.management_role, sp.stage_position, sp.is_muted
+              sp.role, sp.management_role, sp.stage_position, sm.role AS space_role, sp.is_muted
        FROM session_seats ss
        LEFT JOIN users u ON u.id = ss.occupant_user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN session_participants sp ON sp.id = ss.occupant_participant_id
+       LEFT JOIN space_members sm ON sm.space_id = $2 AND sm.user_id = ss.occupant_user_id AND sm.status = 'ACTIVE'
        WHERE ss.session_id = $1
        ORDER BY ss.seat_number ASC`,
-      [sessionId],
+      [sessionId, s.space_id],
     ),
   ]);
 
-  if (spaceMembership.isBanned) {
-    throw new AppError(403, 'SPACE_BANNED', 'You have been removed from this Space.');
-  }
+  assertNotSpaceBanned(spaceMembership);
 
   const meActive = partsRes.rows.find((p) => p.user_id === viewerUserId) ?? null;
 
@@ -413,6 +425,7 @@ export async function getSessionDetail(
           role: st.role,
           ...(st.management_role ? { managementRole: st.management_role } : {}),
           ...(st.stage_position ? { stagePosition: st.stage_position } : {}),
+          spaceRole: st.space_role ?? null,
           hostDesignation: hostDesignationForRole(st.management_role ?? st.role),
           isMuted: Boolean(st.is_muted),
         },
@@ -462,6 +475,13 @@ export async function getSessionDetail(
     mySpaceRole: spaceMembership.role,
     mySeatNumber: meActive?.seat_number ?? null,
     myMuted: meActive?.is_muted ?? true,
+    myCanPublishAudio: meActive
+      ? resolveSessionLiveKitGrants(meActive.role, {
+          managementRole: myManagementRole,
+          spaceRole: spaceMembership.role,
+          stagePosition: myStagePosition,
+        }).canPublish
+      : false,
     myStatus: meActive?.status ?? null,
     chatClearedAt: s.chat_cleared_at ? s.chat_cleared_at.toISOString() : null,
     permissions: combineSpaceAndSessionPermissions(
@@ -867,17 +887,22 @@ export async function joinVoiceSession(
       const accessRes = await client.query<{
         account_status: string;
         member_status: string | null;
+        ban_is_permanent: boolean;
+        ban_expires_at: Date | null;
         is_banned: boolean;
         is_blocked: boolean;
       }>(
         `SELECT
            u.status AS account_status,
            sm.status AS member_status,
+           COALESCE(sm.ban_is_permanent, FALSE) AS ban_is_permanent,
+           sm.ban_expires_at,
 
            COALESCE(
              sm.status = 'BANNED'
              AND (
-               sm.ban_expires_at IS NULL
+               sm.ban_is_permanent = TRUE
+               OR sm.ban_expires_at IS NULL
                OR sm.ban_expires_at > now()
              ),
              FALSE
@@ -900,6 +925,7 @@ export async function joinVoiceSession(
          LEFT JOIN LATERAL (
            SELECT
              status,
+             ban_is_permanent,
              ban_expires_at
            FROM space_members
            WHERE space_id = $3
@@ -933,23 +959,66 @@ export async function joinVoiceSession(
       }
 
       if (access.is_banned) {
-        throw new AppError(
-          403,
-          'SPACE_BANNED',
-          'You are banned from this Space.',
-        );
+        throw buildSpaceBanError({
+          isPermanentBan: Boolean(access.ban_is_permanent || !access.ban_expires_at),
+          banExpiresAt: access.ban_expires_at,
+        });
       }
 
-      const spaceMember = {
-        status: access.member_status,
-        isBanned: access.is_banned,
-      };
-
-      // 3. Guest and membership permissions.
+      // If a 24-hour temporary kick has expired in an open public Space, restore clean non-banned state automatically.
       const allowGuest =
         typeof sess.space_settings?.allowGuestSessionJoin === 'boolean'
           ? sess.space_settings.allowGuestSessionJoin
           : sess.space_type === 'PUBLIC_PARTY';
+      const joinPolicy =
+        sess.space_settings && typeof sess.space_settings.joinPolicy === 'string'
+          ? sess.space_settings.joinPolicy
+          : sess.space_visibility === 'PUBLIC'
+            ? 'OPEN'
+            : 'APPROVAL';
+
+      let effectiveMemberStatus = access.member_status;
+      if (effectiveMemberStatus === 'BANNED' && !access.is_banned) {
+        if (sess.space_visibility === 'PUBLIC' && joinPolicy === 'OPEN') {
+          await client.query(
+            `UPDATE space_members
+             SET status = 'ACTIVE',
+                 role = COALESCE(role, 'MEMBER'),
+                 joined_at = now(),
+                 left_at = NULL,
+                 ban_is_permanent = FALSE,
+                 ban_expires_at = NULL,
+                 ban_reason = NULL,
+                 banned_by = NULL,
+                 banned_at = NULL,
+                 updated_at = now()
+             WHERE space_id = $1 AND user_id = $2 AND status = 'BANNED'`,
+            [sess.space_id, userId],
+          );
+          effectiveMemberStatus = 'ACTIVE';
+        } else {
+          await client.query(
+            `UPDATE space_members
+             SET status = 'LEFT',
+                 ban_is_permanent = FALSE,
+                 ban_expires_at = NULL,
+                 ban_reason = NULL,
+                 banned_by = NULL,
+                 banned_at = NULL,
+                 updated_at = now()
+             WHERE space_id = $1 AND user_id = $2 AND status = 'BANNED'`,
+            [sess.space_id, userId],
+          );
+          effectiveMemberStatus = 'LEFT';
+        }
+      }
+
+      const spaceMember = {
+        status: effectiveMemberStatus,
+        isBanned: access.is_banned,
+      };
+
+      // 3. Guest and membership permissions.
 
       if (
         sess.space_visibility !== 'PUBLIC' &&
@@ -1052,6 +1121,7 @@ export async function joinVoiceSession(
               );
               const ver = await bumpSessionVersionTx(client, sessionId);
               const occupant = await fetchSeatOccupantProfileTx(client, {
+                spaceId: sess.space_id,
                 userId,
                 role: assignedRole,
                 managementRole: assignedManagementRole,
@@ -1323,6 +1393,7 @@ export async function joinVoiceSession(
       });
       if (claimedSeat) {
         const occupant = await fetchSeatOccupantProfileTx(client, {
+          spaceId: sess.space_id,
           userId,
           role: assignedRole,
           managementRole: assignedManagementRole,
@@ -1766,6 +1837,8 @@ export async function authorizeSessionLiveKitMember(
   role: VoiceSessionRole;
   managementRole: SessionManagementRole;
   stagePosition: SessionStagePosition;
+  spaceRole: SpaceRole | null;
+  canPublishAudio: boolean;
   coHostPermissions: CoHostPermissions;
 }> {
   const res = await db.query<{
@@ -1810,9 +1883,7 @@ export async function authorizeSessionLiveKitMember(
   }
 
   const spaceMember = await getSpaceMembershipRow(db, row.space_id, userId);
-  if (spaceMember.isBanned) {
-    throw new AppError(403, 'SPACE_BANNED', 'You have been removed from this Space.');
-  }
+  assertNotSpaceBanned(spaceMember);
   if (!row.livekit_identity || !row.role) {
     throw new AppError(403, 'NOT_SESSION_PARTICIPANT', 'Join the voice session before requesting an audio token.');
   }
@@ -1822,6 +1893,11 @@ export async function authorizeSessionLiveKitMember(
     (row.role === 'HOST' || row.role === 'CO_HOST' || row.role === 'MODERATOR' ? row.role : 'MEMBER');
   const stagePosition: SessionStagePosition =
     row.stage_position ?? (row.role === 'LISTENER' ? 'LISTENER' : 'SPEAKER');
+  const canPublishAudio = resolveSessionLiveKitGrants(row.role, {
+    managementRole,
+    spaceRole: spaceMember.role,
+    stagePosition,
+  }).canPublish;
 
   return {
     sessionId: row.session_id,
@@ -1832,6 +1908,8 @@ export async function authorizeSessionLiveKitMember(
     role: row.role,
     managementRole,
     stagePosition,
+    spaceRole: spaceMember.role,
+    canPublishAudio,
     coHostPermissions: parseCoHostPermissions(row.co_host_permissions),
   };
 }
@@ -1861,6 +1939,7 @@ export async function mutateSessionParticipantRoleTx(
   nextRole: VoiceSessionRole;
   nextManagementRole: SessionManagementRole;
   nextStagePosition: SessionStagePosition;
+  targetSpaceRole: SpaceRole | null;
   coHostPermissions: CoHostPermissions;
   seatNumber: number | null;
   version: number;
@@ -2113,6 +2192,7 @@ export async function mutateSessionParticipantRoleTx(
       action: `role:${compatNextRole}:${nextStagePosition}`,
       metadata: { previousRole: target.role, managementRole: nextManagementRole, seatNumber },
     });
+    const targetSpace = await getSpaceMembershipRow(client, sess.space_id, input.targetUserId);
     await enqueueRoom2OutboxTx(client, {
       aggregateType: 'SESSION',
       aggregateId: input.sessionId,
@@ -2126,6 +2206,8 @@ export async function mutateSessionParticipantRoleTx(
         livekitRoomName: sess.livekit_room_name,
         identity: target.livekit_identity,
         role: compatNextRole,
+        managementRole: nextManagementRole,
+        spaceRole: targetSpace.role,
         stagePosition: nextStagePosition,
       },
     });
@@ -2145,6 +2227,7 @@ export async function mutateSessionParticipantRoleTx(
         nextRole: compatNextRole,
         managementRole: nextManagementRole,
         stagePosition: nextStagePosition,
+        spaceRole: targetSpace.role,
         hostDesignation: hostDesignationForRole(nextManagementRole),
         seatNumber,
       },
@@ -2163,6 +2246,7 @@ export async function mutateSessionParticipantRoleTx(
       nextRole: compatNextRole,
       nextManagementRole,
       nextStagePosition,
+      targetSpaceRole: targetSpace.role,
       coHostPermissions: nextCoHostPerms,
       seatNumber,
       version,
@@ -2194,7 +2278,6 @@ export async function updateCoHostPermissionsTx(
     if (!sess) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
     if (sess.status === 'CLOSED') throw new AppError(410, 'SESSION_ENDED', 'Session has ended.');
 
-    const actorSpace = await getSpaceMembershipRow(client, sess.space_id, input.actorUserId);
     const actorPart = await client.query<{ role: VoiceSessionRole; management_role: SessionManagementRole }>(
       `SELECT role, management_role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
       [input.sessionId, input.actorUserId],
@@ -2350,7 +2433,13 @@ export async function setSessionParticipantMute(
       requiredPermission: 'session.participants.mute',
     });
 
-    if (!input.muted && target.stage_position === 'LISTENER') {
+    const targetSpace = await getSpaceMembershipRow(client, sess.space_id, input.targetUserId);
+    const targetGrants = resolveSessionLiveKitGrants(target.role, {
+      managementRole: target.management_role,
+      spaceRole: targetSpace.role,
+      stagePosition: target.stage_position,
+    });
+    if (!input.muted && !targetGrants.canPublish) {
       throw new AppError(409, 'SPEAKER_SEAT_REQUIRED', 'Join an open speaker seat before unmuting your microphone.');
     }
 
@@ -2363,7 +2452,7 @@ export async function setSessionParticipantMute(
       sessionId: input.sessionId,
       userId: input.targetUserId,
       role: target.role,
-      shouldCountActiveSpeaker: target.stage_position === 'SPEAKER' && !input.muted,
+      shouldCountActiveSpeaker: targetGrants.canPublish && !input.muted,
     });
     const version = await bumpSessionVersionTx(client, input.sessionId);
     const evtName = input.muted ? 'session.participant.muted' : 'session.participant.unmuted';
@@ -2466,12 +2555,14 @@ export async function removeSessionParticipant(
       );
     }
 
+    const targetSpace = await getSpaceMembershipRow(client, sess.space_id, input.targetUserId);
     assertCanModerateSessionTarget({
       actorSessionRole: actorPart.rows[0]?.role ?? null,
       actorSpaceRole: actorSpace.role,
       actorUserId: input.actorUserId,
       targetUserId: input.targetUserId,
       targetSessionRole: target.role,
+      targetSpaceRole: targetSpace.role,
       requiredPermission: 'session.participants.remove',
     });
 
@@ -4043,6 +4134,7 @@ export async function claimSessionSeatTx(
           : 'MEMBER');
       const stage = part.stage_position ?? (part.role === 'LISTENER' ? 'LISTENER' : 'SPEAKER');
       const occupant = await fetchSeatOccupantProfileTx(client, {
+        spaceId: sess.space_id,
         userId: input.userId,
         role: part.role,
         managementRole: mgmt,
@@ -4249,6 +4341,7 @@ export async function switchSessionSeatTx(
           : 'MEMBER');
       const stage = part.stage_position ?? (part.role === 'LISTENER' ? 'LISTENER' : 'SPEAKER');
       const occupant = await fetchSeatOccupantProfileTx(client, {
+        spaceId: sess.space_id,
         userId: input.userId,
         role: part.role,
         managementRole: mgmt,
@@ -4745,19 +4838,21 @@ export async function getSessionSeatsSnapshot(
       role: VoiceSessionRole | null;
       management_role: SessionManagementRole | null;
       stage_position: SessionStagePosition | null;
+      space_role: SpaceRole | null;
       is_muted: boolean | null;
     }>(
       `SELECT ss.id, ss.session_id, ss.seat_number, ss.occupant_user_id, ss.occupant_participant_id,
               ss.is_locked, ss.assigned_at,
               u.public_profile_id, u.username, COALESCE(up.display_name, u.username) AS display_name, up.avatar_id,
-              sp.role, sp.management_role, sp.stage_position, sp.is_muted
+              sp.role, sp.management_role, sp.stage_position, sm.role AS space_role, sp.is_muted
        FROM session_seats ss
        LEFT JOIN users u ON u.id = ss.occupant_user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN session_participants sp ON sp.id = ss.occupant_participant_id
+       LEFT JOIN space_members sm ON sm.space_id = $2 AND sm.user_id = ss.occupant_user_id AND sm.status = 'ACTIVE'
        WHERE ss.session_id = $1
        ORDER BY ss.seat_number ASC`,
-      [sessionId],
+      [sessionId, s.space_id],
     ),
     db.query<{ cnt: number }>(
       `SELECT COUNT(*)::INT AS cnt
@@ -4769,9 +4864,7 @@ export async function getSessionSeatsSnapshot(
     ),
   ]);
 
-  if (spaceMembership.isBanned) {
-    throw new AppError(403, 'SPACE_BANNED', 'You have been removed from this Space.');
-  }
+  assertNotSpaceBanned(spaceMembership);
   if (s.space_visibility !== 'PUBLIC' && !spaceMembership.role && !meRes.rows[0]) {
     throw new AppError(
       403,
@@ -4799,6 +4892,7 @@ export async function getSessionSeatsSnapshot(
           role: st.role,
           ...(st.management_role ? { managementRole: st.management_role } : {}),
           ...(st.stage_position ? { stagePosition: st.stage_position } : {}),
+          spaceRole: st.space_role ?? null,
           hostDesignation: hostDesignationForRole(st.management_role ?? st.role),
           isMuted: Boolean(st.is_muted),
         },

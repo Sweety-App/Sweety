@@ -199,9 +199,24 @@ export function resolveSessionPermissions(
     if (mappedKey === 'MODERATOR' && options.moderatorCanPublish === false) {
       perms.add('session.speakers.request');
     }
-    if (options.stagePosition === 'LISTENER') {
+    if (mappedKey === 'CO_HOST' && options.coHostPermissions?.canClearChat !== true) {
+      perms.delete('session.chat.clear');
+    }
+    if (
+      options.stagePosition === 'LISTENER' &&
+      spaceRole !== 'OWNER' &&
+      spaceRole !== 'ADMIN' &&
+      sessionRole !== 'HOST' &&
+      sessionRole !== 'CO_HOST'
+    ) {
       perms.add('session.speakers.request');
-    } else if (options.stagePosition === 'SPEAKER') {
+    } else if (
+      options.stagePosition === 'SPEAKER' ||
+      spaceRole === 'OWNER' ||
+      spaceRole === 'ADMIN' ||
+      sessionRole === 'HOST' ||
+      sessionRole === 'CO_HOST'
+    ) {
       perms.delete('session.speakers.request');
     }
   }
@@ -209,6 +224,7 @@ export function resolveSessionPermissions(
     perms.add('space.session.end');
     perms.add('space.session.manage');
     perms.add('session.participants.view');
+    perms.delete('session.speakers.request');
   }
   return [...perms];
 }
@@ -253,14 +269,23 @@ export function normalizeToSessionRole(role: RoomRole | VoiceSessionRole): Voice
 
 export function resolveSessionLiveKitGrants(
   role: RoomRole | VoiceSessionRole,
-  options: { moderatorCanPublish?: boolean; stagePosition?: SessionStagePosition | null } = {},
+  options: {
+    moderatorCanPublish?: boolean;
+    stagePosition?: SessionStagePosition | null;
+    spaceRole?: SpaceRole | null;
+    managementRole?: SessionManagementRole | null;
+  } = {},
 ): VoiceCapabilityGrants {
-  if (options.stagePosition === 'LISTENER') {
-    return { canPublish: false, canSubscribe: true, canPublishData: false };
-  }
-  if (options.stagePosition === 'SPEAKER') {
+  // Space OWNER and ADMIN hold direct microphone publishing rights regardless of stagePosition or default role.
+  if (options.spaceRole === 'OWNER' || options.spaceRole === 'ADMIN') {
     return { canPublish: true, canSubscribe: true, canPublishData: true };
   }
+
+  // Session HOST and CO_HOST retain microphone publishing rights regardless of stagePosition.
+  if (options.managementRole === 'HOST' || options.managementRole === 'CO_HOST') {
+    return { canPublish: true, canSubscribe: true, canPublishData: true };
+  }
+
   const sessionRole = normalizeToSessionRole(role);
   switch (sessionRole) {
     case 'HOST':
@@ -268,10 +293,16 @@ export function resolveSessionLiveKitGrants(
     case 'SPEAKER':
       return { canPublish: true, canSubscribe: true, canPublishData: true };
     case 'MODERATOR': {
+      if (options.stagePosition === 'LISTENER') {
+        return { canPublish: false, canSubscribe: true, canPublishData: false };
+      }
       const canPublish = options.moderatorCanPublish ?? true;
       return { canPublish, canSubscribe: true, canPublishData: canPublish };
     }
     case 'LISTENER':
+      if (options.stagePosition === 'SPEAKER') {
+        return { canPublish: true, canSubscribe: true, canPublishData: true };
+      }
       return { canPublish: false, canSubscribe: true, canPublishData: false };
   }
 }
@@ -423,8 +454,16 @@ export function assertCanModerateSessionTarget(input: {
     input.requiredPermission,
   );
 
-  if (input.targetSessionRole === 'HOST') {
-    throw new AppError(403, 'FORBIDDEN', 'Cannot moderate the active session host.');
+  if (input.targetSessionRole === 'HOST' || input.targetSpaceRole === 'OWNER') {
+    throw new AppError(403, 'FORBIDDEN', 'Cannot moderate the active session host or Space owner.');
+  }
+
+  if (
+    input.requiredPermission === 'session.participants.remove' &&
+    input.targetSpaceRole === 'ADMIN' &&
+    input.actorSpaceRole !== 'OWNER'
+  ) {
+    throw new AppError(403, 'FORBIDDEN', 'Only the Space owner can remove an Admin.');
   }
 
   if (

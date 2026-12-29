@@ -19,19 +19,25 @@ import { allocatePublicSpaceIdTx } from './public-id.queries.js';
 import { generateRawInviteToken } from './room-invitations.queries.js';
 import { hasBlockedRelationship } from './room-helpers.js';
 import {
+  bumpSessionVersionTx,
+  bumpSpaceVersionTx,
   enqueueRoom2OutboxTx,
   recordModerationActionTx,
+  recordSessionEventTx,
   recordSpaceEventTx,
-  bumpSpaceVersionTx,
 } from '../../modules/room2/outbox.service.js';
 import {
   assertCanModifySpaceMemberRole,
   assertCanRemoveSpaceMember,
   assertSpacePermission,
+  resolveSessionLiveKitGrants,
   resolveSpacePermissions,
 } from '../../modules/room2/permissions.service.js';
 import { recordVerifiedActivityEventTx } from '../../modules/tasks/tasks.queries.js';
 import type {
+  SessionManagementRole,
+  SessionStagePosition,
+  SpaceBannedMemberItem,
   SpaceDetail,
   SpaceInvitationItem,
   SpaceJoinPolicy,
@@ -43,6 +49,7 @@ import type {
   SpaceSummary,
   SpaceType,
   SpaceVisibility,
+  VoiceSessionRole,
   VoiceSessionSummary,
 } from '../../modules/room2/room2.types.js';
 import { SESSION_MAX_PARTICIPANTS, unlockedSeatsForLevel } from '../../modules/room2/capacity.js';
@@ -163,23 +170,66 @@ function toSpaceSummary(row: SpaceRow): SpaceSummary {
   };
 }
 
-export async function getSpaceMembershipRow(
-  db: SqlExecutor,
-  spaceId: string,
-  userId: string,
-): Promise<{
+export interface SpaceMembershipBanState {
   memberId: string | null;
   role: SpaceRole | null;
   status: string | null;
   isBanned: boolean;
-}> {
+  isPermanentBan: boolean;
+  banExpiresAt: string | null;
+}
+
+export function buildSpaceBanError(state: {
+  isPermanentBan?: boolean;
+  banExpiresAt?: string | Date | null;
+}): AppError {
+  if (!state.isPermanentBan && state.banExpiresAt) {
+    const expiresDate =
+      state.banExpiresAt instanceof Date ? state.banExpiresAt : new Date(state.banExpiresAt);
+    const formatted = Number.isNaN(expiresDate.getTime())
+      ? 'later'
+      : expiresDate.toISOString();
+    return new AppError(
+      403,
+      'SPACE_BANNED',
+      `You are temporarily kicked out of this Space for 24 hours. Access is restored at ${formatted}.`,
+    );
+  }
+  return new AppError(403, 'SPACE_BANNED', 'You are permanently blocked from this Space.');
+}
+
+export function assertNotSpaceBanned(state: {
+  isBanned: boolean;
+  isPermanentBan?: boolean;
+  banExpiresAt?: string | Date | null;
+}): void {
+  if (state.isBanned) {
+    throw buildSpaceBanError(state);
+  }
+}
+
+export async function getSpaceMembershipRow(
+  db: SqlExecutor,
+  spaceId: string,
+  userId: string,
+): Promise<SpaceMembershipBanState> {
   const res = await db.query<{
     id: string;
     role: SpaceRole;
     status: string;
+    ban_is_permanent: boolean;
     ban_expires_at: Date | null;
+    is_banned: boolean;
   }>(
-    `SELECT id, role, status, ban_expires_at
+    `SELECT id, role, status, ban_is_permanent, ban_expires_at,
+            (
+              status = 'BANNED'
+              AND (
+                ban_is_permanent = TRUE
+                OR ban_expires_at IS NULL
+                OR ban_expires_at > now()
+              )
+            ) AS is_banned
      FROM space_members
      WHERE space_id = $1 AND user_id = $2
      ORDER BY (status = 'ACTIVE') DESC, updated_at DESC
@@ -188,14 +238,33 @@ export async function getSpaceMembershipRow(
   );
   const row = res.rows[0];
   if (!row) {
-    return { memberId: null, role: null, status: null, isBanned: false };
+    return {
+      memberId: null,
+      role: null,
+      status: null,
+      isBanned: false,
+      isPermanentBan: false,
+      banExpiresAt: null,
+    };
   }
-  const activeBan =
-    row.status === 'BANNED' && (!row.ban_expires_at || row.ban_expires_at.getTime() > Date.now());
   if (row.status === 'ACTIVE') {
-    return { memberId: row.id, role: row.role, status: row.status, isBanned: false };
+    return {
+      memberId: row.id,
+      role: row.role,
+      status: row.status,
+      isBanned: false,
+      isPermanentBan: false,
+      banExpiresAt: null,
+    };
   }
-  return { memberId: row.id, role: null, status: row.status, isBanned: activeBan };
+  return {
+    memberId: row.id,
+    role: null,
+    status: row.status,
+    isBanned: Boolean(row.is_banned),
+    isPermanentBan: Boolean(row.ban_is_permanent || (row.status === 'BANNED' && !row.ban_expires_at)),
+    banExpiresAt: row.ban_expires_at ? row.ban_expires_at.toISOString() : null,
+  };
 }
 
 export async function syncSpaceMemberCountTx(client: PoolClient, spaceId: string): Promise<number> {
@@ -774,6 +843,7 @@ export async function listSpaceMembers(
     id: string;
     space_id: string;
     user_id: string;
+    public_profile_id: string | null;
     role: SpaceRole;
     status: SpaceMemberItem['status'];
     joined_at: Date;
@@ -782,7 +852,7 @@ export async function listSpaceMembers(
     display_name: string;
     avatar_id: string | null;
   }>(
-    `SELECT sm.id, sm.space_id, sm.user_id, sm.role, sm.status, sm.joined_at, sm.role_updated_at,
+    `SELECT sm.id, sm.space_id, sm.user_id, u.public_profile_id, sm.role, sm.status, sm.joined_at, sm.role_updated_at,
             u.username, COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id
      FROM space_members sm
      JOIN users u ON u.id = sm.user_id
@@ -802,6 +872,7 @@ export async function listSpaceMembers(
     id: r.id,
     spaceId: r.space_id,
     userId: r.user_id,
+    ...(r.public_profile_id ? { publicProfileId: r.public_profile_id } : {}),
     username: r.username ?? '',
     displayName: r.display_name,
     avatarId: resolveAvatarId(r.avatar_id),
@@ -858,9 +929,7 @@ export async function joinSpace(
       }
 
       const existing = await getSpaceMembershipRow(client, spaceId, userId);
-      if (existing.isBanned) {
-        throw new AppError(403, 'SPACE_BANNED', 'You are banned from this Space.');
-      }
+      assertNotSpaceBanned(existing);
       if (existing.status === 'ACTIVE') {
         return; // Idempotent active membership
       }
@@ -934,7 +1003,16 @@ export async function joinSpace(
       if (existing.memberId) {
         await client.query(
           `UPDATE space_members
-           SET status = 'ACTIVE', role = $2, joined_at = now(), left_at = NULL, updated_at = now()
+           SET status = 'ACTIVE',
+               role = $2,
+               joined_at = now(),
+               left_at = NULL,
+               ban_is_permanent = FALSE,
+               ban_expires_at = NULL,
+               ban_reason = NULL,
+               banned_by = NULL,
+               banned_at = NULL,
+               updated_at = now()
            WHERE id = $1`,
           [existing.memberId, assignedRole],
         );
@@ -1052,7 +1130,7 @@ export async function changeSpaceMemberRole(
     targetUserId: string;
     nextRole: SpaceRole;
   },
-): Promise<{ userId: string; role: SpaceRole; spaceVersion: number }> {
+): Promise<{ userId: string; role: SpaceRole; spaceVersion: number; affectedSessionIds: string[] }> {
   return withTransaction(pool, async (client) => {
     const actor = await getSpaceMembershipRow(client, input.spaceId, input.actorUserId);
     const target = await getSpaceMembershipRow(client, input.spaceId, input.targetUserId);
@@ -1118,7 +1196,118 @@ export async function changeSpaceMemberRole(
       },
     });
 
-    return { userId: input.targetUserId, role: input.nextRole, spaceVersion: version };
+    const affectedSessionIds: string[] = [];
+    const activeSessionsRes = await client.query<{
+      session_id: string;
+      livekit_room_name: string;
+      participant_id: string;
+      role: VoiceSessionRole;
+      management_role: SessionManagementRole;
+      stage_position: SessionStagePosition;
+      livekit_identity: string;
+      is_muted: boolean;
+      seat_number: number | null;
+    }>(
+      `SELECT
+         vs.id AS session_id,
+         vs.livekit_room_name,
+         sp.id AS participant_id,
+         sp.role,
+         sp.management_role,
+         sp.stage_position,
+         sp.livekit_identity,
+         sp.is_muted,
+         ss.seat_number
+       FROM voice_sessions vs
+       JOIN session_participants sp
+         ON sp.session_id = vs.id
+        AND sp.user_id = $2
+        AND sp.left_at IS NULL
+        AND sp.status IN ('PENDING', 'JOINED', 'DISCONNECTED')
+       LEFT JOIN session_seats ss
+         ON ss.session_id = vs.id AND ss.occupant_user_id = sp.user_id
+       WHERE vs.space_id = $1
+         AND vs.status <> 'CLOSED'`,
+      [input.spaceId, input.targetUserId],
+    );
+
+    for (const row of activeSessionsRes.rows) {
+      affectedSessionIds.push(row.session_id);
+      const nextGrants = resolveSessionLiveKitGrants(row.role, {
+        managementRole: row.management_role,
+        spaceRole: input.nextRole,
+        stagePosition: row.stage_position,
+      });
+      if (!nextGrants.canPublish && !row.is_muted) {
+        await client.query(
+          `UPDATE session_participants
+           SET is_muted = TRUE, updated_at = now()
+           WHERE id = $1`,
+          [row.participant_id],
+        );
+      }
+
+      const sessVersion = await bumpSessionVersionTx(client, row.session_id);
+      const sessEvtId = await recordSessionEventTx(client, {
+        sessionId: row.session_id,
+        spaceId: input.spaceId,
+        actorId: input.actorUserId,
+        targetUserId: input.targetUserId,
+        eventType: 'session.participant.role_changed',
+        sessionVersion: sessVersion,
+        metadata: {
+          previousSpaceRole: target.role,
+          spaceRole: input.nextRole,
+          role: row.role,
+          managementRole: row.management_role,
+          stagePosition: row.stage_position,
+        },
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: row.session_id,
+        spaceId: input.spaceId,
+        sessionId: row.session_id,
+        eventType: 'livekit.update_participant',
+        targetUserId: input.targetUserId,
+        targetIdentity: row.livekit_identity,
+        payload: {
+          livekitRoomName: row.livekit_room_name,
+          identity: row.livekit_identity,
+          role: row.role,
+          managementRole: row.management_role,
+          spaceRole: input.nextRole,
+          stagePosition: row.stage_position,
+        },
+      });
+      await enqueueRoom2OutboxTx(client, {
+        aggregateType: 'SESSION',
+        aggregateId: row.session_id,
+        spaceId: input.spaceId,
+        sessionId: row.session_id,
+        eventType: 'ws.session.participant.role_changed',
+        targetUserId: input.targetUserId,
+        payload: {
+          eventId: sessEvtId,
+          actorId: input.actorUserId,
+          version: sessVersion,
+          userId: input.targetUserId,
+          previousRole: row.role,
+          nextRole: row.role,
+          managementRole: row.management_role,
+          stagePosition: row.stage_position,
+          spaceRole: input.nextRole,
+          seatNumber: row.seat_number,
+        },
+      });
+    }
+
+    return {
+      userId: input.targetUserId,
+      role: input.nextRole,
+      spaceVersion: version,
+      affectedSessionIds,
+    };
   });
 }
 
@@ -1129,48 +1318,38 @@ export async function removeSpaceMember(
     actorUserId: string;
     targetUserId: string;
     ban?: boolean;
+    permanentBlock?: boolean;
     reason?: string;
   },
 ): Promise<{
   removedUserId: string;
+  banType: 'PERMANENT' | 'TEMPORARY_24H';
+  banExpiresAt: string | null;
   removedSessionId: string | null;
   removedLiveKitRoomName: string | null;
   removedLiveKitIdentity: string | null;
 }> {
   return withTransaction(pool, async (client) => {
-    const actor = await getSpaceMembershipRow(client, input.spaceId, input.actorUserId);
-    const target = await getSpaceMembershipRow(client, input.spaceId, input.targetUserId);
-    if (!target.memberId || target.status !== 'ACTIVE' || !target.role) {
-      throw new AppError(404, 'TARGET_NOT_SPACE_MEMBER', 'Target user is not an active member.');
+    const spRes = await client.query<{ id: string; owner_user_id: string }>(
+      `SELECT id, owner_user_id FROM spaces WHERE id = $1 FOR UPDATE`,
+      [input.spaceId],
+    );
+    const space = spRes.rows[0];
+    if (!space) throw new AppError(404, 'SPACE_NOT_FOUND', 'Space not found.');
+    if (input.targetUserId === space.owner_user_id) {
+      throw new AppError(403, 'FORBIDDEN', 'Cannot remove or block the original Space owner.');
     }
 
-    assertCanRemoveSpaceMember({
-      actorRole: actor.role,
-      actorUserId: input.actorUserId,
-      targetUserId: input.targetUserId,
-      targetCurrentRole: target.role,
-    });
-
-    const nextStatus = input.ban ? 'BANNED' : 'REMOVED';
-    await client.query(
-      `UPDATE space_members
-       SET status = $2, left_at = now(), updated_at = now()
-       WHERE id = $1`,
-      [target.memberId, nextStatus],
+    const actor = await getSpaceMembershipRow(client, input.spaceId, input.actorUserId);
+    const targetRes = await client.query<{ id: string; role: SpaceRole; status: string }>(
+      `SELECT id, role, status
+       FROM space_members
+       WHERE space_id = $1 AND user_id = $2
+       ORDER BY (status = 'ACTIVE') DESC, updated_at DESC
+       LIMIT 1`,
+      [input.spaceId, input.targetUserId],
     );
-
-    await client.query(
-      `UPDATE family_members fm
-       SET status = $3, left_at = now(), updated_at = now()
-       FROM families f
-       WHERE f.space_id = $1 AND fm.family_id = f.id AND fm.user_id = $2 AND fm.status = 'ACTIVE'`,
-      [input.spaceId, input.targetUserId, nextStatus],
-    );
-
-    // Also evict user from any active voice session inside this Space atomically!
-    let removedSessionId: string | null = null;
-    let removedLiveKitRoomName: string | null = null;
-    let removedLiveKitIdentity: string | null = null;
+    const targetRow = targetRes.rows[0];
 
     const activeSessRes = await client.query<{
       participant_id: string;
@@ -1185,8 +1364,73 @@ export async function removeSpaceMember(
        LIMIT 1`,
       [input.spaceId, input.targetUserId],
     );
-
     const activePart = activeSessRes.rows[0];
+
+    if (!targetRow && !activePart) {
+      throw new AppError(404, 'TARGET_NOT_SPACE_MEMBER', 'Target user is not an active member.');
+    }
+
+    assertCanRemoveSpaceMember({
+      actorRole: actor.role,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      targetCurrentRole: targetRow?.role ?? 'GUEST',
+    });
+
+    const isPermanent = Boolean(input.permanentBlock ?? input.ban);
+    const trimmedReason = input.reason?.trim() ? input.reason.trim().slice(0, 300) : null;
+    let banExpiresAt: string | null;
+
+    if (targetRow) {
+      const upd = await client.query<{ ban_expires_at: Date | null }>(
+        `UPDATE space_members
+         SET status = 'BANNED',
+             ban_is_permanent = $2,
+             ban_expires_at = CASE WHEN $2 THEN NULL ELSE now() + interval '24 hours' END,
+             ban_reason = $3,
+             banned_by = $4,
+             banned_at = now(),
+             left_at = COALESCE(left_at, now()),
+             updated_at = now()
+         WHERE id = $1
+         RETURNING ban_expires_at`,
+        [targetRow.id, isPermanent, trimmedReason, input.actorUserId],
+      );
+      banExpiresAt = upd.rows[0]?.ban_expires_at
+        ? upd.rows[0].ban_expires_at.toISOString()
+        : null;
+    } else {
+      const ins = await client.query<{ ban_expires_at: Date | null }>(
+        `INSERT INTO space_members (
+           space_id, user_id, role, status, ban_is_permanent, ban_expires_at,
+           ban_reason, banned_by, banned_at, left_at
+         )
+         VALUES (
+           $1, $2, 'GUEST', 'BANNED', $3,
+           CASE WHEN $3 THEN NULL ELSE now() + interval '24 hours' END,
+           $4, $5, now(), now()
+         )
+         RETURNING ban_expires_at`,
+        [input.spaceId, input.targetUserId, isPermanent, trimmedReason, input.actorUserId],
+      );
+      banExpiresAt = ins.rows[0]?.ban_expires_at
+        ? ins.rows[0].ban_expires_at.toISOString()
+        : null;
+    }
+
+    await client.query(
+      `UPDATE family_members fm
+       SET status = 'BANNED', left_at = now(), updated_at = now()
+       FROM families f
+       WHERE f.space_id = $1 AND fm.family_id = f.id AND fm.user_id = $2 AND fm.status = 'ACTIVE'`,
+      [input.spaceId, input.targetUserId],
+    );
+
+    // Also evict user from any active voice session inside this Space atomically!
+    let removedSessionId: string | null = null;
+    let removedLiveKitRoomName: string | null = null;
+    let removedLiveKitIdentity: string | null = null;
+
     if (activePart) {
       removedSessionId = activePart.session_id;
       removedLiveKitRoomName = activePart.livekit_room_name;
@@ -1238,8 +1482,9 @@ export async function removeSpaceMember(
       sessionId: removedSessionId,
       actorUserId: input.actorUserId,
       targetUserId: input.targetUserId,
-      action: input.ban ? 'space_ban' : 'space_remove',
-      reason: input.reason ?? null,
+      action: isPermanent ? 'space_ban_permanent' : 'space_kick_24h',
+      reason: trimmedReason,
+      metadata: { isPermanent, banExpiresAt },
     });
     const eventId = await recordSpaceEventTx(client, {
       spaceId: input.spaceId,
@@ -1247,7 +1492,7 @@ export async function removeSpaceMember(
       targetUserId: input.targetUserId,
       eventType: 'space.member.removed',
       spaceVersion: version,
-      metadata: { banned: Boolean(input.ban), removedSessionId },
+      metadata: { banned: true, isPermanent, banExpiresAt, removedSessionId },
     });
     await enqueueRoom2OutboxTx(client, {
       aggregateType: 'SPACE',
@@ -1261,16 +1506,164 @@ export async function removeSpaceMember(
         actorId: input.actorUserId,
         version,
         userId: input.targetUserId,
-        banned: Boolean(input.ban),
+        banned: true,
+        isPermanent,
+        banExpiresAt,
       },
     });
 
     return {
       removedUserId: input.targetUserId,
+      banType: isPermanent ? 'PERMANENT' : 'TEMPORARY_24H',
+      banExpiresAt,
       removedSessionId,
       removedLiveKitRoomName,
       removedLiveKitIdentity,
     };
+  });
+}
+
+export async function listSpaceBannedMembers(
+  db: SqlExecutor,
+  spaceId: string,
+  viewerUserId: string,
+): Promise<{ bannedMembers: SpaceBannedMemberItem[] }> {
+  const actor = await getSpaceMembershipRow(db, spaceId, viewerUserId);
+  assertSpacePermission(
+    actor.role,
+    'space.members.remove',
+    undefined,
+    'Only the Space owner, admins, or moderators can view blocked users.',
+  );
+
+  const res = await db.query<{
+    id: string;
+    space_id: string;
+    user_id: string;
+    public_profile_id: string | null;
+    username: string | null;
+    display_name: string;
+    avatar_id: string | null;
+    role: SpaceRole;
+    ban_is_permanent: boolean;
+    ban_expires_at: Date | null;
+    ban_reason: string | null;
+    banned_at: Date | null;
+    banned_by: string | null;
+    banned_by_name: string | null;
+  }>(
+    `SELECT sm.id, sm.space_id, sm.user_id, u.public_profile_id,
+            u.username, COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id,
+            sm.role, sm.ban_is_permanent, sm.ban_expires_at, sm.ban_reason, sm.banned_at, sm.banned_by,
+            COALESCE(ap.display_name, au.username) AS banned_by_name
+     FROM space_members sm
+     JOIN users u ON u.id = sm.user_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN users au ON au.id = sm.banned_by
+     LEFT JOIN user_profiles ap ON ap.user_id = au.id
+     WHERE sm.space_id = $1
+       AND sm.status = 'BANNED'
+       AND (
+         sm.ban_is_permanent = TRUE
+         OR sm.ban_expires_at IS NULL
+         OR sm.ban_expires_at > now()
+       )
+     ORDER BY COALESCE(sm.banned_at, sm.updated_at) DESC`,
+    [spaceId],
+  );
+
+  return {
+    bannedMembers: res.rows.map((r) => ({
+      id: r.id,
+      spaceId: r.space_id,
+      userId: r.user_id,
+      ...(r.public_profile_id ? { publicProfileId: r.public_profile_id } : {}),
+      username: r.username ?? '',
+      displayName: r.display_name,
+      avatarId: resolveAvatarId(r.avatar_id),
+      previousRole: r.role,
+      isPermanent: Boolean(r.ban_is_permanent || !r.ban_expires_at),
+      banExpiresAt: r.ban_expires_at ? r.ban_expires_at.toISOString() : null,
+      banReason: r.ban_reason ?? null,
+      bannedAt: r.banned_at ? r.banned_at.toISOString() : null,
+      bannedBy: r.banned_by ?? null,
+      bannedByName: r.banned_by_name ?? null,
+    })),
+  };
+}
+
+export async function unbanSpaceMember(
+  pool: Pool,
+  input: { spaceId: string; actorUserId: string; targetUserId: string },
+): Promise<{ unbannedUserId: string; spaceVersion: number }> {
+  return withTransaction(pool, async (client) => {
+    const actor = await getSpaceMembershipRow(client, input.spaceId, input.actorUserId);
+    assertSpacePermission(
+      actor.role,
+      'space.members.remove',
+      undefined,
+      'Only authorized Space staff can unblock users.',
+    );
+
+    const targetRes = await client.query<{ id: string; role: SpaceRole; status: string }>(
+      `SELECT id, role, status
+       FROM space_members
+       WHERE space_id = $1 AND user_id = $2
+       ORDER BY (status = 'BANNED') DESC, updated_at DESC
+       LIMIT 1`,
+      [input.spaceId, input.targetUserId],
+    );
+    const target = targetRes.rows[0];
+    if (!target || target.status !== 'BANNED') {
+      throw new AppError(404, 'BAN_NOT_FOUND', 'This user is not currently blocked in the Space.');
+    }
+
+    assertCanRemoveSpaceMember({
+      actorRole: actor.role,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      targetCurrentRole: target.role,
+    });
+
+    await client.query(
+      `UPDATE space_members
+       SET status = 'LEFT',
+           ban_is_permanent = FALSE,
+           ban_expires_at = NULL,
+           ban_reason = NULL,
+           banned_by = NULL,
+           banned_at = NULL,
+           updated_at = now()
+       WHERE id = $1`,
+      [target.id],
+    );
+
+    const version = await bumpSpaceVersionTx(client, input.spaceId);
+    await recordModerationActionTx(client, {
+      scopeType: 'SPACE',
+      spaceId: input.spaceId,
+      actorUserId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      action: 'space_unban',
+    });
+    const eventId = await recordSpaceEventTx(client, {
+      spaceId: input.spaceId,
+      actorId: input.actorUserId,
+      targetUserId: input.targetUserId,
+      eventType: 'space.member.unbanned',
+      spaceVersion: version,
+      metadata: { userId: input.targetUserId },
+    });
+    await enqueueRoom2OutboxTx(client, {
+      aggregateType: 'SPACE',
+      aggregateId: input.spaceId,
+      spaceId: input.spaceId,
+      eventType: 'ws.space.member.unbanned',
+      targetUserId: input.targetUserId,
+      payload: { eventId, actorId: input.actorUserId, version, userId: input.targetUserId },
+    });
+
+    return { unbannedUserId: input.targetUserId, spaceVersion: version };
   });
 }
 
@@ -1409,7 +1802,7 @@ export async function createSpaceInvitation(
         }
         const targetMember = await getSpaceMembershipRow(client, input.spaceId, input.targetUserId);
         if (targetMember.isBanned) {
-          throw new AppError(403, 'TARGET_BANNED', 'This user is banned from the Space.');
+          throw buildSpaceBanError(targetMember);
         }
         if (targetMember.status === 'ACTIVE') {
           throw new AppError(409, 'ALREADY_SPACE_MEMBER', 'This user is already a Space member.');
@@ -1673,9 +2066,7 @@ export async function respondToSpaceInvitation(
     }
 
     const existing = await getSpaceMembershipRow(client, inv.space_id, input.actorUserId);
-    if (existing.isBanned) {
-      throw new AppError(403, 'SPACE_BANNED', 'You cannot join a Space you are banned from.');
-    }
+    assertNotSpaceBanned(existing);
     if (!existing.memberId) {
       await client.query(
         `INSERT INTO space_members (space_id, user_id, role, status) VALUES ($1, $2, $3, 'ACTIVE')`,
@@ -1683,7 +2074,18 @@ export async function respondToSpaceInvitation(
       );
     } else if (existing.status !== 'ACTIVE') {
       await client.query(
-        `UPDATE space_members SET status = 'ACTIVE', role = $2, joined_at = now(), left_at = NULL, updated_at = now() WHERE id = $1`,
+        `UPDATE space_members
+         SET status = 'ACTIVE',
+             role = $2,
+             joined_at = now(),
+             left_at = NULL,
+             ban_is_permanent = FALSE,
+             ban_expires_at = NULL,
+             ban_reason = NULL,
+             banned_by = NULL,
+             banned_at = NULL,
+             updated_at = now()
+         WHERE id = $1`,
         [existing.memberId, inv.proposed_role],
       );
     }
@@ -1801,11 +2203,9 @@ export async function createSpaceJoinRequest(
         throw new AppError(403, 'SPACE_BLOCKED', 'You cannot request to join this Space.');
       }
 
-      const existing = await getSpaceMembershipRow(client, spaceId, userId);
-      if (existing.isBanned) {
-        throw new AppError(403, 'SPACE_BANNED', 'You are banned from this Space.');
-      }
-      if (existing.status === 'ACTIVE') {
+      const joinReqMember = await getSpaceMembershipRow(client, spaceId, userId);
+      assertNotSpaceBanned(joinReqMember);
+      if (joinReqMember.status === 'ACTIVE') {
         throw new AppError(409, 'ALREADY_SPACE_MEMBER', 'You are already a member of this Space.');
       }
 
@@ -2001,7 +2401,7 @@ export async function reviewSpaceJoinRequest(
 
     const existing = await getSpaceMembershipRow(client, req.space_id, req.user_id);
     if (existing.isBanned) {
-      throw new AppError(403, 'TARGET_BANNED', 'This user is banned from the Space.');
+      throw buildSpaceBanError(existing);
     }
     if (!existing.memberId) {
       await client.query(
@@ -2012,7 +2412,16 @@ export async function reviewSpaceJoinRequest(
     } else if (existing.status !== 'ACTIVE') {
       await client.query(
         `UPDATE space_members
-         SET status = 'ACTIVE', role = 'MEMBER', joined_at = now(), left_at = NULL, updated_at = now()
+         SET status = 'ACTIVE',
+             role = 'MEMBER',
+             joined_at = now(),
+             left_at = NULL,
+             ban_is_permanent = FALSE,
+             ban_expires_at = NULL,
+             ban_reason = NULL,
+             banned_by = NULL,
+             banned_at = NULL,
+             updated_at = now()
          WHERE id = $1`,
         [existing.memberId],
       );
@@ -2284,9 +2693,7 @@ export async function followSpaceTx(
     }
 
     const member = await getSpaceMembershipRow(client, spaceId, userId);
-    if (member.isBanned) {
-      throw new AppError(403, 'SPACE_BANNED', 'You are banned from this Space.');
-    }
+    assertNotSpaceBanned(member);
     if (sp.visibility !== 'PUBLIC' && !member.role) {
       const inv = await client.query<{ id: string }>(
         `SELECT id FROM space_invitations

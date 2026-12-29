@@ -14,7 +14,7 @@ import {
   SPACE_VISIBILITIES,
 } from '../room2/room2.types.js';
 import type { SpacesService } from './spaces.service.js';
-import { RedisProvider } from '../../providers/redis.provider.js';
+import type { RedisProvider } from '../../providers/redis.provider.js';
 
 const spaceIdParamSchema = z.object({
   spaceId: z.string().uuid('Invalid Space ID.'),
@@ -135,9 +135,22 @@ const removeMemberQuerySchema = z.object({
   ban: z
     .enum(['true', 'false'])
     .optional()
-    .transform((v) => v === 'true'),
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
+  permanent: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
   reason: z.string().trim().max(300).optional(),
 });
+
+const removeMemberBodySchema = z
+  .object({
+    ban: z.boolean().optional(),
+    permanentBlock: z.boolean().optional(),
+    reason: z.string().trim().max(300).optional(),
+  })
+  .strict()
+  .optional();
 
 const transferOwnershipBodySchema = z
   .object({
@@ -317,14 +330,41 @@ export function registerSpaceRoutes(
     async (request) => {
       const { spaceId, userId } = memberParamSchema.parse(request.params);
       const q = removeMemberQuerySchema.parse(request.query);
+      const body = removeMemberBodySchema.parse(request.body);
+      const permanentBlock = body?.permanentBlock ?? body?.ban ?? q.permanent ?? q.ban;
       const res = await spacesService.removeMember({
         spaceId,
         actorUserId: request.authUser!.userId,
         targetUserId: userId,
         ban: q.ban,
-        reason: q.reason,
+        permanentBlock,
+        reason: body?.reason ?? q.reason,
       });
       return okResponse('Space member removed successfully.', res);
+    },
+  );
+
+  app.get(
+    '/api/v1/spaces/:spaceId/bans',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { spaceId } = spaceIdParamSchema.parse(request.params);
+      const res = await spacesService.listBannedMembers(spaceId, request.authUser!.userId);
+      return okResponse('Space blocked users loaded successfully.', res);
+    },
+  );
+
+  app.delete(
+    '/api/v1/spaces/:spaceId/bans/:userId',
+    { preHandler: requireUserAuth },
+    async (request) => {
+      const { spaceId, userId } = memberParamSchema.parse(request.params);
+      const res = await spacesService.unbanMember({
+        spaceId,
+        actorUserId: request.authUser!.userId,
+        targetUserId: userId,
+      });
+      return okResponse('Space member unblocked successfully.', res);
     },
   );
 

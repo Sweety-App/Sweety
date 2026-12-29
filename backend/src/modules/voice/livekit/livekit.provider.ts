@@ -84,6 +84,8 @@ export function createLiveKitAdapter(env: AppEnv): LiveKitAdapter {
         participantIdentity: identity,
         username: input.username,
         role: input.role,
+        managementRole: input.managementRole,
+        spaceRole: input.spaceRole,
         stagePosition: input.stagePosition,
         ttlSeconds: input.ttlSeconds,
       });
@@ -108,6 +110,8 @@ export function createLiveKitAdapter(env: AppEnv): LiveKitAdapter {
       const grants = resolveVoiceRoleGrants(input.role, {
         moderatorCanPublish: env.MODERATOR_CAN_PUBLISH_AUDIO,
         stagePosition: input.stagePosition,
+        spaceRole: input.spaceRole,
+        managementRole: input.managementRole,
       });
       try {
         const client = getRoomService();

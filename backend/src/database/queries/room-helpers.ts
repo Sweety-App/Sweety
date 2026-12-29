@@ -130,6 +130,18 @@ export async function isUserBannedFromRoom(
            LIMIT 1
          ) = 'room_ban'
        )
+       OR (
+         EXISTS (
+           SELECT 1
+           FROM spaces s
+           JOIN space_members sm
+             ON sm.space_id = s.id
+            AND sm.user_id = $2
+            AND sm.status = 'BANNED'
+            AND (sm.ban_is_permanent = TRUE OR sm.ban_expires_at IS NULL OR sm.ban_expires_at > now())
+           WHERE s.legacy_room_id = $1
+         )
+       )
      ) AS banned`,
     [roomId, userId],
   );

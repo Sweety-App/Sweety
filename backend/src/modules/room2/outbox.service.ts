@@ -3,7 +3,12 @@ import type { Pool, PoolClient } from 'pg';
 import type { LiveKitAdapter } from '../../providers/livekit.provider.js';
 import type { RoomRole } from '../../types/contracts.js';
 import type { RealtimeEventPublisher } from './redis.services.js';
-import type { Room2RealtimeEventName, VoiceSessionRole } from './room2.types.js';
+import type {
+  Room2RealtimeEventName,
+  SessionManagementRole,
+  SpaceRole,
+  VoiceSessionRole,
+} from './room2.types.js';
 
 export async function bumpSpaceVersionTx(client: PoolClient, spaceId: string): Promise<number> {
   const res = await client.query<{ version: string | number }>(
@@ -217,6 +222,12 @@ export async function processRoom2OutboxEvents(
               livekitRoomName,
               identity: payload.identity,
               role: payload.role as RoomRole | VoiceSessionRole,
+              ...(typeof payload.managementRole === 'string'
+                ? { managementRole: payload.managementRole as SessionManagementRole }
+                : {}),
+              ...(typeof payload.spaceRole === 'string'
+                ? { spaceRole: payload.spaceRole as SpaceRole }
+                : {}),
               ...(typeof payload.stagePosition === 'string'
                 ? { stagePosition: payload.stagePosition as 'SPEAKER' | 'LISTENER' }
                 : {}),

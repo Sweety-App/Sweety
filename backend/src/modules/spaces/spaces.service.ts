@@ -13,6 +13,7 @@ import {
   joinSpace,
   leaveSpace,
   listSpaceActivity,
+  listSpaceBannedMembers,
   listSpaceFollowers,
   listSpaceInvitations,
   listSpaceJoinRequests,
@@ -23,6 +24,7 @@ import {
   respondToSpaceInvitation,
   reviewSpaceJoinRequest,
   transferSpaceOwnership,
+  unbanSpaceMember,
   unfollowSpaceTx,
   updateSpace,
 } from '../../database/queries/spaces.queries.js';
@@ -177,6 +179,13 @@ export class SpacesService {
     nextRole: SpaceRole;
   }) {
     const res = await changeSpaceMemberRole(this.deps.pool, input);
+    if (res.affectedSessionIds.length > 0) {
+      await Promise.all(
+        res.affectedSessionIds.map((sessionId) =>
+          this.deps.redisLayer.sessionStateCache.invalidate(sessionId),
+        ),
+      );
+    }
     await this.flushOutbox();
     return res;
   }
@@ -186,6 +195,7 @@ export class SpacesService {
     actorUserId: string;
     targetUserId: string;
     ban?: boolean;
+    permanentBlock?: boolean;
     reason?: string;
   }) {
     const res = await removeSpaceMember(this.deps.pool, input);
@@ -209,6 +219,20 @@ export class SpacesService {
         'removed_from_space',
       );
     }
+    await this.flushOutbox();
+    return res;
+  }
+
+  async listBannedMembers(spaceId: string, viewerUserId: string) {
+    return listSpaceBannedMembers(this.deps.pool, spaceId, viewerUserId);
+  }
+
+  async unbanMember(input: {
+    spaceId: string;
+    actorUserId: string;
+    targetUserId: string;
+  }) {
+    const res = await unbanSpaceMember(this.deps.pool, input);
     await this.flushOutbox();
     return res;
   }

@@ -374,6 +374,7 @@ export function registerSessionRoutes(
       mySpaceRole: session.mySpaceRole,
       mySeatNumber: session.mySeatNumber,
       myMuted: session.myMuted,
+      myCanPublishAudio: session.myCanPublishAudio,
       myStatus: session.myStatus,
       permissions: session.permissions,
     });

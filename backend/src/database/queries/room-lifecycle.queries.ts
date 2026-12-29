@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import type { LiveKitAdapter, LiveKitWebhookEvent } from '../../providers/livekit.provider.js';
+import type { SpaceRole } from '../../modules/room2/room2.types.js';
 import { assertCanEndRoom, assertCanTransferHost } from '../../modules/rooms/room-permissions.service.js';
 import type {
   CoverImageId,
@@ -1276,17 +1277,31 @@ export async function authorizeLiveKitTokenForMember(
   participantIdentity: string;
   username: string;
   role: RoomRole;
+  spaceRole: SpaceRole | null;
 }> {
   const member = await requireActiveRoomMembership(db, roomId, userId, {
     allowedRoomStatuses: ['live'],
     requireMember: true,
     notMemberMessage: 'Join the room before requesting an audio token.',
   });
+  const spaceRoleRes = await query<{ role: SpaceRole }>(
+    db,
+    `SELECT sm.role
+     FROM spaces s
+     JOIN space_members sm
+       ON sm.space_id = s.id
+      AND sm.user_id = $2
+      AND sm.status = 'ACTIVE'
+     WHERE s.legacy_room_id = $1
+     LIMIT 1`,
+    [roomId, userId],
+  );
   return {
     livekitRoomName: member.livekitRoomName,
     participantIdentity: member.livekitIdentity!,
     username: member.username,
     role: member.role!,
+    spaceRole: spaceRoleRes.rows[0]?.role ?? null,
   };
 }
 
