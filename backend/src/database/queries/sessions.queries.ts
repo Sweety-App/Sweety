@@ -176,15 +176,11 @@ async function enqueueParticipantPermissionSyncTx(
     input.userId,
   );
 
-  if (
-    member.isBanned ||
-    !member.role ||
-    !['OWNER', 'ADMIN'].includes(member.role)
-  ) {
+  if (member.isBanned || !member.role) {
     throw new AppError(
       403,
-      'SPACE_SESSION_START_FORBIDDEN',
-      'Only the Space owner or an admin can start a voice session.',
+      'SPACE_MEMBERSHIP_REQUIRED',
+      'You must be an active Space member to change your session participation.',
     );
   }
   await enqueueRoom2OutboxTx(client, {
