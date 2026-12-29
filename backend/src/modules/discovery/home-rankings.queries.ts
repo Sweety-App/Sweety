@@ -73,7 +73,18 @@ export async function listUnifiedLiveRooms(
   const params: unknown[] = [viewerUserId, limit + 1];
   const conditions: string[] = [
     `s.status = 'ACTIVE'`,
-    `vs.status IN ('CREATED', 'OPEN', 'LIVE', 'EMPTY')`,
+    `vs.status = 'LIVE'`,
+    `EXISTS (
+       SELECT 1 FROM session_participants manager
+       LEFT JOIN space_members manager_member
+         ON manager_member.space_id = manager.space_id
+        AND manager_member.user_id = manager.user_id AND manager_member.status = 'ACTIVE'
+       WHERE manager.session_id = vs.id AND manager.left_at IS NULL
+         AND manager.status IN ('JOINED', 'DISCONNECTED')
+         AND ((manager.status = 'JOINED' AND manager.last_seen_at > now() - interval '90 seconds')
+           OR (manager.status = 'DISCONNECTED' AND manager.reconnect_grace_expires_at > now()))
+         AND (manager.user_id = s.owner_user_id OR manager_member.role = 'ADMIN')
+     )`,
     `ou.status = 'active'`,
     `hu.status = 'active'`,
     `(
@@ -462,7 +473,18 @@ export async function listRoomRankings(
      JOIN users ou ON ou.id = s.owner_user_id
      JOIN user_profiles oup ON oup.user_id = ou.id
      LEFT JOIN space_gifts sg ON sg.space_id = s.id
-     LEFT JOIN voice_sessions vs ON vs.space_id = s.id AND vs.status IN ('OPEN', 'LIVE', 'EMPTY')
+     LEFT JOIN voice_sessions vs ON vs.space_id = s.id AND vs.status = 'LIVE'
+       AND EXISTS (
+         SELECT 1 FROM session_participants manager
+         LEFT JOIN space_members manager_member
+           ON manager_member.space_id = manager.space_id
+          AND manager_member.user_id = manager.user_id AND manager_member.status = 'ACTIVE'
+         WHERE manager.session_id = vs.id AND manager.left_at IS NULL
+           AND manager.status IN ('JOINED', 'DISCONNECTED')
+           AND ((manager.status = 'JOINED' AND manager.last_seen_at > now() - interval '90 seconds')
+             OR (manager.status = 'DISCONNECTED' AND manager.reconnect_grace_expires_at > now()))
+           AND (manager.user_id = s.owner_user_id OR manager_member.role = 'ADMIN')
+       )
      WHERE s.status = 'ACTIVE'
        AND s.visibility = 'PUBLIC'
        AND NOT EXISTS (

@@ -215,14 +215,9 @@ export function registerFamilyRoutes(
     '/api/v1/families/:familyId/transfer-ownership',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { familyId } = familyIdParamSchema.parse(request.params);
-      const body = transferSchema.parse(request.body);
-      const family = await familiesService.transferOwnership(
-        familyId,
-        request.authUser!.userId,
-        body.targetUserId,
-      );
-      return okResponse('Family ownership transferred.', { family });
+      familyIdParamSchema.parse(request.params);
+      transferSchema.parse(request.body);
+      throw new AppError(409, 'OWNERSHIP_PERMANENT', 'Space ownership cannot be transferred from its original creator.');
     },
   );
 

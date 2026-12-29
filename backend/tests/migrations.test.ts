@@ -93,6 +93,9 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0022_tweo_unified_hosts_xp_and_seats.sql',
       '0023_live_room_2_0_upgrade.sql',
       '0024_independent_open_seating.sql',
+      '0025_immutable_session_owner.sql',
+      '0026_space_kick_and_block_rules.sql',
+      '0027_room_roles_seats_and_presence.sql',
     ]);
     expect(firstRun.alreadyApplied).toEqual([]);
 
@@ -123,6 +126,9 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0022_tweo_unified_hosts_xp_and_seats.sql',
       '0023_live_room_2_0_upgrade.sql',
       '0024_independent_open_seating.sql',
+      '0025_immutable_session_owner.sql',
+      '0026_space_kick_and_block_rules.sql',
+      '0027_room_roles_seats_and_presence.sql',
     ]);
 
     const tablesRes = await testPool.query<{ table_name: string }>(

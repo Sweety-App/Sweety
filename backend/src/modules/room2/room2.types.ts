@@ -9,8 +9,8 @@ export type SpaceVisibility = (typeof SPACE_VISIBILITIES)[number];
 export const SPACE_STATUSES = ['ACTIVE', 'SUSPENDED', 'ARCHIVED'] as const;
 export type SpaceStatus = (typeof SPACE_STATUSES)[number];
 
-export const SPACE_ROLES = ['OWNER', 'ADMIN', 'MODERATOR', 'MEMBER', 'GUEST'] as const;
-export type SpaceRole = (typeof SPACE_ROLES)[number];
+export const SPACE_ROLES = ['OWNER', 'ADMIN', 'MEMBER', 'GUEST'] as const;
+export type SpaceRole = (typeof SPACE_ROLES)[number] | 'MODERATOR';
 
 export const SPACE_MEMBER_STATUSES = ['ACTIVE', 'LEFT', 'REMOVED', 'BANNED'] as const;
 export type SpaceMemberStatus = (typeof SPACE_MEMBER_STATUSES)[number];
@@ -29,8 +29,8 @@ export const ACTIVE_SESSION_STATUSES: readonly VoiceSessionStatus[] = [
   'SUSPENDED',
 ];
 
-export const SESSION_ROLES = ['HOST', 'CO_HOST', 'MODERATOR', 'SPEAKER', 'LISTENER'] as const;
-export type VoiceSessionRole = (typeof SESSION_ROLES)[number];
+export const SESSION_ROLES = ['SPEAKER', 'LISTENER'] as const;
+export type VoiceSessionRole = (typeof SESSION_ROLES)[number] | 'HOST' | 'CO_HOST' | 'MODERATOR';
 
 export const SESSION_MANAGEMENT_ROLES = ['OWNER', 'ADMIN', 'MEMBER'] as const;
 export type SessionManagementRole = (typeof SESSION_MANAGEMENT_ROLES)[number] | 'HOST' | 'CO_HOST' | 'MODERATOR';

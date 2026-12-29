@@ -589,16 +589,8 @@ export function registerSessionRoutes(
     '/api/v1/sessions/:sessionId/co-hosts',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { sessionId } = sessionIdParamSchema.parse(request.params);
-      const body = addCoHostBodySchema.parse(request.body);
-      const updated = await sessionsService.changeParticipantRole({
-        sessionId,
-        actorUserId: request.authUser!.userId,
-        targetUserId: body.userId,
-        nextRole: 'CO_HOST',
-        coHostPermissions: body.permissions,
-      });
-      return okResponse('Co-host assigned successfully.', updated);
+      sessionIdParamSchema.parse(request.params);
+      throw new AppError(410, 'LEGACY_ROLE_REMOVED', 'Session co-host roles have been removed. Assign permanent Admin membership instead.');
     },
   );
 
@@ -606,16 +598,8 @@ export function registerSessionRoutes(
     '/api/v1/sessions/:sessionId/hosts',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { sessionId } = sessionIdParamSchema.parse(request.params);
-      const body = addCoHostBodySchema.parse(request.body);
-      const updated = await sessionsService.changeParticipantRole({
-        sessionId,
-        actorUserId: request.authUser!.userId,
-        targetUserId: body.userId,
-        nextRole: 'CO_HOST',
-        coHostPermissions: body.permissions,
-      });
-      return okResponse('Host assigned successfully.', updated);
+      sessionIdParamSchema.parse(request.params);
+      throw new AppError(410, 'LEGACY_ROLE_REMOVED', 'Session host roles have been removed. Assign permanent Admin membership instead.');
     },
   );
 
@@ -623,15 +607,8 @@ export function registerSessionRoutes(
     '/api/v1/sessions/:sessionId/hosts/:userId/permissions',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { sessionId, userId } = sessionUserParamSchema.parse(request.params);
-      const body = updateCoHostPermissionsBodySchema.parse(request.body);
-      const updated = await sessionsService.updateCoHostPermissions({
-        sessionId,
-        actorUserId: request.authUser!.userId,
-        targetUserId: userId,
-        canClearChat: body.canClearChat,
-      });
-      return okResponse('Co-host permissions updated successfully.', updated);
+      sessionUserParamSchema.parse(request.params);
+      throw new AppError(410, 'LEGACY_ROLE_REMOVED', 'Per-session co-host permissions have been removed.');
     },
   );
 
@@ -639,15 +616,8 @@ export function registerSessionRoutes(
     '/api/v1/sessions/:sessionId/co-hosts/:userId',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { sessionId, userId } = sessionUserParamSchema.parse(request.params);
-      const updated = await sessionsService.changeParticipantRole({
-        sessionId,
-        actorUserId: request.authUser!.userId,
-        targetUserId: userId,
-        nextRole: 'LISTENER',
-        stripManagementRole: true,
-      });
-      return okResponse('Co-host removed successfully.', updated);
+      sessionUserParamSchema.parse(request.params);
+      throw new AppError(410, 'LEGACY_ROLE_REMOVED', 'Session co-host roles have been removed.');
     },
   );
 
@@ -655,15 +625,8 @@ export function registerSessionRoutes(
     '/api/v1/sessions/:sessionId/hosts/:userId',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { sessionId, userId } = sessionUserParamSchema.parse(request.params);
-      const updated = await sessionsService.changeParticipantRole({
-        sessionId,
-        actorUserId: request.authUser!.userId,
-        targetUserId: userId,
-        nextRole: 'LISTENER',
-        stripManagementRole: true,
-      });
-      return okResponse('Co-host removed successfully.', updated);
+      sessionUserParamSchema.parse(request.params);
+      throw new AppError(410, 'LEGACY_ROLE_REMOVED', 'Session host roles have been removed.');
     },
   );
 
@@ -757,15 +720,8 @@ export function registerSessionRoutes(
     '/api/v1/sessions/:sessionId/participants/:userId/promote',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { sessionId, userId } = sessionUserParamSchema.parse(request.params);
-      const updated = await sessionsService.changeParticipantRole({
-        sessionId,
-        actorUserId: request.authUser!.userId,
-        targetUserId: userId,
-        nextRole: 'SPEAKER',
-        preserveManagementOnStageChange: true,
-      });
-      return okResponse('Participant promoted to speaker.', updated);
+      sessionUserParamSchema.parse(request.params);
+      throw new AppError(409, 'ROLE_FOLLOWS_SEAT', 'A participant becomes a speaker by occupying an available seat.');
     },
   );
 
@@ -773,15 +729,8 @@ export function registerSessionRoutes(
     '/api/v1/sessions/:sessionId/participants/:userId/demote',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { sessionId, userId } = sessionUserParamSchema.parse(request.params);
-      const updated = await sessionsService.changeParticipantRole({
-        sessionId,
-        actorUserId: request.authUser!.userId,
-        targetUserId: userId,
-        nextRole: 'LISTENER',
-        preserveManagementOnStageChange: true,
-      });
-      return okResponse('Participant demoted to listener.', updated);
+      sessionUserParamSchema.parse(request.params);
+      throw new AppError(409, 'ROLE_FOLLOWS_SEAT', 'A participant becomes a listener by leaving their seat.');
     },
   );
 
@@ -789,16 +738,9 @@ export function registerSessionRoutes(
     '/api/v1/sessions/:sessionId/participants/:userId/stage',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { sessionId, userId } = sessionUserParamSchema.parse(request.params);
-      const body = changeStagePositionBodySchema.parse(request.body);
-      const updated = await sessionsService.changeParticipantRole({
-        sessionId,
-        actorUserId: request.authUser!.userId,
-        targetUserId: userId,
-        nextRole: body.stagePosition === 'SPEAKER' ? 'SPEAKER' : 'LISTENER',
-        preserveManagementOnStageChange: true,
-      });
-      return okResponse('Participant stage position updated.', updated);
+      sessionUserParamSchema.parse(request.params);
+      changeStagePositionBodySchema.parse(request.body);
+      throw new AppError(409, 'ROLE_FOLLOWS_SEAT', 'Session role and stage position are determined by seat occupancy.');
     },
   );
 

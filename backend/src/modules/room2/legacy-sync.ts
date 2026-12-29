@@ -181,12 +181,25 @@ export async function syncLegacyRoomProjection(pool: Pool, roomId: string): Prom
 
       const upPart = await client.query<{ id: string }>(
         `INSERT INTO session_participants (
-           session_id, space_id, user_id, role, status, connection_state, livekit_identity,
-           is_muted, last_seen_at, disconnected_at, joined_at, left_at
+           session_id, space_id, user_id, role, management_role, stage_position,
+           status, connection_state, livekit_identity, is_muted, last_seen_at,
+           disconnected_at, joined_at, left_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         VALUES (
+           $1, $2, $3,
+           CASE WHEN $4::int IS NULL OR $12::timestamptz IS NOT NULL THEN 'LISTENER' ELSE 'SPEAKER' END,
+           CASE
+             WHEN EXISTS (SELECT 1 FROM spaces s WHERE s.id = $2 AND s.owner_user_id = $3) THEN 'OWNER'
+             WHEN EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = $2 AND sm.user_id = $3 AND sm.status = 'ACTIVE' AND sm.role = 'ADMIN') THEN 'ADMIN'
+             ELSE 'MEMBER'
+           END,
+           CASE WHEN $4::int IS NULL OR $12::timestamptz IS NOT NULL THEN 'LISTENER' ELSE 'SPEAKER' END,
+           $5, $6, $7, $8, $9, $10, $11, $12
+         )
          ON CONFLICT (session_id, livekit_identity) DO UPDATE
            SET role = EXCLUDED.role,
+               management_role = EXCLUDED.management_role,
+               stage_position = EXCLUDED.stage_position,
                status = EXCLUDED.status,
                connection_state = EXCLUDED.connection_state,
                is_muted = EXCLUDED.is_muted,
@@ -199,7 +212,7 @@ export async function syncLegacyRoomProjection(pool: Pool, roomId: string): Prom
           sessionId,
           spaceId,
           p.user_id,
-          p.role.toUpperCase(),
+          p.seat_index,
           partStatus,
           connState,
           p.livekit_identity,

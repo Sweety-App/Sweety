@@ -319,7 +319,17 @@ export async function getSpaceDetail(
        SELECT vs_inner.id, vs_inner.participant_count
        FROM voice_sessions vs_inner
        WHERE vs_inner.space_id = s.id
-         AND vs_inner.status IN ('CREATED', 'OPEN', 'LIVE', 'EMPTY', 'SUSPENDED')
+         AND vs_inner.status = 'LIVE'
+         AND EXISTS (
+           SELECT 1 FROM session_participants manager
+           LEFT JOIN space_members manager_member ON manager_member.space_id = manager.space_id
+             AND manager_member.user_id = manager.user_id AND manager_member.status = 'ACTIVE'
+           WHERE manager.session_id = vs_inner.id AND manager.left_at IS NULL
+             AND manager.status IN ('JOINED', 'DISCONNECTED')
+             AND ((manager.status = 'JOINED' AND manager.last_seen_at > now() - interval '90 seconds')
+               OR (manager.status = 'DISCONNECTED' AND manager.reconnect_grace_expires_at > now()))
+             AND (manager.user_id = s.owner_user_id OR manager_member.role = 'ADMIN')
+         )
        ORDER BY vs_inner.created_at DESC
        LIMIT 1
      ) vs ON TRUE
@@ -2647,7 +2657,17 @@ export async function listSpacesForDiscovery(
        SELECT vs_inner.id, vs_inner.participant_count
        FROM voice_sessions vs_inner
        WHERE vs_inner.space_id = s.id
-         AND vs_inner.status IN ('CREATED', 'OPEN', 'LIVE', 'EMPTY', 'SUSPENDED')
+         AND vs_inner.status = 'LIVE'
+         AND EXISTS (
+           SELECT 1 FROM session_participants manager
+           LEFT JOIN space_members manager_member ON manager_member.space_id = manager.space_id
+             AND manager_member.user_id = manager.user_id AND manager_member.status = 'ACTIVE'
+           WHERE manager.session_id = vs_inner.id AND manager.left_at IS NULL
+             AND manager.status IN ('JOINED', 'DISCONNECTED')
+             AND ((manager.status = 'JOINED' AND manager.last_seen_at > now() - interval '90 seconds')
+               OR (manager.status = 'DISCONNECTED' AND manager.reconnect_grace_expires_at > now()))
+             AND (manager.user_id = s.owner_user_id OR manager_member.role = 'ADMIN')
+         )
        ORDER BY vs_inner.created_at DESC
        LIMIT 1
      ) vs ON TRUE

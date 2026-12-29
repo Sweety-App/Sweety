@@ -107,7 +107,7 @@ export class SessionsService {
       sessionId: session.id,
       spaceId: session.spaceId,
       userId: input.starterUserId,
-      role: 'HOST',
+      role: 'SPEAKER',
       isMuted: false,
     });
     await this.deps.redisLayer.sessionStateCache.invalidate(session.id);

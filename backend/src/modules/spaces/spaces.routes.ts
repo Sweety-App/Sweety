@@ -372,14 +372,9 @@ export function registerSpaceRoutes(
     '/api/v1/spaces/:spaceId/transfer-ownership',
     { preHandler: requireUserAuth },
     async (request) => {
-      const { spaceId } = spaceIdParamSchema.parse(request.params);
-      const body = transferOwnershipBodySchema.parse(request.body);
-      const space = await spacesService.transferOwnership(
-        spaceId,
-        request.authUser!.userId,
-        body.targetUserId,
-      );
-      return okResponse('Space ownership transferred successfully.', { space });
+      spaceIdParamSchema.parse(request.params);
+      transferOwnershipBodySchema.parse(request.body);
+      throw new AppError(409, 'OWNERSHIP_PERMANENT', 'Space ownership belongs permanently to its original creator.');
     },
   );
 
