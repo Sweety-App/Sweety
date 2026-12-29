@@ -120,9 +120,36 @@ export default function CreatePartySpaceScreen() {
         spaceName = spaceRes.space.name;
         createdSpaceIdRef.current = targetSpaceId;
         await queryClient.invalidateQueries({ queryKey: ['spaces'] });
+
+        // The backend returns the existing permanent Space instead of creating a duplicate.
+        const existingSpace = spaceRes.space as typeof spaceRes.space & {
+          alreadyOwned?: boolean;
+          activeSession?: { id: string; status: string } | null;
+        };
+        if (existingSpace.alreadyOwned) {
+          if (existingSpace.activeSession?.status === 'LIVE') {
+            const existingOutcome = await openSpaceVoiceSession({
+              spaceId: targetSpaceId,
+              title: spaceName,
+              hostLeavePolicy,
+              startIfIdle: false,
+              router,
+              queryClient,
+              setActiveRoom,
+              replaceRoute: true,
+            });
+            if (existingOutcome.status !== 'entered') {
+              throw new Error(existingOutcome.message);
+            }
+            return existingOutcome;
+          }
+
+          router.replace({ pathname: '/party/[spaceId]', params: { spaceId: targetSpaceId } });
+          return { status: 'existing_space' as const };
+        }
       }
 
-      // 2. Immediately start voice session, join host with LiveKit token, and navigate directly to /room/[sessionId]
+      // Start a voice session only for a newly created Space.
       const outcome = await openSpaceVoiceSession({
         spaceId: targetSpaceId,
         title: spaceName,

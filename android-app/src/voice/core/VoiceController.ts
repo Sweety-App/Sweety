@@ -18,6 +18,7 @@ import type {
   VoiceMicPermission,
   VoicePermissionManager,
   VoiceRole,
+  VoiceServerRoleSyncOptions,
   VoiceTokenClient,
 } from './VoiceTypes';
 import { LiveKitAdapter } from '../livekit/LiveKitAdapter';
@@ -82,6 +83,11 @@ export class VoiceController {
   private lastInvitationToken: string | undefined;
   private lastConnectParams: VoiceConnectParams | null = null;
   private cachedCredentials: VoiceCredentials | null = null;
+  private lastConnectedCredentials: VoiceCredentials | null = null;
+  private pendingSyncedRole: VoiceRole | null = null;
+  private pendingSyncOptions: VoiceServerRoleSyncOptions | null = null;
+  private backendCanPublish: boolean | null = null;
+  private autoRefreshedConnectionId: string | null = null;
   private isBackendMuted = false;
   private isBackgrounded = false;
   private wasMicEnabledBeforeInterruption = false;
@@ -134,8 +140,12 @@ export class VoiceController {
     const isConnecting =
       nextConnectionState === 'requesting_permission' || nextConnectionState === 'connecting';
     const isReconnecting = nextConnectionState === 'reconnecting';
+    const nextRole = patch.role !== undefined ? patch.role : this.state.role;
     const livekitCanPublish = patch.livekitCanPublish ?? this.state.livekitCanPublish;
-    const canPublishAudio = isConnected && livekitCanPublish;
+    const canPublishAudio =
+      isConnected &&
+      livekitCanPublish &&
+      (nextRole === null || isVoiceRolePublishCapable(nextRole));
 
     const merged: VoiceControllerState = {
       ...this.state,
@@ -292,6 +302,7 @@ export class VoiceController {
     this.lastInvitationToken = params.invitationToken;
     this.lastConnectParams = params;
     this.isBackendMuted = Boolean(params.isBackendMuted);
+    this.pendingSyncedRole = null;
     this.wasMicEnabledBeforeInterruption = false;
     if (params.autoEnableMicIfAllowed) {
       this.wantsMicrophoneActive = true;
@@ -340,21 +351,28 @@ export class VoiceController {
     });
 
     let credentials: VoiceCredentials;
+    let usedProvidedInitialCredentials = false;
     try {
       const provided = params.initialCredentials;
       const providedExpiryMs = provided?.expiresAt ? Date.parse(provided.expiresAt) : Number.NaN;
       const providedStillFresh =
         !Number.isFinite(providedExpiryMs) || providedExpiryMs - Date.now() > 60_000;
+      const pendingMismatch =
+        this.pendingSyncOptions?.canPublishAudio !== undefined &&
+        provided?.canPublishAudio !== undefined &&
+        Boolean(provided.canPublishAudio) !== Boolean(this.pendingSyncOptions.canPublishAudio);
       if (
         provided &&
         provided.sessionId === params.sessionId &&
         provided.rtcToken &&
         provided.rtcUrl &&
         providedStillFresh &&
-        this.cachedCredentials !== provided
+        !pendingMismatch &&
+        this.lastConnectedCredentials !== provided
       ) {
         credentials = provided;
         this.cachedCredentials = provided;
+        usedProvidedInitialCredentials = true;
       } else {
         credentials = await this.tokenClient.joinSession(params.sessionId, {
           connectionId,
@@ -387,6 +405,7 @@ export class VoiceController {
     if (this.isStale(generation)) return this.state;
 
     this.ensureAudioSubscriptions(generation);
+    this.lastConnectedCredentials = credentials;
 
     try {
       const room = await this.adapter.connect(
@@ -416,10 +435,32 @@ export class VoiceController {
 
       if (this.isStale(generation)) return this.state;
 
-      const resolvedRole = normalizeVoiceRole(credentials.role) ?? initialRole ?? 'LISTENER';
+      const syncedDuringConnect = this.pendingSyncedRole;
+      const syncedOptions = this.pendingSyncOptions;
+      this.pendingSyncedRole = null;
+      this.pendingSyncOptions = null;
+      const baseRole = normalizeVoiceRole(credentials.role) ?? initialRole ?? 'LISTENER';
+      const resolvedRole = syncedDuringConnect ?? baseRole;
+      if (syncedOptions?.canPublishAudio !== undefined) {
+        this.backendCanPublish = syncedOptions.canPublishAudio;
+      } else if (credentials.canPublishAudio !== undefined) {
+        this.backendCanPublish = credentials.canPublishAudio;
+      }
       const livekitCanPublish = this.adapter.getLocalCanPublish();
       const localIdentity =
         this.adapter.getLocalIdentity() ?? credentials.participantIdentity ?? null;
+
+      console.info('[MIC_AUTH_DIAG]', {
+        stage: 'ANDROID_LOCAL_PARTICIPANT_PERMISSION',
+        source: 'VoiceController.executeConnect',
+        sessionId: credentials.sessionId || params.sessionId,
+        spaceRole: syncedOptions?.spaceRole ?? credentials.spaceRole ?? null,
+        sessionRole: resolvedRole,
+        stagePosition: syncedOptions?.stagePosition ?? credentials.stagePosition ?? null,
+        managementRole: syncedOptions?.managementRole ?? credentials.managementRole ?? null,
+        canPublish: livekitCanPublish,
+        backendCanPublish: this.backendCanPublish,
+      });
 
       this.transitionTo('connected', 'livekit_connected', {
         sessionId: credentials.sessionId || params.sessionId,
@@ -439,6 +480,37 @@ export class VoiceController {
       this.schedulePostConnectRouteDiagnostics(generation, connectionId);
       if (!this.isBackgrounded) {
         this.startSessionHeartbeatTimer(credentials.sessionId || params.sessionId, generation, connectionId);
+      }
+
+      const expectsPublish =
+        this.backendCanPublish !== null
+          ? this.backendCanPublish
+          : isVoiceRolePublishCapable(resolvedRole);
+
+      if (
+        (syncedDuringConnect !== null ||
+          usedProvidedInitialCredentials ||
+          credentials.canPublishAudio === true) &&
+        expectsPublish &&
+        !livekitCanPublish &&
+        this.autoRefreshedConnectionId !== connectionId
+      ) {
+        this.autoRefreshedConnectionId = connectionId;
+        await this.refreshPermissions('role_promoted');
+        return this.state;
+      }
+
+      if (
+        (syncedDuringConnect !== null ||
+          usedProvidedInitialCredentials ||
+          credentials.canPublishAudio === false) &&
+        !expectsPublish &&
+        livekitCanPublish &&
+        this.autoRefreshedConnectionId !== connectionId
+      ) {
+        this.autoRefreshedConnectionId = connectionId;
+        await this.refreshPermissions('role_demoted');
+        return this.state;
       }
 
       if (
@@ -588,6 +660,14 @@ export class VoiceController {
       },
       onLocalPermissionsChanged: (canPublish: boolean) => {
         if (this.isStale(generation)) return;
+        console.info('[MIC_AUTH_DIAG]', {
+          stage: 'ANDROID_LOCAL_PARTICIPANT_PERMISSION',
+          source: 'onLocalPermissionsChanged',
+          sessionId: this.state.sessionId,
+          sessionRole: this.state.role,
+          canPublish,
+          backendCanPublish: this.backendCanPublish,
+        });
         logVoiceV2('info', 'livekit_permissions_changed', { canPublish }, connectionId);
         if (!canPublish) {
           this.wantsMicrophoneActive = false;
@@ -815,6 +895,9 @@ export class VoiceController {
       if (this.isStale(generation)) return false;
 
       this.cachedCredentials = credentials;
+      if (credentials.canPublishAudio !== undefined) {
+        this.backendCanPublish = credentials.canPublishAudio;
+      }
       const nextRole = normalizeVoiceRole(credentials.role) ?? this.state.role;
       this.updateState({ role: nextRole });
       this.scheduleTokenRefresh(credentials, generation, connectionId);
@@ -822,21 +905,33 @@ export class VoiceController {
       const livekitCanPublish = this.adapter.getLocalCanPublish();
       this.updateState({ livekitCanPublish });
 
+      const backendAllowsPublish =
+        credentials.canPublishAudio !== undefined
+          ? credentials.canPublishAudio
+          : isVoiceRolePublishCapable(nextRole);
+
       if (
-        isVoiceRolePublishCapable(nextRole) &&
+        backendAllowsPublish &&
         !livekitCanPublish &&
         this.state.isConnected &&
-        (reason === 'role_promoted' || reason === 'mic_requested')
+        (reason === 'role_promoted' || reason === 'mic_requested' || reason === 'reconnected')
       ) {
+        this.autoRefreshedConnectionId = connectionId ?? this.state.connectionId;
         logVoiceV2('info', 'reconnecting_for_promoted_permissions', { nextRole, reason }, connectionId);
         await this.reconnect('role_promoted', credentials);
         return this.adapter.getLocalCanPublish();
       }
 
-      if (!isVoiceRolePublishCapable(nextRole)) {
+      if (!backendAllowsPublish) {
         this.wantsMicrophoneActive = false;
         if (this.state.isMicrophoneEnabled) {
           await this.disableMicrophone();
+        }
+        if (livekitCanPublish && this.state.isConnected && reason === 'role_demoted') {
+          this.autoRefreshedConnectionId = connectionId ?? this.state.connectionId;
+          logVoiceV2('info', 'reconnecting_for_demoted_permissions', { nextRole, reason }, connectionId);
+          await this.reconnect('role_demoted', credentials, true);
+          return this.adapter.getLocalCanPublish();
         }
       }
 
@@ -861,35 +956,66 @@ export class VoiceController {
     }
   }
 
-  async syncBackendRole(roleInput: VoiceRole | string | null | undefined): Promise<void> {
-    const nextRole = normalizeVoiceRole(roleInput);
-    if (!nextRole || this.isDisposed) return;
+  async syncServerRole(
+    roleInput: VoiceRole | string | null | undefined,
+    syncOptions?: VoiceServerRoleSyncOptions,
+  ): Promise<void> {
+    await this.syncBackendRole(roleInput, syncOptions);
+  }
+
+  async syncBackendRole(
+    roleInput: VoiceRole | string | null | undefined,
+    syncOptions?: VoiceServerRoleSyncOptions,
+  ): Promise<void> {
+    const parsedRole = normalizeVoiceRole(roleInput);
+    if (!parsedRole || this.isDisposed) return;
+
+    const nextRole: VoiceRole =
+      syncOptions?.canPublishAudio === false ? 'LISTENER' : parsedRole;
+
+    if (syncOptions?.canPublishAudio !== undefined) {
+      this.backendCanPublish = syncOptions.canPublishAudio;
+    }
 
     const prevRole = this.state.role;
     const wasPublishCapable = isVoiceRolePublishCapable(prevRole);
-    const willBePublishCapable = isVoiceRolePublishCapable(nextRole);
+    const willBePublishCapable =
+      syncOptions?.canPublishAudio !== undefined
+        ? syncOptions.canPublishAudio
+        : isVoiceRolePublishCapable(nextRole);
 
-    if (prevRole === nextRole) {
+    if (!this.state.isConnected || this.connectInFlight) {
+      this.pendingSyncedRole = nextRole;
+      this.pendingSyncOptions = syncOptions ?? null;
+      this.updateState({ role: nextRole });
+      return;
+    }
+
+    const localCanPublish = this.adapter.getLocalCanPublish();
+    if (prevRole === nextRole && willBePublishCapable === localCanPublish) {
       return;
     }
 
     this.updateState({ role: nextRole });
 
-    // Do not interrupt an in-flight connection; executeConnect will resolve final credentials/role
-    if (!this.state.isConnected || this.connectInFlight) {
-      return;
-    }
-
-    if (wasPublishCapable && !willBePublishCapable) {
+    if (!willBePublishCapable && (wasPublishCapable || localCanPublish)) {
+      this.wantsMicrophoneActive = false;
       if (this.state.isMicrophoneEnabled) {
         await this.disableMicrophone();
       }
       this.updateState({ livekitCanPublish: this.adapter.getLocalCanPublish() });
-      await this.refreshPermissions('role_demoted');
+      if (localCanPublish) {
+        await this.refreshPermissions('role_demoted');
+      }
       return;
     }
 
-    if (!wasPublishCapable && willBePublishCapable && !this.adapter.getLocalCanPublish()) {
+    if (
+      willBePublishCapable &&
+      !localCanPublish &&
+      this.autoRefreshedConnectionId !== this.state.connectionId
+    ) {
+      this.autoRefreshedConnectionId = this.state.connectionId;
       await this.refreshPermissions('role_promoted');
     }
   }
@@ -1089,6 +1215,10 @@ export class VoiceController {
     }
 
     this.cachedCredentials = null;
+    this.lastConnectedCredentials = null;
+    this.pendingSyncedRole = null;
+    this.pendingSyncOptions = null;
+    this.backendCanPublish = null;
     this.transitionTo('disconnected', options.reason ?? 'disconnect_complete', {
       sessionId: null,
       livekitRoomName: null,

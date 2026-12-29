@@ -9,6 +9,7 @@ import type {
   VoiceErrorInfo,
   VoiceMicPermission,
   VoiceRole,
+  VoiceServerRoleSyncOptions,
 } from '../core/VoiceTypes';
 import {
   acquireVoiceController,
@@ -42,7 +43,14 @@ export interface UseVoiceRoomV2Result extends VoiceControllerState {
   disableMicrophone: () => Promise<boolean>;
   toggleMicrophone: () => Promise<boolean>;
   refreshPermissions: (reason?: string) => Promise<boolean>;
-  syncBackendRole: (role: VoiceRole | string | null | undefined) => Promise<void>;
+  syncBackendRole: (
+    role: VoiceRole | string | null | undefined,
+    options?: VoiceServerRoleSyncOptions,
+  ) => Promise<void>;
+  syncServerRole: (
+    role: VoiceRole | string | null | undefined,
+    options?: VoiceServerRoleSyncOptions,
+  ) => Promise<void>;
   syncBackendMuted: (muted: boolean) => Promise<void>;
   selectAudioOutput: (route: VoiceAudioRoute) => Promise<VoiceAudioRoute>;
   cycleAudioOutput: () => Promise<VoiceAudioRoute>;
@@ -73,6 +81,10 @@ export function useVoiceRoomV2(options: UseVoiceRoomV2Options): UseVoiceRoomV2Re
   const stateRef = useRef<VoiceControllerState>(state);
 
   const controllerRef = useRef<VoiceController | null>(injectedController ?? null);
+  const pendingRoleSyncRef = useRef<{
+    role: VoiceRole | string | null | undefined;
+    options?: VoiceServerRoleSyncOptions;
+  } | null>(null);
   const onRoomEndedRef = useRef(onRoomEnded);
   const onErrorRef = useRef(onError);
   const directoryRef = useRef<VoiceDirectoryEntry[]>(directoryParticipants ?? []);
@@ -149,6 +161,12 @@ export function useVoiceRoomV2(options: UseVoiceRoomV2Options): UseVoiceRoomV2Re
         }
 
         controllerRef.current = controller;
+
+        if (pendingRoleSyncRef.current) {
+          const pendingSync = pendingRoleSyncRef.current;
+          pendingRoleSyncRef.current = null;
+          await controller.syncBackendRole(pendingSync.role, pendingSync.options);
+        }
 
         unsubState = controller.subscribe((nextState) => {
           if (!cancelled) {
@@ -328,9 +346,16 @@ export function useVoiceRoomV2(options: UseVoiceRoomV2Options): UseVoiceRoomV2Re
   }, []);
 
   const syncBackendRole = useCallback(
-    async (role: VoiceRole | string | null | undefined) => {
-      if (!controllerRef.current) return;
-      await controllerRef.current.syncBackendRole(role);
+    async (
+      role: VoiceRole | string | null | undefined,
+      syncOptions?: VoiceServerRoleSyncOptions,
+    ) => {
+      if (!controllerRef.current) {
+        pendingRoleSyncRef.current = { role, options: syncOptions };
+        return;
+      }
+      pendingRoleSyncRef.current = null;
+      await controllerRef.current.syncBackendRole(role, syncOptions);
     },
     [],
   );
@@ -385,6 +410,7 @@ export function useVoiceRoomV2(options: UseVoiceRoomV2Options): UseVoiceRoomV2Re
       toggleMicrophone,
       refreshPermissions,
       syncBackendRole,
+      syncServerRole: syncBackendRole,
       syncBackendMuted,
       selectAudioOutput,
       cycleAudioOutput,

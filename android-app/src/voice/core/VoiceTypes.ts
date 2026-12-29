@@ -1,4 +1,11 @@
-import type { AvatarId, RoomRole, VoiceSessionRole } from '@/types/api';
+import type {
+  AvatarId,
+  RoomRole,
+  SessionManagementRole,
+  SessionStagePosition,
+  SpaceRole,
+  VoiceSessionRole,
+} from '@/types/api';
 
 export type VoiceConnectionState =
   | 'idle'
@@ -40,8 +47,19 @@ export interface VoiceCredentials {
   rtcUrl: string;
   participantIdentity?: string;
   role: VoiceRole;
+  spaceRole?: SpaceRole | null;
+  managementRole?: SessionManagementRole | string | null;
+  stagePosition?: SessionStagePosition | null;
+  canPublishAudio?: boolean;
   expiresInSeconds?: number;
   expiresAt?: string;
+}
+
+export interface VoiceServerRoleSyncOptions {
+  canPublishAudio?: boolean;
+  spaceRole?: SpaceRole | null;
+  managementRole?: SessionManagementRole | string | null;
+  stagePosition?: SessionStagePosition | null;
 }
 
 export interface VoiceDirectoryEntry {
@@ -244,6 +262,8 @@ export type VoiceAnyRoleInput =
   | VoiceRole
   | VoiceSessionRole
   | RoomRole
+  | SessionManagementRole
+  | SpaceRole
   | (string & {})
   | null
   | undefined;

@@ -79,6 +79,7 @@ import {
   type SessionSpeakerRequestItem,
   type SessionStagePosition,
   type SpaceActivityEvent,
+  type SpaceBannedMemberItem,
   type SpaceCategory,
   type SpaceDetail,
   type SpaceFollowerItem,
@@ -1099,6 +1100,8 @@ export const api = {
       participantId?: string;
       livekitRoomName: string;
       role: RoomRole;
+      spaceRole?: SpaceRole | null;
+      canPublishAudio?: boolean;
       expiresInSeconds?: number;
       expiresAt?: string;
     }>(`/api/v1/rooms/${encodeURIComponent(roomId)}/token`, { method: 'POST', body: {} }),
@@ -1809,17 +1812,46 @@ export const api = {
   removeSpaceMember: (
     spaceId: string,
     userId: string,
-    options?: { ban?: boolean; reason?: string },
+    options?: { ban?: boolean; permanentBlock?: boolean; reason?: string },
   ) => {
     const q = new URLSearchParams();
-    if (options?.ban) q.set('ban', 'true');
+    if (typeof options?.permanentBlock === 'boolean') {
+      q.set('permanent', options.permanentBlock ? 'true' : 'false');
+    } else if (typeof options?.ban === 'boolean') {
+      q.set('ban', options.ban ? 'true' : 'false');
+    }
     if (options?.reason) q.set('reason', options.reason);
     const qs = q.toString();
-    return apiRequest<{ spaceId: string; removedUserId: string }>(
+    return apiRequest<{
+      spaceId?: string;
+      removedUserId: string;
+      banType?: 'PERMANENT' | 'TEMPORARY_24H';
+      banExpiresAt?: string | null;
+    }>(
       `/api/v1/spaces/${encodeURIComponent(spaceId)}/members/${encodeURIComponent(userId)}${qs ? `?${qs}` : ''}`,
-      { method: 'DELETE' },
+      {
+        method: 'DELETE',
+        body: {
+          ...(typeof options?.permanentBlock === 'boolean'
+            ? { permanentBlock: options.permanentBlock }
+            : {}),
+          ...(typeof options?.ban === 'boolean' ? { ban: options.ban } : {}),
+          ...(options?.reason ? { reason: options.reason } : {}),
+        },
+      },
     );
   },
+
+  listSpaceBans: (spaceId: string) =>
+    apiRequest<{ bannedMembers: SpaceBannedMemberItem[] }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bans`,
+    ),
+
+  unbanSpaceMember: (spaceId: string, userId: string) =>
+    apiRequest<{ unbannedUserId: string; spaceVersion: number }>(
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bans/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' },
+    ),
 
   transferSpaceOwnership: (spaceId: string, targetUserId: string) =>
     apiRequest<{ space: SpaceDetail }>(
@@ -1950,6 +1982,8 @@ export const api = {
       role: VoiceSessionRole;
       managementRole?: SessionManagementRole;
       stagePosition?: SessionStagePosition;
+      spaceRole?: SpaceRole | null;
+      canPublishAudio?: boolean;
       coHostPermissions?: CoHostPermissions;
       permissions: string[];
       expiresInSeconds: number;
@@ -1992,6 +2026,8 @@ export const api = {
       role: VoiceSessionRole;
       managementRole?: SessionManagementRole;
       stagePosition?: SessionStagePosition;
+      spaceRole?: SpaceRole | null;
+      canPublishAudio?: boolean;
       coHostPermissions?: CoHostPermissions;
       permissions: string[];
       expiresInSeconds: number;

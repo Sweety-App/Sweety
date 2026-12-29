@@ -1292,6 +1292,7 @@ export interface SpaceMemberItem {
   id: string;
   spaceId: string;
   userId: string;
+  publicProfileId?: string;
   username: string;
   displayName: string;
   avatarId: AvatarId;
@@ -1300,6 +1301,23 @@ export interface SpaceMemberItem {
   isOnline: boolean;
   joinedAt: string;
   roleUpdatedAt: string | null;
+}
+
+export interface SpaceBannedMemberItem {
+  id: string;
+  spaceId: string;
+  userId: string;
+  publicProfileId?: string;
+  username: string;
+  displayName: string;
+  avatarId: AvatarId;
+  previousRole: SpaceRole;
+  isPermanent: boolean;
+  banExpiresAt: string | null;
+  banReason: string | null;
+  bannedAt: string | null;
+  bannedBy: string | null;
+  bannedByName: string | null;
 }
 
 export interface SpaceFollowerItem {
@@ -1390,6 +1408,7 @@ export interface SessionSeatItem {
     role: VoiceSessionRole;
     managementRole?: SessionManagementRole;
     stagePosition?: SessionStagePosition;
+    spaceRole?: SpaceRole | null;
     coHostPermissions?: CoHostPermissions;
     hostDesignation?: 'PRIMARY' | 'CO_HOST' | null;
     isMuted: boolean;
@@ -1432,6 +1451,8 @@ export interface VoiceSessionDetail extends VoiceSessionSummary {
   spaceVisibility: SpaceVisibility;
   spaceLevel?: number;
   spaceXpTotal?: number;
+  spaceFollowerCount?: number;
+  myIsFollowingSpace?: boolean;
   host: UserMiniProfile;
   myRole: VoiceSessionRole | null;
   myManagementRole?: SessionManagementRole | null;
@@ -1441,6 +1462,7 @@ export interface VoiceSessionDetail extends VoiceSessionSummary {
   mySpaceRole: SpaceRole | null;
   mySeatNumber: number | null;
   myMuted: boolean;
+  myCanPublishAudio?: boolean;
   myStatus: 'PENDING' | 'JOINED' | 'DISCONNECTED' | 'LEFT' | 'REMOVED' | 'ENDED' | null;
   chatClearVersion?: number;
   chatClearedAt?: string | null;
@@ -1677,7 +1699,21 @@ export function mapSessionRoleToRoomRole(role: VoiceSessionRole | RoomRole): Roo
 export function mapSessionStageToRoomRole(
   role: VoiceSessionRole | RoomRole,
   stagePosition?: SessionStagePosition | null,
+  options?: { spaceRole?: SpaceRole | null; canPublishAudio?: boolean },
 ): RoomRole {
+  if (options?.canPublishAudio === false) return 'listener';
+  if (options?.spaceRole === 'OWNER') return 'host';
+  if (role === 'HOST' || role === 'host') return 'host';
+  if (
+    role === 'CO_HOST' ||
+    role === 'MODERATOR' ||
+    role === 'moderator' ||
+    (options?.spaceRole === 'MODERATOR' && options?.canPublishAudio === true)
+  ) {
+    return 'moderator';
+  }
+  if (options?.spaceRole === 'ADMIN') return 'speaker';
+  if (options?.canPublishAudio === true && stagePosition === 'LISTENER') return 'speaker';
   if (stagePosition === 'LISTENER') return 'listener';
   return mapSessionRoleToRoomRole(role);
 }

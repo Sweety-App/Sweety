@@ -72,9 +72,9 @@ export function canTransitionVoiceState(
 export function normalizeVoiceRole(role: VoiceAnyRoleInput): VoiceRole | null {
   if (!role) return null;
   const upper = String(role).toUpperCase();
-  if (upper === 'HOST') return 'HOST';
+  if (upper === 'HOST' || upper === 'OWNER') return 'HOST';
   if (upper === 'CO_HOST' || upper === 'MODERATOR') return 'MODERATOR';
-  if (upper === 'SPEAKER') return 'SPEAKER';
+  if (upper === 'SPEAKER' || upper === 'ADMIN') return 'SPEAKER';
   if (upper === 'LISTENER') return 'LISTENER';
   return null;
 }

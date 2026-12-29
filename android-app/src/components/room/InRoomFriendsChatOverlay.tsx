@@ -7,6 +7,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -14,7 +15,7 @@ import {
 } from 'react-native';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from 'react-native-svg';
-import { ArrowLeft, MessageCircle, RadioTower, Search, Send, Users, X } from 'lucide-react-native';
+import { ArrowLeft, Globe2, MessageCircle, RadioTower, Send, Users, X } from 'lucide-react-native';
 import { AvatarWithPresence } from '@/components/tweo';
 import { useMessaging } from '@/context/messaging';
 import { useSession } from '@/context/session';
@@ -123,6 +124,8 @@ export interface InRoomFriendsChatOverlayProps {
   roomSessionId: string;
   roomName: string;
   roomHostName: string;
+  /** Optional permanent space ID used by the Room Followers tab. */
+  roomSpaceId?: string;
   onJoinRoom: (sessionId: string) => void;
 }
 
@@ -226,6 +229,7 @@ export const InRoomFriendsChatOverlay = React.memo(function InRoomFriendsChatOve
   roomSessionId,
   roomName,
   roomHostName,
+  roomSpaceId,
   onJoinRoom,
 }: InRoomFriendsChatOverlayProps) {
   const queryClient = useQueryClient();
@@ -242,6 +246,8 @@ export const InRoomFriendsChatOverlay = React.memo(function InRoomFriendsChatOve
   } = useMessaging();
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [inviteTab, setInviteTab] = useState<'recent' | 'friends' | 'followers' | 'roomFollowers'>('recent');
+  const [sharingUserId, setSharingUserId] = useState<string | null>(null);
   const [dmDraft, setDmDraft] = useState('');
   const [olderMessages, setOlderMessages] = useState<DmMessage[]>([]);
   const [olderCursor, setOlderCursor] = useState<string | null | undefined>(undefined);
@@ -263,6 +269,35 @@ export const InRoomFriendsChatOverlay = React.memo(function InRoomFriendsChatOve
     queryFn: () => api.listDmMessages(activeThreadId, { limit: 30 }),
     enabled: Boolean(user?.id && sheetOpen && activeThreadId),
     staleTime: 8_000,
+  });
+
+  const friendsQuery = useQuery({
+    queryKey: ['friends', 'invite-sheet'],
+    queryFn: () => api.listFriends({ limit: 50 }),
+    enabled: Boolean(user?.id && sheetOpen && !activeThreadId && inviteTab === 'friends'),
+    staleTime: 20_000,
+  });
+
+  const followersQuery = useQuery({
+    queryKey: ['follows', 'followers', 'invite-sheet'],
+    queryFn: () => api.listFollowers({ limit: 50 }),
+    enabled: Boolean(user?.id && sheetOpen && !activeThreadId && inviteTab === 'followers'),
+    staleTime: 20_000,
+  });
+
+  const roomSessionQuery = useQuery({
+    queryKey: ['sessions', roomSessionId, 'invite-sheet-space'],
+    queryFn: () => api.getSession(roomSessionId),
+    enabled: Boolean(user?.id && sheetOpen && !activeThreadId && inviteTab === 'roomFollowers' && !roomSpaceId && roomSessionId),
+    staleTime: 60_000,
+  });
+  const resolvedSpaceId = roomSpaceId ?? roomSessionQuery.data?.session?.spaceId;
+
+  const roomFollowersQuery = useQuery({
+    queryKey: ['spaces', resolvedSpaceId, 'followers', 'invite-sheet'],
+    queryFn: () => api.listSpaceFollowers(resolvedSpaceId!, { limit: 50 }),
+    enabled: Boolean(user?.id && sheetOpen && !activeThreadId && inviteTab === 'roomFollowers' && resolvedSpaceId),
+    staleTime: 20_000,
   });
 
   // Reset pagination whenever selected thread changes
@@ -306,17 +341,111 @@ export const InRoomFriendsChatOverlay = React.memo(function InRoomFriendsChatOve
     }).catch(() => undefined);
   }, [activeThreadId, messagesQuery.data?.messages?.length, queryClient, sheetOpen]);
 
-  const filteredThreads = useMemo(() => {
+  const recentThreads = useMemo(() => {
     const list = threadsQuery.data?.threads ?? [];
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((t) => {
+    return q ? list.filter((t) => {
       const name = (t.peer.displayName ?? '').toLowerCase();
       const uname = (t.peer.username ?? '').toLowerCase();
       const pid = (t.peer.publicProfileId ?? '').toLowerCase();
       return name.includes(q) || uname.includes(q) || pid.includes(q);
-    });
+    }) : list;
   }, [searchTerm, threadsQuery.data?.threads]);
+
+  type InvitePerson = {
+    id: string;
+    name: string;
+    username?: string;
+    avatarId?: string;
+    diamonds?: number;
+    online?: boolean;
+  };
+
+  const normalizeInvitePerson = (value: unknown): InvitePerson => {
+    const raw = (value ?? {}) as Record<string, any>;
+    const nested = (raw.user ?? raw.peer ?? raw.friend ?? raw.follower ?? raw.profile ?? raw) as Record<string, any>;
+    return {
+      id: String(nested.id ?? nested.userId ?? nested.targetUserId ?? raw.userId ?? raw.id ?? ''),
+      name: String(nested.displayName ?? nested.name ?? nested.fullName ?? nested.username ?? raw.displayName ?? 'Tweo user'),
+      username: nested.username ? String(nested.username) : undefined,
+      avatarId: nested.avatarId ? String(nested.avatarId) : undefined,
+      diamonds: Number(nested.diamonds ?? nested.diamondBalance ?? nested.walletDiamonds ?? nested.balance ?? 0),
+      online: Boolean(nested.isOnline ?? nested.online),
+    };
+  };
+
+  const invitePeople = useMemo<InvitePerson[]>(() => {
+    if (inviteTab === 'recent') {
+      return recentThreads.map((thread) => ({
+        id: thread.peer.id,
+        name: thread.peer.displayName || thread.peer.username || 'Friend',
+        username: thread.peer.username,
+        avatarId: thread.peer.avatarId,
+        online: Boolean(thread.peer.isOnline),
+        diamonds: Number((thread.peer as any).diamonds ?? (thread.peer as any).diamondBalance ?? 0),
+      }));
+    }
+    const source = inviteTab === 'friends'
+      ? (friendsQuery.data?.friends ?? [])
+      : inviteTab === 'followers'
+        ? (followersQuery.data?.users ?? [])
+        : (roomFollowersQuery.data?.followers ?? []);
+    return (source as unknown[]).map(normalizeInvitePerson).filter((person) => person.id);
+  }, [inviteTab, recentThreads, friendsQuery.data?.friends, followersQuery.data?.users, roomFollowersQuery.data?.followers]);
+
+  const inviteLoading = inviteTab === 'recent'
+    ? threadsQuery.isPending
+    : inviteTab === 'friends'
+      ? friendsQuery.isPending
+      : inviteTab === 'followers'
+        ? followersQuery.isPending
+        : (!resolvedSpaceId || roomFollowersQuery.isPending) && roomSessionQuery.isPending;
+
+  const handleSharePerson = async (person: InvitePerson) => {
+    if (!person.id || sharingUserId) return;
+    setSharingUserId(person.id);
+    try {
+      const result = await api.openDmThread(person.id);
+      const invitation = createRoomInvitationMessage({ sessionId: roomSessionId, roomName, hostName: roomHostName });
+      const sent = await sendDmMessageOptimistic(result.thread.id, invitation);
+      if (sent) {
+        queryClient.invalidateQueries({ queryKey: ['dm', 'threads'] });
+      }
+    } catch (err) {
+      setSendError(getErrorMessage(err));
+    } finally {
+      setSharingUserId(null);
+    }
+  };
+
+  const handleExternalShare = async (channel: string) => {
+    const message = `Join me in ${roomName || 'my live room'} on Tweo!`;
+    try {
+      await Share.share({ message });
+      if (roomSessionId) {
+        await api.recordShareAction({
+          targetType: 'session',
+          targetId: roomSessionId,
+          channel,
+          idempotencyKey: `room-share-${roomSessionId}-${Date.now()}`,
+        }).catch(() => undefined);
+      }
+    } catch (err) {
+      setSendError(getErrorMessage(err));
+    }
+  };
+
+  const handleShareMoment = async () => {
+    try {
+      await api.createMoment({
+        body: `Join me live in ${roomName || 'my room'} on Tweo!`,
+        visibility: 'FRIENDS',
+      });
+      queryClient.invalidateQueries({ queryKey: ['moments'] });
+    } catch (err) {
+      setSendError(getErrorMessage(err));
+    }
+  };
 
   const selectedThread = useMemo(() => {
     if (!activeThreadId) return null;
@@ -389,7 +518,6 @@ export const InRoomFriendsChatOverlay = React.memo(function InRoomFriendsChatOve
       transparent
       animationType="slide"
       statusBarTranslucent={Platform.OS === 'android'}
-      navigationBarTranslucent={Platform.OS === 'android'}
       onRequestClose={onCloseSheet}
     >
       <KeyboardAvoidingView
@@ -398,139 +526,126 @@ export const InRoomFriendsChatOverlay = React.memo(function InRoomFriendsChatOve
       >
         <Pressable style={styles.flex} onPress={onCloseSheet} />
         <View style={styles.sheet}>
-          <Svg
-            pointerEvents="none"
-            width="100%"
-            height="100%"
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            style={StyleSheet.absoluteFill}
-          >
-            <Defs>
-              <SvgLinearGradient id="friendsDmSheetGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-                <Stop offset="0%" stopColor="#f6b7d7ff" stopOpacity="0.98" />
-                <Stop offset="100%" stopColor="#f8b5e9ff" stopOpacity="0.99" />
-              </SvgLinearGradient>
-            </Defs>
-            <Rect x="0" y="0" width="100" height="100" fill="url(#friendsDmSheetGrad)" />
-          </Svg>
-
-          {/* Header */}
-          <View style={styles.sheetHeader}>
-            {selectedThread ? (
-              <Pressable
-                onPress={() => onSelectThread(null)}
-                accessibilityRole="button"
-                accessibilityLabel="Back to friends conversations"
-                style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
-              >
-                <ArrowLeft size={18} color="#FFFFFF" />
-              </Pressable>
-            ) : (
-              <View style={styles.iconBtn}>
-                <MessageCircle size={17} color="#FF9AB5" />
-              </View>
-            )}
-
-            <View style={{ flex: 1 }}>
-              <Text style={styles.sheetTitle} numberOfLines={1}>
-                {selectedThread
-                  ? selectedThread.peer.displayName || selectedThread.peer.username
-                  : 'Friends Chat'}
-              </Text>
-              <Text style={styles.sheetSub} numberOfLines={1}>
-                {selectedThread
-                  ? `${selectedThread.peer.isOnline ? 'Online now' : 'Offline'}${selectedThread.peer.publicProfileId
-                    ? ` · ID ${selectedThread.peer.publicProfileId}`
-                    : ''
-                  }`
-                  : 'Private 1:1 messages · Voice stays connected'}
-              </Text>
-            </View>
-
-            <Pressable
-              onPress={onCloseSheet}
-              accessibilityRole="button"
-              accessibilityLabel="Close Friends Chat"
-              style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+          {activeThreadId ? (
+            <Svg
+              pointerEvents="none"
+              width="100%"
+              height="100%"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              style={StyleSheet.absoluteFill}
             >
-              <X size={18} color={stageColors.textSecondary} />
-            </Pressable>
-          </View>
+              <Defs>
+                <SvgLinearGradient id="friendsDmSheetGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                  <Stop offset="0%" stopColor="#24131F" stopOpacity="1" />
+                  <Stop offset="100%" stopColor="#160D14" stopOpacity="1" />
+                </SvgLinearGradient>
+              </Defs>
+              <Rect x="0" y="0" width="100" height="100" fill="url(#friendsDmSheetGrad)" />
+            </Svg>
+          ) : null}
 
           {!activeThreadId ? (
             <>
-              <View style={styles.searchBox}>
-                <Search size={12} color={stageColors.textMuted} />
-                <TextInput
-                  value={searchTerm}
-                  onChangeText={setSearchTerm}
-                  placeholder="Search friends by name or ID..."
-                  placeholderTextColor={stageColors.textMuted}
-                  style={styles.searchInput}
-                />
+              <View style={styles.inviteSheetHeader}>
+                <View style={styles.sheetHandle} />
+                <Text style={styles.inviteSheetTitle}>Invite your friends</Text>
+                <Pressable onPress={onCloseSheet} style={styles.inviteClose} accessibilityLabel="Close invite friends">
+                  <X size={16} color="#8B8790" />
+                </Pressable>
               </View>
 
-              {threadsQuery.isPending ? (
-                <View style={styles.centerBox}>
-                  <ActivityIndicator size="small" color={brandColors.primary} />
-                </View>
-              ) : filteredThreads.length === 0 ? (
-                <View style={styles.centerBox}>
-                  <Text style={styles.emptyInboxText}>
-                    No friend conversations yet.
-                  </Text>
-                </View>
+              <View style={styles.socialShareRow}>
+                <Pressable style={styles.socialItem} onPress={() => void handleShareMoment()}>
+                  <View style={[styles.socialCircle, { backgroundColor: '#7652D8' }]}><Globe2 size={23} color="#FFFFFF" /></View>
+                  <Text style={styles.socialLabel}>Moment</Text>
+                </Pressable>
+                <Pressable style={styles.socialItem} onPress={() => void handleExternalShare('facebook')}>
+                  <View style={[styles.socialCircle, { backgroundColor: '#3977D9' }]}><Text style={styles.facebookGlyph}>f</Text></View>
+                  <Text style={styles.socialLabel}>Facebook</Text>
+                </Pressable>
+                <Pressable style={styles.socialItem} onPress={() => void handleExternalShare('whatsapp')}>
+                  <View style={[styles.socialCircle, { backgroundColor: '#20BD62' }]}><MessageCircle size={22} color="#FFFFFF" /></View>
+                  <Text style={styles.socialLabel}>WhatsApp</Text>
+                </Pressable>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.inviteTabs}>
+                {([
+                  ['recent', 'Recently'],
+                  ['friends', 'Friends'],
+                  ['followers', 'Followers'],
+                  ['roomFollowers', 'Room Followers'],
+                ] as const).map(([key, label]) => (
+                  <Pressable key={key} onPress={() => setInviteTab(key)} style={styles.inviteTab}>
+                    <Text style={[styles.inviteTabText, inviteTab === key && styles.inviteTabTextActive]}>{label}</Text>
+                    {inviteTab === key ? <View style={styles.inviteTabUnderline} /> : null}
+                  </Pressable>
+                ))}
+              </ScrollView>
+
+              {sendError ? <Text style={styles.inviteError}>{sendError}</Text> : null}
+              {inviteLoading ? (
+                <View style={styles.inviteListLoading}><ActivityIndicator size="small" color="#7042E8" /></View>
+              ) : inviteTab === 'roomFollowers' && !resolvedSpaceId && !roomSessionQuery.isPending ? (
+                <View style={styles.inviteListEmpty}><Text style={styles.inviteEmptyText}>Room followers are unavailable.</Text></View>
+              ) : invitePeople.length === 0 ? (
+                <View style={styles.inviteListEmpty}><Text style={styles.inviteEmptyText}>No people to show yet.</Text></View>
               ) : (
                 <FlatList
-                  data={filteredThreads}
-                  keyExtractor={(t) => t.id}
-                  style={{ maxHeight: 320 }}
-                  contentContainerStyle={{ gap: 8 }}
+                  data={invitePeople}
+                  keyExtractor={(item) => item.id}
+                  style={styles.invitePeopleList}
+                  contentContainerStyle={styles.invitePeopleContent}
+                  keyboardShouldPersistTaps="handled"
                   renderItem={({ item }) => (
-                    <Pressable
-                      onPress={() => onSelectThread(item.id)}
-                      style={({ pressed }) => [styles.threadRow, pressed && styles.pressed]}
-                    >
-                      <AvatarWithPresence
-                        name={item.peer.displayName}
-                        avatarId={item.peer.avatarId}
-                        size={40}
-                        online={Boolean(item.peer.isOnline)}
-                        tone="stage"
-                      />
-                      <View style={{ flex: 1, gap: 2 }}>
-                        <View style={styles.threadTopRow}>
-                          <Text style={styles.threadName} numberOfLines={1}>
-                            {item.peer.displayName}
-                          </Text>
-                          {item.lastMessageAt ? (
-                            <Text style={styles.threadTime}>
-                              {new Date(item.lastMessageAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </Text>
-                          ) : null}
+                    <View style={styles.invitePersonRow}>
+                      <AvatarWithPresence name={item.name} avatarId={item.avatarId as any} size={38} online={Boolean(item.online)} tone="stage" />
+                      <View style={styles.invitePersonInfo}>
+                        <Text style={styles.invitePersonName} numberOfLines={1}>{item.name}</Text>
+                        <View style={styles.inviteDiamondBadge}>
+                          <Text style={styles.inviteDiamondIcon}>◆</Text>
+                          <Text style={styles.inviteDiamondText}>{Math.max(0, item.diamonds ?? 0)}</Text>
                         </View>
-                        <Text style={styles.threadPreview} numberOfLines={1}>
-                          {item.lastMessageBody || `@${item.peer.username}`}
-                        </Text>
                       </View>
-                      {item.unreadCount > 0 ? (
-                        <View style={styles.threadUnreadBadge}>
-                          <Text style={[styles.threadUnreadText, tabularNums]}>
-                            {item.unreadCount}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </Pressable>
+                      <Pressable
+                        onPress={() => void handleSharePerson(item)}
+                        disabled={sharingUserId === item.id}
+                        style={({ pressed }) => [styles.inviteShareButton, pressed && styles.pressed, sharingUserId === item.id && styles.disabledBtn]}
+                      >
+                        {sharingUserId === item.id ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.inviteShareText}>Share</Text>}
+                      </Pressable>
+                    </View>
                   )}
                 />
               )}
+
+              <Pressable onPress={onCloseSheet} style={({ pressed }) => [styles.inviteCancelButton, pressed && styles.pressed]}>
+                <Text style={styles.inviteCancelText}>Cancel</Text>
+              </Pressable>
             </>
           ) : (
             <>
+              <View style={styles.sheetHeader}>
+                <Pressable
+                  onPress={() => onSelectThread(null)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Back to invite friends"
+                  style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
+                >
+                  <ArrowLeft size={18} color="#FFFFFF" />
+                </Pressable>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sheetTitle} numberOfLines={1}>
+                    {selectedThread?.peer.displayName || selectedThread?.peer.username || 'Friend'}
+                  </Text>
+                  <Text style={styles.sheetSub} numberOfLines={1}>
+                    {selectedThread?.peer.isOnline ? 'Online now' : 'Offline'}
+                  </Text>
+                </View>
+                <Pressable onPress={onCloseSheet} accessibilityLabel="Close Friends Chat" style={styles.iconBtn}>
+                  <X size={18} color="#FFFFFF" />
+                </Pressable>
+              </View>
               {sendError ? <Text style={styles.errorText}>{sendError}</Text> : null}
 
               {!selectedThread?.isBlocked ? (
@@ -776,19 +891,69 @@ const styles = StyleSheet.create({
   disabledBtn: { opacity: 0.45 },
   backdrop: {
     flex: 1,
-    backgroundColor: 'transparent',
+    backgroundColor: 'rgba(8, 5, 15, 0.62)',
     justifyContent: 'flex-end',
   },
   flex: { flex: 1 },
   sheet: {
     overflow: 'hidden',
-    borderTopLeftRadius: radii.sheet,
-    borderTopRightRadius: radii.sheet,
-    borderTopWidth: 1,
-    borderColor: '#f0b4caff',
-    padding: 16,
-    gap: 12,
+    maxHeight: '92%',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: Platform.OS === 'ios' ? 40 : 44,
+    gap: 6,
+    elevation: 12,
+    zIndex: 2,
   },
+  invitePeopleList: {
+    flexGrow: 0,
+    flexShrink: 1,
+    maxHeight: 260,
+    zIndex: 1,
+  },
+  inviteListLoading: {
+    flex: 1,
+    minHeight: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  inviteListEmpty: {
+    flex: 1,
+    minHeight: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inviteSheetHeader: { alignItems: 'center', justifyContent: 'center', minHeight: 42 },
+  sheetHandle: { width: 38, height: 4, borderRadius: 2, backgroundColor: '#B8BEC7', marginBottom: 8 },
+  inviteSheetTitle: { color: '#17151A', fontSize: 15, fontWeight: '700' },
+  inviteClose: { position: 'absolute', right: 0, top: 4, width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  socialShareRow: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 2, paddingTop: 4, paddingBottom: 8 },
+  socialItem: { width: '23%', alignItems: 'center', gap: 4 },
+  socialCircle: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  facebookGlyph: { color: '#FFFFFF', fontSize: 29, lineHeight: 34, fontWeight: '800' },
+  socialLabel: { color: '#29262D', fontSize: 9.5, fontWeight: '500' },
+  inviteTabs: { minWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 4, borderBottomWidth: 1, borderBottomColor: '#F0EEF2' },
+  inviteTab: { minHeight: 38, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 5 },
+  inviteTabText: { color: '#55515A', fontSize: 11.5 },
+  inviteTabTextActive: { color: '#17151A', fontWeight: '700' },
+  inviteTabUnderline: { position: 'absolute', bottom: -1, width: 18, height: 2, borderRadius: 2, backgroundColor: '#7042E8' },
+  invitePeopleContent: { paddingBottom: 4 },
+  invitePersonRow: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#EDEBF0', paddingHorizontal: 2 },
+  invitePersonInfo: { flex: 1, minWidth: 0, gap: 3 },
+  invitePersonName: { color: '#19171C', fontSize: 12, fontWeight: '600' },
+  inviteDiamondBadge: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: 8, backgroundColor: '#27A9E8', paddingHorizontal: 6, paddingVertical: 2 },
+  inviteDiamondIcon: { color: '#FFFFFF', fontSize: 8 },
+  inviteDiamondText: { color: '#FFFFFF', fontSize: 9, fontWeight: '700' },
+  inviteShareButton: { minWidth: 49, height: 25, borderRadius: 14, backgroundColor: '#7042E8', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },
+  inviteShareText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700' },
+  inviteEmptyText: { color: '#8B8790', fontSize: 12 },
+  inviteError: { color: '#B42318', fontSize: 10, paddingHorizontal: 2 },
+  inviteCancelButton: { minHeight: 40, flexShrink: 0, borderRadius: 22, backgroundColor: '#F3F4F6', alignItems: 'center', justifyContent: 'center', marginTop: 4, marginBottom: 2, zIndex: 3, elevation: 3 },
+  inviteCancelText: { color: '#34313A', fontSize: 11, fontWeight: '500' },
 
   iconBtn: {
     width: 34,
@@ -807,7 +972,7 @@ const styles = StyleSheet.create({
 
   sheetSub: {
     fontSize: 11.5,
-    color: '#f8b7d5ff',
+    color: '#8B8790',
   },
   sheetHeader: {
     flexDirection: 'row',

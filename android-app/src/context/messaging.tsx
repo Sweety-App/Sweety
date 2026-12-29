@@ -584,13 +584,46 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
 
         if (envEvt.spaceId) {
           if (envEvt.event === 'space.follow.updated') {
-            if (typeof envEvt.payload.followerCount === 'number') {
-              queryClient.setQueryData<{ space?: { followerCount?: number } }>(
+            const myUid = userRef.current?.id;
+            const targetFollowUid = typeof envEvt.payload.userId === 'string' ? envEvt.payload.userId : null;
+            const isMine = Boolean(myUid && targetFollowUid === myUid);
+            const nextFollowerCount =
+              typeof envEvt.payload.followerCount === 'number'
+                ? (envEvt.payload.followerCount as number)
+                : undefined;
+            const nextIsFollowing =
+              isMine && typeof envEvt.payload.isFollowing === 'boolean'
+                ? (envEvt.payload.isFollowing as boolean)
+                : undefined;
+
+            if (nextFollowerCount !== undefined || nextIsFollowing !== undefined) {
+              queryClient.setQueryData<{ space?: { followerCount?: number; isFollowing?: boolean } }>(
                 ['space', envEvt.spaceId],
                 (old) =>
                   old?.space
-                    ? { ...old, space: { ...old.space, followerCount: envEvt.payload.followerCount as number } }
+                    ? {
+                        ...old,
+                        space: {
+                          ...old.space,
+                          ...(nextFollowerCount !== undefined ? { followerCount: nextFollowerCount } : {}),
+                          ...(nextIsFollowing !== undefined ? { isFollowing: nextIsFollowing } : {}),
+                        },
+                      }
                     : old,
+              );
+              queryClient.setQueriesData<{ session?: VoiceSessionDetail }>(
+                { queryKey: ['session'] },
+                (old) => {
+                  if (!old?.session || old.session.spaceId !== envEvt.spaceId) return old;
+                  return {
+                    ...old,
+                    session: {
+                      ...old.session,
+                      ...(nextFollowerCount !== undefined ? { spaceFollowerCount: nextFollowerCount } : {}),
+                      ...(nextIsFollowing !== undefined ? { myIsFollowingSpace: nextIsFollowing } : {}),
+                    },
+                  };
+                },
               );
             }
             void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId] });
@@ -602,7 +635,15 @@ export function MessagingProvider({ children }: { children: React.ReactNode }) {
             void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'xp-history'] });
             void queryClient.invalidateQueries({ queryKey: ['spaces'] });
             void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'members'] });
+            void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'bans'] });
             void queryClient.invalidateQueries({ queryKey: ['space', envEvt.spaceId, 'join-requests'] });
+            if (
+              envEvt.event === 'space.member.role_changed' ||
+              envEvt.event === 'space.member.removed' ||
+              envEvt.event === 'space.member.unbanned'
+            ) {
+              void queryClient.invalidateQueries({ queryKey: ['session'] });
+            }
           }
           if (envEvt.event.startsWith('family.')) {
             void queryClient.invalidateQueries({ queryKey: ['family'] });

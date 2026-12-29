@@ -125,6 +125,18 @@ async function enterLiveSessionInternal(
     const targetSessionId = joined.sessionId || joined.session.id || sessionId;
     const targetSpaceId = joined.spaceId || joined.session.spaceId || input.spaceId || undefined;
 
+    console.info('[MIC_AUTH_DIAG]', {
+      stage: 'ANDROID_TOKEN_RESPONSE',
+      source: 'directJoin.enterLiveSessionInternal',
+      sessionId: targetSessionId,
+      spaceId: targetSpaceId ?? null,
+      spaceRole: joined.spaceRole ?? joined.session.mySpaceRole ?? null,
+      sessionRole: joined.role ?? joined.session.myRole ?? null,
+      stagePosition: joined.stagePosition ?? joined.session.myStagePosition ?? null,
+      managementRole: joined.managementRole ?? joined.session.myManagementRole ?? null,
+      canPublish: joined.canPublishAudio ?? joined.session.myCanPublishAudio ?? null,
+    });
+
     input.queryClient.setQueryData<{ session: VoiceSessionDetail }>(
       ['session', targetSessionId],
       { session: joined.session },
@@ -138,6 +150,10 @@ async function enterLiveSessionInternal(
       role: mapSessionStageToRoomRole(
         joined.role ?? joined.session.myRole ?? 'LISTENER',
         joined.stagePosition ?? joined.session.myStagePosition,
+        {
+          spaceRole: joined.spaceRole ?? joined.session.mySpaceRole ?? null,
+          canPublishAudio: joined.canPublishAudio ?? joined.session.myCanPublishAudio,
+        },
       ),
       isMuted: joined.session.myMuted ?? true,
       rtcToken: joined.rtcToken || joined.token,

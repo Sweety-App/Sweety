@@ -1,101 +1,115 @@
 import React from 'react';
 import { StyleSheet, Text, View, type ViewStyle } from 'react-native';
-import { Crown, Headphones, Mic, Shield } from 'lucide-react-native';
+import { Crown, Headphones, Mic, Shield, ShieldCheck } from 'lucide-react-native';
 import { fontWeights } from '@/theme';
-import type { SessionManagementRole, SessionStagePosition, VoiceSessionRole } from '@/types/api';
+import type {
+  SessionManagementRole,
+  SessionStagePosition,
+  SpaceRole,
+  VoiceSessionRole,
+} from '@/types/api';
+import {
+  isSpaceAdminRole,
+  resolveDisplayManagementRole,
+  resolveDisplayStagePosition,
+} from '@/utils/roomModeration';
+
+export { isSpaceAdminRole, resolveDisplayManagementRole, resolveDisplayStagePosition };
 
 export interface ParticipantRoleBadgeProps {
   managementRole?: SessionManagementRole | VoiceSessionRole | null;
   stagePosition?: SessionStagePosition | null;
   legacyRole?: VoiceSessionRole | null;
-  /** When false (default), only management roles (HOST, CO-HOST, MOD) are shown. */
+  spaceRole?: SpaceRole | null;
+  /** When false (default), only authority roles (HOST, CO-HOST, ADMIN, MOD) are shown. */
   showStageRole?: boolean;
   compact?: boolean;
   style?: ViewStyle;
-}
-
-export function resolveDisplayManagementRole(
-  managementRole?: SessionManagementRole | VoiceSessionRole | null,
-  legacyRole?: VoiceSessionRole | null,
-): 'HOST' | 'CO_HOST' | 'MODERATOR' | null {
-  if (managementRole === 'HOST' || legacyRole === 'HOST') return 'HOST';
-  if (managementRole === 'CO_HOST' || legacyRole === 'CO_HOST') return 'CO_HOST';
-  if (managementRole === 'MODERATOR' || legacyRole === 'MODERATOR') return 'MODERATOR';
-  return null;
-}
-
-export function resolveDisplayStagePosition(
-  stagePosition?: SessionStagePosition | null,
-  legacyRole?: VoiceSessionRole | null,
-): SessionStagePosition {
-  if (stagePosition === 'SPEAKER' || stagePosition === 'LISTENER') return stagePosition;
-  return legacyRole === 'LISTENER' ? 'LISTENER' : 'SPEAKER';
 }
 
 export const ParticipantRoleBadge = React.memo(function ParticipantRoleBadge({
   managementRole,
   stagePosition,
   legacyRole,
+  spaceRole,
   showStageRole = false,
   compact = false,
   style,
 }: ParticipantRoleBadgeProps) {
   const mgmt = resolveDisplayManagementRole(managementRole, legacyRole);
   const stage = resolveDisplayStagePosition(stagePosition, legacyRole);
+  const isAdmin = isSpaceAdminRole(spaceRole) && mgmt !== 'HOST';
 
-  if (!mgmt && !showStageRole) {
+  if (!mgmt && !isAdmin && !showStageRole) {
     return null;
   }
+
+  const badges: React.ReactNode[] = [];
 
   if (mgmt === 'HOST') {
-    return (
-      <View style={[styles.badgeBase, styles.hostBadge, compact && styles.compactPad, style]}>
+    badges.push(
+      <View key="host" style={[styles.badgeBase, styles.hostBadge, compact && styles.compactPad]}>
         <Crown size={compact ? 9 : 11} color="#4A2C08" strokeWidth={2.5} />
         <Text style={[styles.hostText, compact && styles.compactText]}>HOST</Text>
-      </View>
+      </View>,
     );
-  }
-
-  if (mgmt === 'CO_HOST') {
-    return (
-      <View style={[styles.badgeBase, styles.coHostBadge, compact && styles.compactPad, style]}>
+  } else if (mgmt === 'CO_HOST') {
+    badges.push(
+      <View key="co_host" style={[styles.badgeBase, styles.coHostBadge, compact && styles.compactPad]}>
         <Shield size={compact ? 9 : 11} color="#FFE4EC" strokeWidth={2.4} />
         <Text style={[styles.coHostText, compact && styles.compactText]}>CO-HOST</Text>
-      </View>
+      </View>,
     );
-  }
-
-  if (mgmt === 'MODERATOR') {
-    return (
-      <View style={[styles.badgeBase, styles.modBadge, compact && styles.compactPad, style]}>
+  } else if (mgmt === 'MODERATOR') {
+    badges.push(
+      <View key="mod" style={[styles.badgeBase, styles.modBadge, compact && styles.compactPad]}>
         <Shield size={compact ? 9 : 11} color="#A7F3D0" strokeWidth={2.3} />
         <Text style={[styles.modText, compact && styles.compactText]}>MOD</Text>
-      </View>
+      </View>,
     );
   }
 
-  if (!showStageRole) {
-    return null;
-  }
-
-  if (stage === 'SPEAKER') {
-    return (
-      <View style={[styles.badgeBase, styles.speakerBadge, compact && styles.compactPad, style]}>
-        <Mic size={compact ? 9 : 10} color="#FDE68A" strokeWidth={2.2} />
-        <Text style={[styles.stageText, compact && styles.compactText]}>SPEAKER</Text>
-      </View>
+  if (isAdmin) {
+    badges.push(
+      <View key="admin" style={[styles.badgeBase, styles.adminBadge, compact && styles.compactPad]}>
+        <ShieldCheck size={compact ? 9 : 11} color="#E0E7FF" strokeWidth={2.4} />
+        <Text style={[styles.adminText, compact && styles.compactText]}>ADMIN</Text>
+      </View>,
     );
   }
 
-  return (
-    <View style={[styles.badgeBase, styles.listenerBadge, compact && styles.compactPad, style]}>
-      <Headphones size={compact ? 9 : 10} color="#DFC7D2" strokeWidth={2.2} />
-      <Text style={[styles.listenerText, compact && styles.compactText]}>LISTENER</Text>
-    </View>
-  );
+  if (badges.length === 0 && showStageRole) {
+    if (stage === 'SPEAKER') {
+      badges.push(
+        <View key="speaker" style={[styles.badgeBase, styles.speakerBadge, compact && styles.compactPad]}>
+          <Mic size={compact ? 9 : 10} color="#FDE68A" strokeWidth={2.2} />
+          <Text style={[styles.stageText, compact && styles.compactText]}>SPEAKER</Text>
+        </View>,
+      );
+    } else {
+      badges.push(
+        <View key="listener" style={[styles.badgeBase, styles.listenerBadge, compact && styles.compactPad]}>
+          <Headphones size={compact ? 9 : 10} color="#DFC7D2" strokeWidth={2.2} />
+          <Text style={[styles.listenerText, compact && styles.compactText]}>LISTENER</Text>
+        </View>,
+      );
+    }
+  }
+
+  if (badges.length === 1) {
+    return style ? <View style={style}>{badges[0]}</View> : <>{badges[0]}</>;
+  }
+
+  return <View style={[styles.groupRow, style]}>{badges}</View>;
 });
 
 const styles = StyleSheet.create({
+  groupRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexWrap: 'wrap',
+  },
   badgeBase: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -132,6 +146,17 @@ const styles = StyleSheet.create({
     fontWeight: fontWeights.extrabold,
     letterSpacing: 0.45,
     color: '#FFFFFF',
+  },
+  adminBadge: {
+    backgroundColor: 'rgba(79, 70, 229, 0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(165, 180, 252, 0.82)',
+  },
+  adminText: {
+    fontSize: 9.5,
+    fontWeight: fontWeights.extrabold,
+    letterSpacing: 0.5,
+    color: '#EEF2FF',
   },
   modBadge: {
     backgroundColor: 'rgba(6, 95, 70, 0.86)',

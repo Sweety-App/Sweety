@@ -38,8 +38,8 @@ import {
   Crown,
   Flag,
   Gift,
-  Hand,
   Headphones,
+  Heart,
   Lock,
   LogOut,
   MessageSquare,
@@ -52,10 +52,10 @@ import {
   Settings,
   Share2,
   Shield,
+  ShieldCheck,
   Smile,
   Sparkles,
   Trash2,
-  UserMinus,
   UserPlus,
   Users,
   Volume2,
@@ -113,7 +113,6 @@ type ActiveModalSheet =
   | null
   | 'participants'
   | 'gifts'
-  | 'requests'
   | 'management'
   | 'settings';
 
@@ -131,9 +130,7 @@ interface FloatingChatEntry {
 
 interface SpeakerStageProps {
   session: VoiceSessionDetail;
-  currentUserId?: string;
   voiceByUserId: Map<string, VoiceParticipant>;
-  pendingRequestUserIds: Set<string>;
   compactStage: boolean;
   busySeatId: string | null;
   mySeatNumber: number | null;
@@ -367,7 +364,7 @@ const FloatingChatFeed = React.memo(function FloatingChatFeed({
 
 /**
  * Floating participant joined card positioned between stage and floating chat.
- * Renders the upward-arrow speaker promotion button ONLY when `isHostViewer` (`session.myRole === 'HOST'`)
+ * Renders the upward-arrow speaker promotion button for Owner/Admin viewers
  * is true and the joined participant is currently a `LISTENER`.
  */
 const FloatingJoinNoticeCard = React.memo(function FloatingJoinNoticeCard({
@@ -431,7 +428,6 @@ const FloatingJoinNoticeCard = React.memo(function FloatingJoinNoticeCard({
   const showPromoteArrow =
     isHostViewer && resolveDisplayStagePosition(participant.stagePosition, participant.role) === 'LISTENER';
   const displayName = participant.displayName || participant.username || 'Member';
-  const joinMgmtRole = resolveDisplayManagementRole(participant.managementRole, participant.role);
 
   return (
     <Animated.View
@@ -451,13 +447,6 @@ const FloatingJoinNoticeCard = React.memo(function FloatingJoinNoticeCard({
         <View style={styles.joinNoticeCopy}>
           <View style={styles.joinNoticeMetaRow}>
             <Text style={styles.joinNoticeEyebrow}>JOINED THE ROOM</Text>
-            <ParticipantRoleBadge
-              managementRole={joinMgmtRole}
-              stagePosition={participant.stagePosition}
-              legacyRole={participant.role}
-              showStageRole
-              compact
-            />
           </View>
           <Text style={styles.joinNoticeText} numberOfLines={1}>
             <Text style={styles.joinNoticeName}>{displayName}</Text> entered the room
@@ -575,7 +564,7 @@ const FloatingGiftToast = React.memo(function FloatingGiftToast({
   const recipientIsMe = Boolean(currentUserId && alert.recipient.id === currentUserId);
   const recipientLabel = recipientIsMe
     ? 'you'
-    : alert.recipient.displayName || alert.recipient.username || 'the host';
+    : alert.recipient.displayName || alert.recipient.username || 'the Owner';
   const qtyText = alert.quantity > 1 ? `${alert.quantity}× ` : 'a ';
 
   return (
@@ -615,17 +604,28 @@ const FloatingGiftToast = React.memo(function FloatingGiftToast({
   );
 });
 
+interface SpeakerStageProps {
+  session: VoiceSessionDetail;
+  voiceByUserId: Map<string, VoiceParticipant>;
+  compactStage: boolean;
+  busySeatId: string | null;
+  mySeatNumber: number | null;
+  onPressSeat: (seat: SessionSeatItem, displayIndex: number, occupant?: SessionParticipantItem) => void;
+  onLeaveSeat: () => void;
+  onOpenParticipants: () => void;
+  onOpenAdmins: () => void;
+}
+
 const SpeakerStageSection = React.memo(function SpeakerStageSection({
   session,
-  currentUserId,
   voiceByUserId,
-  pendingRequestUserIds,
   compactStage,
   busySeatId,
   mySeatNumber,
   onPressSeat,
   onLeaveSeat,
   onOpenParticipants,
+  onOpenAdmins,
 }: SpeakerStageProps) {
   const participantByUserId = useMemo(() => {
     const map = new Map<string, SessionParticipantItem>();
@@ -645,6 +645,11 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
         (participant) =>
           resolveDisplayStagePosition(participant.stagePosition, participant.role) === 'LISTENER',
       ),
+    [session.participants],
+  );
+
+  const adminsInRoom = useMemo(
+    () => session.participants.filter((participant) => participant.spaceRole === 'ADMIN'),
     [session.participants],
   );
 
@@ -718,7 +723,7 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
       stagePosition: seatOccupant.stagePosition,
       coHostPermissions: seatOccupant.coHostPermissions,
       hostDesignation: seatOccupant.hostDesignation,
-      spaceRole: null,
+      spaceRole: seatOccupant.spaceRole ?? null,
       status: 'JOINED',
       connectionState: 'CONNECTED',
       livekitIdentity: '',
@@ -734,31 +739,6 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
     const rtc = voiceByUserId.get(effectiveParticipant.userId);
     const muted = rtc ? rtc.isMuted : (seatOccupant.isMuted ?? effectiveParticipant.isMuted ?? true);
     const speaking = Boolean(rtc?.isSpeaking && !muted);
-    const mgmtRole = resolveDisplayManagementRole(
-      effectiveParticipant.managementRole ?? seatOccupant.managementRole,
-      effectiveParticipant.role ?? seatOccupant.role,
-    );
-    const displayStagePos = resolveDisplayStagePosition(
-      effectiveParticipant.stagePosition ?? seatOccupant.stagePosition,
-      effectiveParticipant.role ?? seatOccupant.role,
-    );
-    const isMine = Boolean(currentUserId && effectiveParticipant.userId === currentUserId);
-
-    const ringColor =
-      mgmtRole === 'HOST'
-        ? '#E6BD61'
-        : mgmtRole === 'CO_HOST'
-          ? '#D9385A'
-          : isMine
-            ? brandColors.primary
-            : undefined;
-    const avatarRoleBadge =
-      mgmtRole === 'HOST'
-        ? ('host' as const)
-        : mgmtRole === 'CO_HOST' || mgmtRole === 'MODERATOR'
-          ? ('moderator' as const)
-          : null;
-
     return (
       <Pressable
         key={seat.id}
@@ -791,8 +771,6 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
             size={avatarSize}
             speaking={speaking}
             muted={muted || Boolean(effectiveParticipant.isBackgrounded)}
-            ringColor={ringColor}
-            roleBadge={avatarRoleBadge}
             tone="stage"
           />
         </View>
@@ -803,6 +781,14 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
               ? `${effectiveParticipant.displayName || effectiveParticipant.username} (BG)`
               : effectiveParticipant.displayName || effectiveParticipant.username}
           </Text>
+        </View>
+        <View style={styles.seatRoleRow}>
+          <ParticipantRoleBadge
+            managementRole={effectiveParticipant.managementRole}
+            legacyRole={effectiveParticipant.role}
+            spaceRole={effectiveParticipant.spaceRole}
+            compact
+          />
         </View>
       </Pressable>
     );
@@ -822,13 +808,23 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
   return (
     <View style={styles.stageContainer}>
       <View style={styles.stageHeadingRow}>
-        <View>
-          <Text style={styles.stageEyebrow}>LIVE VOICE ROOM</Text>
-          <Text style={styles.stageHeading}>
-            Open Seating · {unlockedSeatsCount}/10 seats
-          </Text>
-        </View>
         <View style={styles.stageRightPills}>
+          {adminsInRoom.length > 0 ? (
+            <Pressable
+              onPress={onOpenAdmins}
+              accessibilityRole="button"
+              accessibilityLabel={`View ${adminsInRoom.length} admins in room`}
+              style={({ pressed }) => [
+                styles.adminCountPill,
+                pressed && styles.seatPressed,
+              ]}
+            >
+              <ShieldCheck size={11} color="#E0E7FF" />
+              <Text style={[styles.adminCountPillText, tabularNums]}>
+                Admins ({adminsInRoom.length})
+              </Text>
+            </Pressable>
+          ) : null}
           {mySeatNumber !== null ? (
             <Pressable
               disabled={busySeatId !== null}
@@ -863,36 +859,23 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
             accessibilityLabel={`View ${listeners.length} listeners in audience`}
             style={styles.audienceAvatarStack}
           >
-            {listeners.slice(0, 4).map((item, index) => {
-              const raised = pendingRequestUserIds.has(item.userId);
-              const lMgmt = resolveDisplayManagementRole(item.managementRole, item.role);
-
-              return (
-                <Pressable
-                  key={item.userId}
-                  onPress={() => onOpenParticipants()}
-                  style={[
-                    styles.audienceAvatarItem,
-                    lMgmt === 'HOST' && { borderColor: '#F5C75E' },
-                    lMgmt === 'CO_HOST' && { borderColor: '#D9385A' },
-                    { zIndex: index + 1 },
-                  ]}
-                >
-                  <AvatarWithPresence
-                    name={item.displayName}
-                    avatarId={item.avatarId}
-                    size={34}
-                    tone="stage"
-                  />
-
-                  {raised && (
-                    <View style={styles.raisedHandBadge}>
-                      <Hand size={9} color="#FFFFFF" />
-                    </View>
-                  )}
-                </Pressable>
-              );
-            })}
+            {listeners.slice(0, 4).map((item, index) => (
+              <Pressable
+                key={item.userId}
+                onPress={() => onOpenParticipants()}
+                style={[
+                  styles.audienceAvatarItem,
+                  { zIndex: index + 1 },
+                ]}
+              >
+                <AvatarWithPresence
+                  name={item.displayName}
+                  avatarId={item.avatarId}
+                  size={34}
+                  tone="stage"
+                />
+              </Pressable>
+            ))}
 
             {listeners.length > 4 && (
               <View style={styles.audienceMoreBadge}>
@@ -903,7 +886,7 @@ const SpeakerStageSection = React.memo(function SpeakerStageSection({
             )}
 
             <Text style={styles.audienceCountLabel}>
-              {listeners.length} in Audience
+              {listeners.length}
             </Text>
           </Pressable>
         )}
@@ -957,12 +940,11 @@ export default function LiveRoomScreen() {
   const [selectedGiftRecipientId, setSelectedGiftRecipientId] = useState<string>('');
   const [selectedGiftQty, setSelectedGiftQty] = useState<number>(1);
   const [giftPaymentSource, setGiftPaymentSource] = useState<'diamonds' | 'inventory'>('diamonds');
-  const [participantFilter, setParticipantFilter] = useState<'all' | 'speakers' | 'audience'>('all');
+  const [participantFilter, setParticipantFilter] = useState<'all' | 'admins' | 'speakers' | 'audience'>('all');
   const [participantSearch, setParticipantSearch] = useState('');
   const [isExiting, setIsExiting] = useState(false);
   const [promotingUserId, setPromotingUserId] = useState<string | null>(null);
   const [busySeatId, setBusySeatId] = useState<string | null>(null);
-  const [localHandRaised, setLocalHandRaised] = useState(false);
   const [feedbackToast, setFeedbackToast] = useState<{ tone: 'ok' | 'error'; text: string; action?: 'open_settings' } | null>(null);
   const [followedInOverlay, setFollowedInOverlay] = useState<Set<string>>(() => new Set());
   const [olderMessages, setOlderMessages] = useState<RoomChatMessage[]>([]);
@@ -991,11 +973,10 @@ export default function LiveRoomScreen() {
     queryFn: () => api.getSession(sessionId),
     initialData: () => queryClient.getQueryData<{ session: VoiceSessionDetail }>(['session', sessionId]),
     enabled: Boolean(sessionId),
-    // enabled: false,
-    refetchOnMount: false,
+    refetchOnMount: 'always',
     refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-    staleTime: 30_000,
+    refetchOnReconnect: true,
+    staleTime: 10_000,
     refetchInterval: false,
     refetchIntervalInBackground: false,
   });
@@ -1014,21 +995,38 @@ export default function LiveRoomScreen() {
   const myManagementRole = resolveDisplayManagementRole(session?.myManagementRole, session?.myRole);
   const myStagePosition = resolveDisplayStagePosition(session?.myStagePosition, session?.myRole);
   const myVoiceRole = useMemo(() => {
-    if (!session?.myRole) return null;
+    if (!session) return null;
+    if (session.myCanPublishAudio === false) {
+      return 'LISTENER' as const;
+    }
+    if (session.myCanPublishAudio === true) {
+      if (session.mySpaceRole === 'OWNER' || myManagementRole === 'HOST') return 'HOST' as const;
+      if (
+        myManagementRole === 'CO_HOST' ||
+        myManagementRole === 'MODERATOR' ||
+        session.mySpaceRole === 'MODERATOR'
+      ) {
+        return 'MODERATOR' as const;
+      }
+      return 'SPEAKER' as const;
+    }
+    if (session.mySpaceRole === 'OWNER' || myManagementRole === 'HOST') return 'HOST' as const;
+    if (session.mySpaceRole === 'ADMIN') return 'SPEAKER' as const;
+    if (myManagementRole === 'CO_HOST') return 'MODERATOR' as const;
+    if (!session.myRole) return null;
     if (myStagePosition === 'LISTENER') return 'LISTENER' as const;
     return session.myRole;
-  }, [myStagePosition, session?.myRole]);
+  }, [myManagementRole, myStagePosition, session]);
 
   const canManageRequests = permissions.has('session.speakers.approve');
   const canModerate = permissions.has('session.participants.mute') || permissions.has('session.participants.remove');
-  const canManageCoHosts = permissions.has('session.co_hosts.manage');
-  const canTransferHost = permissions.has('session.host.transfer');
+  const canManageAdmins = permissions.has('session.co_hosts.manage');
   const canEndSession = permissions.has('space.session.end');
-  const canModerateChat = permissions.has('session.chat.moderate');
+  const originalOwnerUserId = session?.hostUserId || session?.host?.id || null;
   const canClearChat =
     permissions.has('session.chat.clear') ||
     myManagementRole === 'HOST' ||
-    (myManagementRole === 'CO_HOST' && Boolean(session?.myCoHostPermissions?.canClearChat));
+    myManagementRole === 'CO_HOST';
   const canManageBackground =
     myManagementRole === 'HOST' ||
     myManagementRole === 'CO_HOST' ||
@@ -1037,18 +1035,9 @@ export default function LiveRoomScreen() {
     session?.mySpaceRole === 'ADMIN' ||
     session?.mySpaceRole === 'MODERATOR';
 
-  type RoomPanel = 'chat' | 'gifts' | 'requests' | null;
+  type RoomPanel = 'chat' | 'gifts' | null;
 
   const [openPanel, setOpenPanel] = useState<RoomPanel>(null);
-
-  const speakerRequestsQuery = useQuery({
-    queryKey: ['session', sessionId, 'speaker-requests'],
-    queryFn: () => api.listSessionSpeakerRequests(sessionId),
-    enabled: Boolean(sessionId && session && canManageRequests),
-    refetchOnWindowFocus: false,
-    staleTime: 30_000,
-    refetchInterval: subscribedSessionIds.has(sessionId) ? false : 15_000,
-  });
 
   const messagesQuery = useQuery({
     queryKey: ['session', sessionId, 'messages'],
@@ -1164,7 +1153,7 @@ export default function LiveRoomScreen() {
     previousParticipantIdsRef.current = currentIds;
   }, [participants, session?.id, user?.id]);
 
-  // Auto-select Host / first gift recipient when Gifts sheet opens without one chosen
+  // Auto-select Owner / first gift recipient when Gifts sheet opens without one chosen
   useEffect(() => {
     if (openSheet !== 'gifts' || selectedGiftRecipientId) return;
     const hostId = session?.hostUserId || session?.host?.id;
@@ -1193,7 +1182,15 @@ export default function LiveRoomScreen() {
   const directoryParticipants = useMemo<VoiceDirectoryEntry[]>(() => {
     return participants.map((p) => {
       const stagePos = resolveDisplayStagePosition(p.stagePosition, p.role);
-      const effectiveVoiceRole = stagePos === 'LISTENER' ? 'LISTENER' : p.role;
+      const mgmtRole = resolveDisplayManagementRole(p.managementRole, p.role);
+      const effectiveVoiceRole =
+        mgmtRole === 'HOST'
+          ? 'HOST'
+          : mgmtRole === 'CO_HOST' || mgmtRole === 'MODERATOR'
+            ? 'MODERATOR'
+            : stagePos === 'SPEAKER' || p.role === 'SPEAKER'
+              ? 'SPEAKER'
+              : 'LISTENER';
       return {
         userId: p.userId,
         livekitIdentity: p.livekitIdentity,
@@ -1219,7 +1216,11 @@ export default function LiveRoomScreen() {
       rtcToken: activeRoom.rtcToken,
       rtcUrl: activeRoom.rtcUrl,
       participantIdentity: activeRoom.participantId,
-      role: normalizeVoiceRole(myVoiceRole ?? activeRoom.role) ?? 'LISTENER',
+      role: normalizeVoiceRole(activeRoom.role ?? myVoiceRole) ?? 'LISTENER',
+      spaceRole: session?.mySpaceRole ?? null,
+      managementRole: session?.myManagementRole ?? null,
+      stagePosition: myStagePosition,
+      canPublishAudio: session?.myCanPublishAudio,
       expiresAt: activeRoom.tokenExpiresAt,
     };
   }, [
@@ -1230,8 +1231,12 @@ export default function LiveRoomScreen() {
     activeRoom?.participantId,
     activeRoom?.role,
     activeRoom?.tokenExpiresAt,
+    myStagePosition,
     myVoiceRole,
     session?.livekitRoomName,
+    session?.myCanPublishAudio,
+    session?.myManagementRole,
+    session?.mySpaceRole,
     sessionId,
   ]);
 
@@ -1355,7 +1360,7 @@ export default function LiveRoomScreen() {
       return;
     }
 
-    const syncKey = `${session.id}:${myStagePosition}:${myVoiceRole}`;
+    const syncKey = `${session.id}:${session.mySpaceRole ?? ''}:${session.myCanPublishAudio ?? ''}:${myStagePosition}:${myVoiceRole}:${voice.connectionState}:${voice.canPublishAudio}`;
 
     if (lastSyncedVoiceRoleRef.current === syncKey) {
       return;
@@ -1363,17 +1368,29 @@ export default function LiveRoomScreen() {
 
     lastSyncedVoiceRoleRef.current = syncKey;
 
-    void voice.syncBackendRole(myVoiceRole).catch((error) => {
-      console.error('[VOICE V2 ROLE SYNC ERROR]', error);
-      lastSyncedVoiceRoleRef.current = null;
-    });
+    void voice
+      .syncServerRole(myVoiceRole, {
+        canPublishAudio: session.myCanPublishAudio,
+        spaceRole: session.mySpaceRole ?? null,
+        managementRole: myManagementRole ?? null,
+        stagePosition: myStagePosition,
+      })
+      .catch((error) => {
+        console.error('[VOICE V2 ROLE SYNC ERROR]', error);
+        lastSyncedVoiceRoleRef.current = null;
+      });
   }, [
     voiceEnabled,
     session?.id,
     session?.status,
+    session?.mySpaceRole,
+    session?.myCanPublishAudio,
+    myManagementRole,
     myStagePosition,
     myVoiceRole,
-    voice.syncBackendRole,
+    voice.connectionState,
+    voice.canPublishAudio,
+    voice.syncServerRole,
   ]);
 
   // Sync Session context MiniBar and server role transitions cleanly
@@ -1388,7 +1405,10 @@ export default function LiveRoomScreen() {
       spaceId: session.spaceId,
       apiMode: 'session' as const,
       title: session.title || session.spaceName,
-      role: mapSessionStageToRoomRole(session.myRole, myStagePosition),
+      role: mapSessionStageToRoomRole(session.myRole, myStagePosition, {
+        spaceRole: session.mySpaceRole,
+        canPublishAudio: session.myCanPublishAudio,
+      }),
       isMuted:
         voice.connectionState === 'connected'
           ? !voice.isMicrophoneEnabled
@@ -1414,6 +1434,10 @@ export default function LiveRoomScreen() {
     session?.id,
     session?.status,
     session?.myRole,
+    session?.myManagementRole,
+    session?.mySpaceRole,
+    session?.myCanPublishAudio,
+    myStagePosition,
     session?.spaceId,
     session?.title,
     session?.spaceName,
@@ -1438,12 +1462,15 @@ export default function LiveRoomScreen() {
     return map;
   }, [voice.participants]);
 
+  const isFollowingSpace = Boolean(permanentSpace?.isFollowing ?? session?.myIsFollowingSpace);
+  const spaceFollowerCount = permanentSpace?.followerCount ?? session?.spaceFollowerCount ?? 0;
+
   const followSpaceMutation = useMutation({
     mutationFn: async () => {
       if (!resolvedSpaceId) {
         throw new Error('Missing permanent Space identifier.');
       }
-      return permanentSpace?.isFollowing
+      return isFollowingSpace
         ? api.unfollowSpace(resolvedSpaceId)
         : api.followSpace(resolvedSpaceId);
     },
@@ -1466,39 +1493,24 @@ export default function LiveRoomScreen() {
             }
             : old,
       );
+      queryClient.setQueryData<{ session: VoiceSessionDetail }>(
+        ['session', sessionId],
+        (old) =>
+          old?.session
+            ? {
+              ...old,
+              session: {
+                ...old.session,
+                myIsFollowingSpace: res.isFollowing,
+                spaceFollowerCount: res.followerCount,
+              },
+            }
+            : old,
+      );
       void queryClient.invalidateQueries({ queryKey: ['space', resolvedSpaceId] });
+      void queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
       void queryClient.invalidateQueries({ queryKey: ['space', resolvedSpaceId, 'followers'] });
       void queryClient.invalidateQueries({ queryKey: ['spaces'] });
-    },
-    onError: (err) => setFeedbackToast({ tone: 'error', text: getErrorMessage(err) }),
-  });
-
-  const raiseHandMutation = useMutation({
-    mutationFn: () => api.requestSessionSpeaker(sessionId),
-    onSuccess: () => {
-      setLocalHandRaised(true);
-      setFeedbackToast({ tone: 'ok', text: 'Hand raised! Waiting for Host or Moderator approval.' });
-      if (openSheet === 'requests' && canManageRequests) {
-        void queryClient.invalidateQueries({ queryKey: ['session', sessionId, 'speaker-requests'] });
-      }
-    },
-    onError: (err) => setFeedbackToast({ tone: 'error', text: getErrorMessage(err) }),
-  });
-
-  const reviewRequestMutation = useMutation({
-    mutationFn: ({ requestId, approve }: { requestId: string; approve: boolean }) =>
-      approve
-        ? api.approveSessionSpeakerRequest(sessionId, requestId)
-        : api.rejectSessionSpeakerRequest(sessionId, requestId),
-    onSuccess: (_, vars) => {
-      setFeedbackToast({
-        tone: 'ok',
-        text: vars.approve ? 'Speaker promoted onto stage!' : 'Request declined.',
-      });
-      void queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
-      if (openSheet === 'requests') {
-        void queryClient.invalidateQueries({ queryKey: ['session', sessionId, 'speaker-requests'] });
-      }
     },
     onError: (err) => setFeedbackToast({ tone: 'error', text: getErrorMessage(err) }),
   });
@@ -1568,6 +1580,43 @@ export default function LiveRoomScreen() {
   });
 
   const handleToggleMic = async () => {
+    console.info('[MIC_AUTH_DIAG]', {
+      stage: 'MIC_BUTTON_DECISION',
+      source: 'LiveRoomScreen.handleToggleMic',
+      userId: user?.id ?? null,
+      sessionId,
+      spaceId: resolvedSpaceId ?? null,
+      spaceRole: session?.mySpaceRole ?? null,
+      sessionRole: session?.myRole ?? null,
+      managementRole: myManagementRole,
+      stagePosition: myStagePosition,
+      backendCanPublish: session?.myCanPublishAudio ?? null,
+      hasStagePermission,
+      canControlMic,
+      livekitCanPublish: voice.livekitCanPublish,
+      canPublish: voice.canPublishAudio,
+      connectionState: voice.connectionState,
+      microphoneEnabled: voice.isMicrophoneEnabled,
+      micPermission: voice.micPermission,
+    });
+    console.log('[MIC_DEBUG] BUTTON PRESSED', {
+      userId: user?.id,
+      sessionId,
+      spaceId: resolvedSpaceId,
+      spaceRole: session?.mySpaceRole,
+      sessionRole: session?.myRole,
+      managementRole: myManagementRole,
+      stagePosition: myStagePosition,
+      backendCanPublish: session?.myCanPublishAudio,
+      hasStagePermission,
+      canControlMic,
+      livekitCanPublish: voice.livekitCanPublish,
+      canPublishAudio: voice.canPublishAudio,
+      connectionState: voice.connectionState,
+      microphoneEnabled: voice.isMicrophoneEnabled,
+      micPermission: voice.micPermission,
+      lastError: voice.lastError,
+    });
     logButtonStage('mic', 'handler_enter', {
       canControlMic,
       canPublishAudio: voice.canPublishAudio,
@@ -1580,14 +1629,21 @@ export default function LiveRoomScreen() {
         return;
       }
 
-      // A listener without publishing permission must request the speaker role.
-      if (!canControlMic || !voice.canPublishAudio) {
-        if (!myHandRaised) {
-          raiseHandMutation.mutate();
-          outcome = 'raise_hand_requested';
-        } else {
-          outcome = 'hand_already_raised';
-        }
+      // Only Speakers, Hosts, Co-Hosts, Owners, and Space Admins can publish microphone audio.
+      if (!hasStagePermission) {
+        console.error('[MIC_DEBUG] BLOCKED BY STAGE PERMISSION', {
+          spaceRole: session?.mySpaceRole,
+          sessionRole: session?.myRole,
+          stagePosition: myStagePosition,
+          managementRole: myManagementRole,
+          backendCanPublish: session?.myCanPublishAudio,
+          hasStagePermission,
+        });
+        outcome = 'microphone_publish_not_allowed';
+        setFeedbackToast({
+          tone: 'error',
+          text: 'Your current role does not have microphone access.',
+        });
         return;
       }
 
@@ -1600,8 +1656,45 @@ export default function LiveRoomScreen() {
         return;
       }
 
+      if (!voice.canPublishAudio) {
+        let granted = false;
+        console.log('[MIC_DEBUG] LIVEKIT PUBLISH PERMISSION MISSING', {
+          connectionState: voice.connectionState,
+          canPublishAudio: voice.canPublishAudio,
+          livekitCanPublish: voice.livekitCanPublish,
+          micPermission: voice.micPermission,
+          lastError: voice.lastError,
+        });
+        if (voice.connectionState === 'connected') {
+          granted = await voice.refreshPermissions('mic_requested');
+          console.log('[MIC_DEBUG] PERMISSION REFRESH RESULT', {
+            granted,
+            canPublishAudio: voice.canPublishAudio,
+            livekitCanPublish: voice.livekitCanPublish,
+          });
+        }
+        if (!granted) {
+          outcome = 'microphone_publish_not_allowed';
+          setFeedbackToast({
+            tone: 'error',
+            text: 'Microphone permission is not ready for your role. Please reconnect to the room.',
+          });
+          return;
+        }
+      }
+
       const targetEnable = !voice.isMicrophoneEnabled;
       const nextEnabled = await voice.toggleMicrophone();
+      console.log('[MIC_DEBUG] MICROPHONE ACTIVATION RESULT', {
+        targetEnable,
+        nextEnabled,
+        microphoneEnabled: voice.isMicrophoneEnabled,
+        micPermission: voice.micPermission,
+        canPublishAudio: voice.canPublishAudio,
+        livekitCanPublish: voice.livekitCanPublish,
+        lastError: voice.lastError,
+        connectionState: voice.connectionState,
+      });
 
       if (targetEnable && !nextEnabled) {
         if (voice.micPermission === 'blocked') {
@@ -1627,16 +1720,24 @@ export default function LiveRoomScreen() {
 
       if (nextEnabled) {
         await api.unmuteSessionParticipant(sessionId, user.id).catch((error) => {
-          console.error('[SESSION UNMUTE ERROR]', error);
+          console.error('[Room UNMUTE ERROR]', error);
         });
       } else {
         await api.muteSessionParticipant(sessionId, user.id).catch((error) => {
-          console.error('[SESSION MUTE ERROR]', error);
+          console.error('[Room MUTE ERROR]', error);
         });
       }
       outcome = nextEnabled ? 'mic_enabled' : 'mic_muted';
     } catch (err) {
       outcome = 'error';
+      console.error('[MIC_DEBUG] MICROPHONE HANDLER ERROR', {
+        error: err,
+        message: err instanceof Error ? err.message : String(err),
+        micPermission: voice.micPermission,
+        canPublishAudio: voice.canPublishAudio,
+        livekitCanPublish: voice.livekitCanPublish,
+        connectionState: voice.connectionState,
+      });
       setFeedbackToast({
         tone: 'error',
         text: getErrorMessage(err),
@@ -1671,7 +1772,7 @@ export default function LiveRoomScreen() {
         myManagementRole === 'HOST' || myManagementRole === 'CO_HOST' || canManageRequests;
       if (!target || !session || !canPromote) return;
       if (resolveDisplayStagePosition(target.stagePosition, target.role) !== 'LISTENER') {
-        setFeedbackToast({ tone: 'error', text: `${target.displayName} is already on the speaker stage.` });
+        setFeedbackToast({ tone: 'error', text: `${target.displayName} is on stage.` });
         return;
       }
       if (promotingUserId) return;
@@ -1703,13 +1804,13 @@ export default function LiveRoomScreen() {
     ],
   );
 
-  const handleEndSessionHost = async () => {
+  const handleEndSession = async () => {
     setIsExiting(true);
     try {
-      await voice.leaveVoiceRoom().catch(() => { });
       await api.endSession(sessionId);
+      await voice.leaveVoiceRoom().catch(() => undefined);
       setOpenSheet(null);
-      navigateToEndedScreen('Session ended by host. Permanent Space remains open.');
+      navigateToEndedScreen('Session ended. Permanent Space remains open.');
     } catch (err) {
       setIsExiting(false);
       setFeedbackToast({ tone: 'error', text: getErrorMessage(err) });
@@ -1722,9 +1823,7 @@ export default function LiveRoomScreen() {
     try {
       await voice.leaveVoiceRoom();
       setActiveRoom(null);
-      if (session?.hostLeavePolicy === 'end' && session.myRole === 'HOST') {
-        navigateToEndedScreen('Host exited session. Permanent Space stays active.');
-      } else if (resolvedSpaceId) {
+      if (resolvedSpaceId) {
         router.replace({ pathname: '/party/[spaceId]', params: { spaceId: resolvedSpaceId } });
       } else {
         router.replace('/(tabs)/party');
@@ -1756,23 +1855,24 @@ export default function LiveRoomScreen() {
     return session.mySeatNumber ?? null;
   }, [session, user?.id]);
 
-  const pendingRequests = speakerRequestsQuery.data?.requests ?? [];
-  const pendingRequestUserIds = useMemo(
-    () => new Set(pendingRequests.map((r) => r.userId)),
-    [pendingRequests],
-  );
-  const myHandRaised = Boolean(
-    (user?.id && pendingRequestUserIds.has(user.id)) ||
-    (myStagePosition === 'LISTENER' && localHandRaised),
-  );
+  const isOwnerOrAdmin =
+    session?.mySpaceRole === 'OWNER' || session?.mySpaceRole === 'ADMIN';
 
-  useEffect(() => {
-    if (myStagePosition !== 'LISTENER' && localHandRaised) {
-      setLocalHandRaised(false);
-    }
-  }, [localHandRaised, myStagePosition]);
+  console.log('[MIC_DEBUG] ROLE RESOLUTION', {
+    mySpaceRole: session?.mySpaceRole,
+    myRole: session?.myRole,
+    myManagementRole,
+    myStagePosition,
+    myCanPublishAudio: session?.myCanPublishAudio,
+  });
+  const hasStagePermission =
+    typeof session?.myCanPublishAudio === 'boolean'
+      ? session.myCanPublishAudio
+      : myStagePosition === 'SPEAKER' ||
+      myManagementRole === 'HOST' ||
+      myManagementRole === 'CO_HOST' ||
+      isOwnerOrAdmin;
 
-  const hasStagePermission = myStagePosition === 'SPEAKER';
 
   const canControlMic =
     hasStagePermission && voice.canPublishAudio;
@@ -1934,7 +2034,7 @@ export default function LiveRoomScreen() {
     roomChatClearVersions[sessionId] ?? 0,
   );
 
-  // Sync local ephemeral state when Room Chat is cleared by Host/authorized Co-host
+  // Sync local ephemeral state when Room Chat is cleared by Owner or Admin
   useEffect(() => {
     if (activeClearVersion <= lastClearVersionSeenRef.current) return;
     lastClearVersionSeenRef.current = activeClearVersion;
@@ -2059,7 +2159,7 @@ export default function LiveRoomScreen() {
         const lv = session.spaceLevel ?? prog.level;
         setFeedbackToast({
           tone: 'ok',
-          text: `Seat ${displayIndex} unlocks as this Space levels up (Space Lv. ${lv}).`,
+          text: `Seat ${displayIndex} unlocks as this room levels up (Space Lv. ${lv}).`,
         });
         return;
       }
@@ -2150,6 +2250,7 @@ export default function LiveRoomScreen() {
     const q = participantSearch.trim().toLowerCase();
     return list.filter((p) => {
       const stagePos = resolveDisplayStagePosition(p.stagePosition, p.role);
+      if (participantFilter === 'admins' && p.spaceRole !== 'ADMIN') return false;
       if (participantFilter === 'speakers' && stagePos !== 'SPEAKER') return false;
       if (participantFilter === 'audience' && stagePos !== 'LISTENER') return false;
       const displayName = (p.displayName ?? '').toLowerCase();
@@ -2273,9 +2374,38 @@ export default function LiveRoomScreen() {
             />
 
             <View style={styles.headerTitleCol}>
-              <Text style={styles.roomTitleText} numberOfLines={1}>
-                {session.title || session.spaceName}
-              </Text>
+              <View style={styles.nameSection}>
+                <Text style={styles.roomTitleText} numberOfLines={1}>
+                  {session.title || session.spaceName}
+                </Text>
+                <Pressable
+                  disabled={followSpaceMutation.isPending || !resolvedSpaceId}
+                  onPress={() => followSpaceMutation.mutate()}
+                  accessibilityRole="button"
+                  accessibilityLabel={isFollowingSpace ? 'Unfollow room' : 'Follow room'}
+                  accessibilityState={{
+                    selected: isFollowingSpace,
+                    disabled: followSpaceMutation.isPending || !resolvedSpaceId,
+                  }}
+                  style={({ pressed }) => [
+                    styles.followSpaceChip,
+                    isFollowingSpace && styles.followSpaceChipActive,
+                    followSpaceMutation.isPending && { opacity: 0.6 },
+                    pressed && styles.seatPressed,
+                  ]}
+                >
+                  <Plus
+                    size={14}
+                    color={isFollowingSpace ? '#FF5CA8' : '#FFFFFF'}
+                    fill={isFollowingSpace ? '#FF5CA8' : 'transparent'}
+                    strokeWidth={2.3}
+                  />
+                  {spaceFollowerCount > 0 ? (
+                    <Text style={[styles.followSpaceText, tabularNums]}>{spaceFollowerCount}</Text>
+                  ) : null}
+                </Pressable>
+
+              </View>
 
               <View style={styles.roomMetaLine}>
                 <Text style={styles.roomIdTag}>
@@ -2300,6 +2430,9 @@ export default function LiveRoomScreen() {
           </Pressable>
 
           <View style={styles.headerActions}>
+            {/* Follow Room */}
+
+
             {/* 2. Share */}
             <Pressable
               onPress={() => {
@@ -2430,20 +2563,22 @@ export default function LiveRoomScreen() {
                   style={styles.inlineMatchChip}
                 >
                   <AvatarWithPresence name={p.displayName} avatarId={p.avatarId} size={24} tone="stage" />
-                  <View style={{ maxWidth: 110 }}>
-                    <Text style={styles.inlineMatchName} numberOfLines={1}>
-                      {p.displayName}
-                    </Text>
+                  <View style={{ maxWidth: 130, gap: 2 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <Text style={styles.inlineMatchName} numberOfLines={1}>
+                        {p.displayName}
+                      </Text>
+                      <ParticipantRoleBadge
+                        managementRole={p.managementRole}
+                        legacyRole={p.role}
+                        spaceRole={p.spaceRole}
+                        compact
+                      />
+                    </View>
                     <Text style={styles.inlineMatchSub} numberOfLines={1}>
                       {p.publicProfileId ? `ID ${p.publicProfileId}` : `@${p.username}`}
                     </Text>
                   </View>
-                  <ParticipantRoleBadge
-                    managementRole={p.managementRole}
-                    stagePosition={p.stagePosition}
-                    legacyRole={p.role}
-                    compact
-                  />
                 </Pressable>
               ))}
               {filteredParticipants.length === 0 ? (
@@ -2462,15 +2597,20 @@ export default function LiveRoomScreen() {
         >
           <SpeakerStageSection
             session={session}
-            currentUserId={user?.id}
             voiceByUserId={voiceByUserId}
-            pendingRequestUserIds={pendingRequestUserIds}
             compactStage={compactStage}
             busySeatId={busySeatId}
             mySeatNumber={mySeatNumber}
             onPressSeat={(seat, idx, occ) => void handlePressSeat(seat, idx, occ)}
             onLeaveSeat={() => void handleLeaveMySeat()}
-            onOpenParticipants={() => setOpenSheet('participants')}
+            onOpenParticipants={() => {
+              setParticipantFilter('all');
+              setOpenSheet('participants');
+            }}
+            onOpenAdmins={() => {
+              setParticipantFilter('admins');
+              setOpenSheet('participants');
+            }}
           />
         </ScrollView>
 
@@ -2491,8 +2631,41 @@ export default function LiveRoomScreen() {
           ) : null}
 
           {/* Persistent messages directly on the room screen */}
+          {/* Persistent messages directly on the room screen */}
           <View style={styles.inlineRoomChat}>
+            {canClearChat ? (
+              <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
+                <Pressable
+                  onPress={() => void handleClearRoomChat()}
+                  disabled={chatClearPending}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear room chat for everyone"
+                  style={({ pressed }) => [
+                    { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 7, paddingVertical: 4, opacity: chatClearPending ? 0.5 : 1 },
+                    pressed && styles.seatPressed,
+                  ]}
+                >
+                  {chatClearPending ? (
+                    <ActivityIndicator size="small" color="#FCA5A5" />
+                  ) : (
+                    <Trash2 size={13} color="#FCA5A5" />
+                  )}
+                  <Text style={{ color: '#FCA5A5', fontSize: 11, fontWeight: '600' }}>Clear chat</Text>
+                </Pressable>
+              </View>
+            ) : null}
             {messages.slice(-4).map((message) => {
+              // System messages: join, leave, kick, Admin assignment
+              if (message.kind === 'system') {
+                return (
+                  <View key={message.id} style={styles.systemMessage}>
+                    <Text style={styles.systemMessageText}>
+                      {message.body}
+                    </Text>
+                  </View>
+                );
+              }
+
               const senderName =
                 message.sender.displayName ||
                 message.sender.username ||
@@ -2503,6 +2676,7 @@ export default function LiveRoomScreen() {
                   <Text style={styles.inlineChatSender}>
                     {senderName}
                   </Text>
+
                   <Text style={styles.inlineChatBody}>
                     {message.body}
                   </Text>
@@ -2581,40 +2755,29 @@ export default function LiveRoomScreen() {
           {/* Left controls */}
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
 
-            {/* Microphone / Raise Hand */}
+            {/* Microphone — available only when backend & LiveKit permit audio publishing */}
             <Pressable
               onPress={() => void handleToggleMic()}
               accessibilityRole="button"
               accessibilityLabel={
-                voice.canPublishAudio
-                  ? voice.isMicrophoneEnabled
-                    ? 'Mute microphone'
-                    : 'Unmute microphone'
-                  : myHandRaised
-                    ? 'Hand raised'
-                    : 'Raise hand'
+                voice.isMicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'
               }
+              accessibilityState={{ disabled: !canControlMic }}
               style={({ pressed }) => [
                 styles.ctrlIconBtn,
+                !canControlMic && { opacity: 0.45 },
                 pressed && styles.ctrlIconPressed,
               ]}
             >
-              {voice.canPublishAudio ? (
-                voice.isMicrophoneEnabled ? (
-                  <Mic size={23} color="#D9385A" />
-                ) : (
-                  <MicOff size={23} color="#FCA5A5" />
-                )
+              {voice.isMicrophoneEnabled ? (
+                <Mic size={23} color="#D9385A" />
               ) : (
-                <Hand
-                  size={23}
-                  color={myHandRaised ? '#D9385A' : stageColors.navInactive}
-                />
+                <MicOff size={23} color="#FCA5A5" />
               )}
             </Pressable>
 
             {/* Volume bluetooth/ phone */}
-            <Pressable
+            {/* <Pressable
               onPress={() => {
                 void voice.cycleAudioOutput().catch(() => undefined);
               }}
@@ -2627,7 +2790,7 @@ export default function LiveRoomScreen() {
               ) : (
                 <Volume2 size={17} color={stageColors.textPrimary} />
               )}
-            </Pressable>
+            </Pressable> */}
 
             {/* Reactions */}
             <Pressable
@@ -2711,15 +2874,19 @@ export default function LiveRoomScreen() {
                 />
 
                 <View style={styles.filterPillsRow}>
-                  {(['all', 'speakers', 'audience'] as const).map((tab) => (
-                    <Pressable
-                      key={tab}
-                      onPress={() => setParticipantFilter(tab)}
-                      style={[styles.sheetTabPill, participantFilter === tab && styles.sheetTabPillActive]}
-                    >
-                      <Text style={styles.sheetTabText}>{tab.toUpperCase()}</Text>
-                    </Pressable>
-                  ))}
+                  {(['all', 'admins', 'speakers', 'audience'] as const).map((tab) => {
+                    const adminCount = session.participants.filter((p) => p.spaceRole === 'ADMIN').length;
+                    const label = tab === 'admins' ? `ADMINS (${adminCount})` : tab.toUpperCase();
+                    return (
+                      <Pressable
+                        key={tab}
+                        onPress={() => setParticipantFilter(tab)}
+                        style={[styles.sheetTabPill, participantFilter === tab && styles.sheetTabPillActive]}
+                      >
+                        <Text style={styles.sheetTabText}>{label}</Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
 
                 <FlatList
@@ -2742,6 +2909,7 @@ export default function LiveRoomScreen() {
                             managementRole={item.managementRole}
                             stagePosition={item.stagePosition}
                             legacyRole={item.role}
+                            spaceRole={item.spaceRole}
                             showStageRole
                             compact
                           />
@@ -2890,54 +3058,6 @@ export default function LiveRoomScreen() {
           </Modal>
         ) : null}
 
-        {/* 4. Speaker Requests Sheet */}
-        {openSheet === 'requests' ? (
-          <Modal
-            visible={openSheet === 'requests'}
-            transparent
-            animationType="slide"
-            onRequestClose={() => setOpenSheet(null)}
-          >
-            <View style={styles.sheetBackdrop}>
-              <Pressable style={styles.flex} onPress={() => setOpenSheet(null)} />
-              <View style={styles.darkSheet}>
-                <View style={styles.sheetHeader}>
-                  <Text style={styles.sheetTitle}>Speaker Requests ({pendingRequests.length})</Text>
-                  <Pressable onPress={() => setOpenSheet(null)}>
-                    <X size={20} color={stageColors.textSecondary} />
-                  </Pressable>
-                </View>
-
-                {pendingRequests.length === 0 ? (
-                  <Text style={styles.emptySheetCopy}>No listeners waiting for a speaker mic right now.</Text>
-                ) : (
-                  pendingRequests.map((req) => (
-                    <View key={req.id} style={styles.partRow}>
-                      <AvatarWithPresence name={req.displayName} avatarId={req.avatarId} size={38} tone="stage" />
-                      <View style={styles.partInfo}>
-                        <Text style={styles.partName}>{req.displayName}</Text>
-                        <Text style={styles.partMeta}>@{req.username} wants a mic</Text>
-                      </View>
-                      <Pressable
-                        onPress={() => reviewRequestMutation.mutate({ requestId: req.id, approve: true })}
-                        style={styles.acceptPill}
-                      >
-                        <Check size={14} color="#FFFFFF" />
-                      </Pressable>
-                      <Pressable
-                        onPress={() => reviewRequestMutation.mutate({ requestId: req.id, approve: false })}
-                        style={styles.declinePill}
-                      >
-                        <X size={14} color="#FCA5A5" />
-                      </Pressable>
-                    </View>
-                  ))
-                )}
-              </View>
-            </View>
-          </Modal>
-        ) : null}
-
         {/* 5. Management Hub Sheet */}
         {openSheet === 'management' ? (
           <Modal
@@ -2964,16 +3084,6 @@ export default function LiveRoomScreen() {
                   <Text style={styles.menuDarkText}>Participants & Moderation ({session.participants.length})</Text>
                 </Pressable>
 
-                {canManageRequests ? (
-                  <Pressable
-                    onPress={() => setOpenSheet('requests')}
-                    style={styles.menuRowDark}
-                  >
-                    <Hand size={18} color={colors.status.live} />
-                    <Text style={styles.menuDarkText}>Speaker Queue ({pendingRequests.length})</Text>
-                  </Pressable>
-                ) : null}
-
                 <Pressable
                   onPress={() => setOpenSheet('settings')}
                   style={styles.menuRowDark}
@@ -2982,8 +3092,28 @@ export default function LiveRoomScreen() {
                   <Text style={styles.menuDarkText}>Audio Output, Background & Report</Text>
                 </Pressable>
 
+                {resolvedSpaceId &&
+                  (session.mySpaceRole === 'OWNER' ||
+                    session.mySpaceRole === 'ADMIN' ||
+                    session.mySpaceRole === 'MODERATOR') ? (
+                  <Pressable
+                    onPress={() => {
+                      voice.markMinimized(sessionId);
+                      setOpenSheet(null);
+                      router.push({
+                        pathname: '/party/[spaceId]',
+                        params: { spaceId: resolvedSpaceId },
+                      });
+                    }}
+                    style={styles.menuRowDark}
+                  >
+                    <ShieldCheck size={18} color="#A5B4FC" />
+                    <Text style={styles.menuDarkText}>Manage Members & Blocked Users</Text>
+                  </Pressable>
+                ) : null}
+
                 {canEndSession ? (
-                  <Pressable onPress={() => void handleEndSessionHost()} style={styles.endRoomBtn}>
+                  <Pressable onPress={() => void handleEndSession()} style={styles.endRoomBtn}>
                     <Text style={styles.endRoomBtnText}>End Voice Session</Text>
                   </Pressable>
                 ) : null}
@@ -3051,12 +3181,12 @@ export default function LiveRoomScreen() {
                   onError={(msg) => setFeedbackToast({ tone: 'error', text: msg })}
                 />
 
-                <Pressable onPress={handleMinimize} style={styles.menuRowDark}>
+                {/* <Pressable onPress={handleMinimize} style={styles.menuRowDark}>
                   <ChevronDown size={18} color={stageColors.textPrimary} />
                   <Text style={styles.menuDarkText}>Minimize Room</Text>
-                </Pressable>
+                </Pressable> */}
 
-                <Pressable
+                {/* <Pressable
                   onPress={() => {
                     void (async () => {
                       try {
@@ -3082,9 +3212,9 @@ export default function LiveRoomScreen() {
                 >
                   <Share2 size={18} color={stageColors.textPrimary} />
                   <Text style={styles.menuDarkText}>Invite / Share Room</Text>
-                </Pressable>
+                </Pressable> */}
 
-                {resolvedSpaceId ? (
+                {/* {resolvedSpaceId ? (
                   <Pressable
                     onPress={() => {
                       voice.markMinimized(sessionId);
@@ -3096,7 +3226,7 @@ export default function LiveRoomScreen() {
                     <Shield size={18} color={stageColors.textPrimary} />
                     <Text style={styles.menuDarkText}>View Permanent Space Profile</Text>
                   </Pressable>
-                ) : null}
+                ) : null} */}
 
                 <Pressable
                   onPress={() => {
@@ -3113,7 +3243,7 @@ export default function LiveRoomScreen() {
           </Modal>
         ) : null}
 
-        {/* 7. Participant Action Sheet (Strictly Permission-Gated, Live Room 2.0 Role + Stage Separation) */}
+        {/* 7. Participant Profile Bottom Sheet — inline in LiveRoomScreen */}
         {selectedParticipant ? (() => {
           const targetMgmtRole = resolveDisplayManagementRole(
             selectedParticipant.managementRole,
@@ -3124,321 +3254,174 @@ export default function LiveRoomScreen() {
             selectedParticipant.role,
           );
           const isSelfTarget = selectedParticipant.userId === user?.id;
+          const isOriginalOwnerTarget = Boolean(
+            originalOwnerUserId && selectedParticipant.userId === originalOwnerUserId,
+          );
           const selectedSeat =
             session.seats.find((s) => s.occupantUserId === selectedParticipant.userId) ?? null;
+          // SessionParticipantItem may be enriched by the participants API with relationship fields.
+          // Show Follow unless the API confirms a mutual relationship (both users follow each other).
+          const relationshipInfo = selectedParticipant as SessionParticipantItem & {
+            relationship?: string;
+            isMutualFollowing?: boolean;
+            followsMe?: boolean;
+            isFollowingMe?: boolean;
+          };
+          const isMutualFollowing =
+            relationshipInfo.isMutualFollowing === true ||
+            relationshipInfo.relationship === 'friends' ||
+            (relationshipInfo.followsMe === true && relationshipInfo.isFollowingMe === true);
+          const openProfile = () => {
+            const targetId = selectedParticipant.userId;
+            setSelectedParticipant(null);
+            router.push({ pathname: '/users/[id]', params: { id: targetId } });
+          };
+          const sendGift = () => {
+            setSelectedGiftRecipientId(selectedParticipant.userId);
+            setSelectedParticipant(null);
+            setOpenSheet('gifts');
+          };
           return (
             <Modal
               visible={Boolean(selectedParticipant)}
               transparent
               animationType="slide"
+              statusBarTranslucent
               onRequestClose={() => setSelectedParticipant(null)}
             >
-              <View style={styles.sheetBackdrop}>
+              <View style={styles.profileSheetBackdrop}>
                 <Pressable style={styles.flex} onPress={() => setSelectedParticipant(null)} />
-                <View style={styles.darkSheet}>
-                  <View style={styles.sheetHeader}>
-                    <AvatarWithPresence
-                      name={selectedParticipant.displayName}
-                      avatarId={selectedParticipant.avatarId}
-                      size={44}
-                      tone="stage"
-                    />
-                    <View style={{ flex: 1, marginLeft: 10, gap: 3 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <Text style={styles.sheetTitle}>{selectedParticipant.displayName}</Text>
-                        <ParticipantRoleBadge
-                          managementRole={targetMgmtRole}
-                          stagePosition={targetStagePos}
-                          legacyRole={selectedParticipant.role}
-                          showStageRole
-                          compact
-                        />
-                      </View>
-                      <Text style={styles.partMeta}>
-                        @{selectedParticipant.username}
-                        {selectedParticipant.publicProfileId
-                          ? ` · ID ${selectedParticipant.publicProfileId}`
-                          : ''}
-                        {selectedParticipant.spaceRole ? ` · Space ${selectedParticipant.spaceRole}` : ''}
-                        {selectedParticipant.isBackgrounded ? ' · Backgrounded' : ''}
-                      </Text>
-                    </View>
-                    <Pressable onPress={() => setSelectedParticipant(null)}>
-                      <X size={19} color={stageColors.textSecondary} />
+                <View style={[styles.profileSheet, { paddingBottom: Math.max(insets.bottom, 16) + 18 }]}>
+                  <View style={styles.profileSheetTopRow}>
+                    <Pressable onPress={() => void openParticipantSheetAction(() => api.blockUser(selectedParticipant.userId), 'User blocked')} style={styles.profileRoundIcon}>
+                      <Flag size={19} color="#9CA3AF" />
+                    </Pressable>
+                    <View style={{ flex: 1 }} />
+                    <Pressable onPress={openProfile} style={[styles.profileRoundIcon, styles.profileMentionIcon]}>
+                      <Text style={styles.profileMentionText}>@</Text>
                     </Pressable>
                   </View>
 
-                  <Pressable
-                    onPress={() => {
-                      const targetId = selectedParticipant.userId;
-                      setSelectedParticipant(null);
-                      router.push({ pathname: '/users/[id]', params: { id: targetId } });
-                    }}
-                    style={styles.menuRowDark}
-                  >
-                    <Users size={17} color={stageColors.textPrimary} />
-                    <Text style={styles.menuDarkText}>View Profile</Text>
-                  </Pressable>
+                  <View style={styles.profileAvatarWrap}>
+                    <AvatarWithPresence
+                      name={selectedParticipant.displayName}
+                      avatarId={selectedParticipant.avatarId}
+                      size={112}
+                      tone="stage"
+                    />
+                  </View>
+
+                  <View style={styles.profileNameRow}>
+                    <Text numberOfLines={1} style={styles.profileName}>{selectedParticipant.displayName}</Text>
+                    <Pressable onPress={openProfile} style={styles.profileIntimacyPill}>
+                      <Heart size={20} color="#D85A91" />
+                      <View>
+                        <Text style={styles.profileIntimacyLabel}>Intimacy</Text>
+                        <Text style={styles.profileIntimacyValue}>View</Text>
+                      </View>
+                    </Pressable>
+                  </View>
+
+                  <Text style={styles.profileIdLine}>
+                    ID: {selectedParticipant.publicProfileId ?? selectedParticipant.username}
+                    {'  '}• Love Planet
+                  </Text>
+
+                  <View style={styles.profileBadgesRow}>
+                    {targetMgmtRole === 'HOST' || selectedParticipant.spaceRole === 'OWNER' ? (
+                      <View style={[styles.profileStatPill, styles.profileOwnerPill]}><Crown size={15} color="#B7791F" /><Text style={styles.profileOwnerText}>Owner</Text></View>
+                    ) : selectedParticipant.spaceRole === 'ADMIN' ? (
+                      <View style={[styles.profileStatPill, styles.profileAdminPill]}><ShieldCheck size={15} color="#8B5CF6" /><Text style={styles.profileAdminText}>Admin</Text></View>
+                    ) : targetStagePos === 'SPEAKER' ? (
+                      <View style={[styles.profileStatPill, styles.profileSpeakerPill]}><Mic size={14} color="#1687C9" /><Text style={styles.profileSpeakerText}>Speaker</Text></View>
+                    ) : (
+                      <View style={styles.profileStatPill}><Headphones size={14} color="#6B7280" /><Text style={styles.profileStatText}>Listener</Text></View>
+                    )}
+                    {selectedSeat ? <View style={styles.profileStatPill}><Text style={styles.profileStatText}>Seat {selectedSeat.seatNumber + 1}</Text></View> : null}
+                  </View>
+
+                  {/* <View style={styles.profileGiftWall}>
+                    <Text style={styles.profileGiftWallTitle}>Gift wall</Text>
+                    <Text style={styles.profileGiftWallSub}>View gifts</Text>
+                    <View style={styles.profileGiftWallArt}><Gift size={26} color="#FFFFFF" /><Sparkles size={20} color="#FFFFFF" /></View>
+                    <Pressable onPress={openProfile} style={styles.profileGiftWallArt}><Heart size={25} color="#FFFFFF" /></Pressable>
+                    <Pressable onPress={openProfile} style={styles.profileGiftWallArt}><Crown size={24} color="#FFFFFF" /></Pressable>
+                  </View> */}
 
                   {!isSelfTarget ? (
-                    <>
-                      <Pressable
-                        onPress={() =>
-                          void openParticipantSheetAction(
-                            () =>
-                              api.followUser(selectedParticipant.userId).then(() => {
-                                void queryClient.invalidateQueries({ queryKey: ['users', selectedParticipant.userId] });
-                                void queryClient.invalidateQueries({ queryKey: ['friends'] });
-                              }),
-                            `Followed ${selectedParticipant.displayName}`,
-                          )
-                        }
-                        style={styles.menuRowDark}
-                      >
-                        <UserPlus size={17} color={brandColors.primary} />
-                        {/* <Text style={styles.menuDarkText}>Follow</Text> */}
-                      </Pressable>
-
-                      <Pressable
-                        onPress={() =>
-                          void openParticipantSheetAction(
-                            () =>
-                              api.sendFriendRequest(selectedParticipant.userId).then(() => {
-                                void queryClient.invalidateQueries({ queryKey: ['friends'] });
-                                void queryClient.invalidateQueries({ queryKey: ['friends', 'requests'] });
-                                void queryClient.invalidateQueries({ queryKey: ['users', selectedParticipant.userId] });
-                              }),
-                            `Sent friend request to ${selectedParticipant.displayName}`,
-                          )
-                        }
-                        style={styles.menuRowDark}
-                      >
-                        <UserPlus size={17} color="#F472B6" />
-                        <Text style={styles.menuDarkText}>Add Friend</Text>
-                      </Pressable>
-
-                      <Pressable
-                        onPress={() => void handleOpenFriendDmWithUser(selectedParticipant.userId)}
-                        style={styles.menuRowDark}
-                      >
-                        <MessageSquare size={17} color="#93C5FD" />
-                        <Text style={styles.menuDarkText}>Message Privately (Stay in Room)</Text>
-                      </Pressable>
-
-                      <Pressable
-                        onPress={() => {
-                          setSelectedGiftRecipientId(selectedParticipant.userId);
-                          setSelectedParticipant(null);
-                          setOpenSheet('gifts');
-                        }}
-                        style={styles.menuRowDark}
-                      >
-                        <Gift size={17} color={colors.status.coins} />
-                        <Text style={styles.menuDarkText}>Send Virtual Gift</Text>
-                      </Pressable>
-                    </>
-                  ) : null}
-
-                  {canModerate && targetStagePos === 'SPEAKER' && (targetMgmtRole !== 'HOST' || isSelfTarget) ? (
-                    <Pressable
-                      onPress={() =>
-                        void openParticipantSheetAction(
-                          () =>
-                            selectedParticipant.isMuted
-                              ? api.unmuteSessionParticipant(sessionId, selectedParticipant.userId)
-                              : api.muteSessionParticipant(sessionId, selectedParticipant.userId),
-                          selectedParticipant.isMuted ? 'Unmuted participant' : 'Muted participant',
-                        )
-                      }
-                      style={styles.menuRowDark}
-                    >
-                      {selectedParticipant.isMuted ? (
-                        <Mic size={17} color={colors.status.live} />
-                      ) : (
-                        <MicOff size={17} color="#FCA5A5" />
-                      )}
-                      <Text style={styles.menuDarkText}>
-                        {selectedParticipant.isMuted ? 'Unmute Mic' : 'Mute Mic'}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-
-                  {(canManageRequests || isSelfTarget) &&
-                    (myManagementRole === 'HOST' || myManagementRole === 'CO_HOST' || myManagementRole === 'MODERATOR') &&
-                    targetStagePos === 'LISTENER' ? (
-                    <Pressable
-                      disabled={Boolean(promotingUserId)}
-                      onPress={() =>
-                        void openParticipantSheetAction(
-                          () => api.promoteSessionParticipant(sessionId, selectedParticipant.userId),
-                          isSelfTarget ? 'Enabled speaker microphone' : 'Promoted to speaker',
-                        )
-                      }
-                      style={styles.menuRowDark}
-                    >
-                      <Mic size={17} color={colors.status.success} />
-                      <Text style={styles.menuDarkText}>
-                        {isSelfTarget ? 'Enable Speaker Mic' : 'Promote to Speaker'}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-
-                  {(myManagementRole === 'HOST' || myManagementRole === 'CO_HOST' || (isSelfTarget && myStagePosition === 'SPEAKER')) &&
-                    targetStagePos === 'SPEAKER' &&
-                    (!isSelfTarget ? targetMgmtRole !== 'HOST' : true) ? (
-                    <Pressable
-                      onPress={() =>
-                        void openParticipantSheetAction(
-                          () => api.demoteSessionParticipant(sessionId, selectedParticipant.userId),
-                          isSelfTarget
-                            ? 'Demoted mic permission to Listener (seat preserved)'
-                            : 'Demoted to Listener (seat preserved)',
-                        )
-                      }
-                      style={styles.menuRowDark}
-                    >
-                      <Headphones size={17} color={stageColors.textSecondary} />
-                      <Text style={styles.menuDarkText}>
-                        {isSelfTarget ? 'Switch Role to Listener' : 'Demote to Listener'}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-
-                  {selectedSeat && canModerate && !isSelfTarget && targetMgmtRole !== 'HOST' ? (
-                    <Pressable
-                      onPress={() =>
-                        void openParticipantSheetAction(
-                          () => api.removeSessionSeatOccupant(sessionId, selectedSeat.id),
-                          `Removed ${selectedParticipant.displayName} from Seat ${selectedSeat.seatNumber + 1}`,
-                        )
-                      }
-                      style={styles.menuRowDark}
-                    >
-                      <ArrowDownToLine size={17} color="#FBBF24" />
-                      <Text style={styles.menuDarkText}>
-                        Remove from Seat {selectedSeat.seatNumber + 1}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-
-                  {canManageCoHosts && targetMgmtRole !== 'HOST' && !isSelfTarget ? (() => {
-                    const activeHostCount = session.participants.filter((p) => {
-                      const m = resolveDisplayManagementRole(p.managementRole, p.role);
-                      return m === 'HOST' || m === 'CO_HOST';
-                    }).length;
-                    const isCoHostTarget = targetMgmtRole === 'CO_HOST';
-                    const atHostCap = !isCoHostTarget && activeHostCount >= 4;
-                    return (
-                      <>
+                    <View style={styles.profilePrimaryActions}>
+                      {!isMutualFollowing ? (
                         <Pressable
-                          disabled={atHostCap}
-                          onPress={() =>
-                            void openParticipantSheetAction(
-                              () =>
-                                isCoHostTarget
-                                  ? api.removeSessionCoHost(sessionId, selectedParticipant.userId)
-                                  : api.assignSessionCoHost(sessionId, selectedParticipant.userId),
-                              isCoHostTarget ? 'Removed Co-Host' : 'Assigned as Co-Host',
-                            )
-                          }
-                          style={[styles.menuRowDark, atHostCap && { opacity: 0.5 }]}
+                          onPress={() => void openParticipantSheetAction(
+                            () => api.followUser(selectedParticipant.userId).then(() => {
+                              void queryClient.invalidateQueries({ queryKey: ['users', selectedParticipant.userId] });
+                              void queryClient.invalidateQueries({ queryKey: ['friends'] });
+                              void queryClient.invalidateQueries({ queryKey: ['session', sessionId] });
+                            }),
+                            `Followed ${selectedParticipant.displayName}`,
+                          )}
+                          style={styles.profileActionOuter}
                         >
-                          <Crown size={17} color={colors.status.coins} />
-                          <Text style={styles.menuDarkText}>
-                            {isCoHostTarget
-                              ? 'Remove Co-Host'
-                              : atHostCap
-                                ? `Co-Host Limit Reached (${activeHostCount}/4)`
-                                : 'Assign Co-Host (Preserves Seat)'}
-                          </Text>
+                          <SoftGradientSurface colors={['#08BBD5', '#1685F5']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} borderRadius={30} style={styles.profileActionGradient}>
+                            <UserPlus size={19} color="#FFFFFF" /><Text style={styles.profileActionText}>Follow</Text>
+                          </SoftGradientSurface>
                         </Pressable>
-
-                        {isCoHostTarget ? (
-                          <View style={[styles.menuRowDark, { justifyContent: 'space-between' }]}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                              <Trash2 size={16} color="#FCA5A5" />
-                              <Text style={styles.menuDarkText}>Allow Clear Room Chat</Text>
-                            </View>
-                            <Switch
-                              value={Boolean(selectedParticipant.coHostPermissions?.canClearChat)}
-                              onValueChange={(nextVal) =>
-                                void openParticipantSheetAction(
-                                  () =>
-                                    api.updateCoHostPermissions(
-                                      sessionId,
-                                      selectedParticipant.userId,
-                                      nextVal,
-                                    ),
-                                  nextVal
-                                    ? 'Co-host can now clear room chat'
-                                    : 'Revoked Clear Room Chat permission',
-                                )
-                              }
-                              trackColor={{ false: '#4B5563', true: brandColors.primary }}
-                              thumbColor="#FFFFFF"
-                            />
-                          </View>
-                        ) : null}
-                      </>
-                    );
-                  })() : null}
-
-                  {canTransferHost &&
-                    targetMgmtRole === 'CO_HOST' &&
-                    !isSelfTarget ? (
-                    <Pressable
-                      onPress={() =>
-                        void openParticipantSheetAction(
-                          () => api.transferSessionHost(sessionId, selectedParticipant.userId),
-                          'Transferred Primary Host Role',
-                        )
-                      }
-                      style={styles.menuRowDark}
-                    >
-                      <Crown size={17} color={brandColors.primary} />
-                      <Text style={styles.menuDarkText}>Transfer Primary Host</Text>
-                    </Pressable>
-                  ) : null}
-
-                  {canModerate && !isSelfTarget && targetMgmtRole !== 'HOST' ? (
-                    <Pressable
-                      onPress={() =>
-                        void openParticipantSheetAction(
-                          () => api.removeSessionParticipant(sessionId, selectedParticipant.userId, 'Removed by host/mod'),
-                          'Participant removed from session',
-                        )
-                      }
-                      style={[styles.menuRowDark, { backgroundColor: 'rgba(185, 28, 28, 0.2)' }]}
-                    >
-                      <UserMinus size={17} color="#FCA5A5" />
-                      <Text style={[styles.menuDarkText, { color: '#FCA5A5' }]}>Remove from Session</Text>
-                    </Pressable>
-                  ) : null}
-
-                  {!isSelfTarget ? (
-                    <View style={styles.dangerActionsRow}>
-                      <Pressable
-                        onPress={() => {
-                          const targetId = selectedParticipant.userId;
-                          setSelectedParticipant(null);
-                          router.push({ pathname: '/settings/report', params: { targetType: 'user', targetId } });
-                        }}
-                        style={styles.halfDangerBtn}
-                      >
-                        <Text style={styles.halfDangerText}>Report</Text>
+                      ) : null}
+                      <Pressable onPress={() => void handleOpenFriendDmWithUser(selectedParticipant.userId)} style={styles.profileActionOuter}>
+                        <SoftGradientSurface colors={['#C34CF0', '#7548E8']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} borderRadius={30} style={styles.profileActionGradient}>
+                          <MessageSquare size={19} color="#FFFFFF" /><Text style={styles.profileActionText}>Chat</Text>
+                        </SoftGradientSurface>
                       </Pressable>
-                      <Pressable
-                        onPress={() =>
-                          void openParticipantSheetAction(
-                            () => api.blockUser(selectedParticipant.userId),
-                            'User blocked',
-                          )
-                        }
-                        style={styles.halfDangerBtn}
-                      >
-                        <Text style={styles.halfDangerText}>Block</Text>
+                      <Pressable onPress={sendGift} style={styles.profileActionOuter}>
+                        <SoftGradientSurface colors={['#FF9A25', '#E52B70']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} borderRadius={30} style={styles.profileActionGradient}>
+                          <Gift size={19} color="#FFFFFF" /><Text style={styles.profileActionText}>Send Gifts</Text>
+                        </SoftGradientSurface>
                       </Pressable>
                     </View>
+                  ) : null}
+
+                  {(canModerate || canManageAdmins || session.mySpaceRole === 'OWNER') ? (
+                    <ScrollView style={styles.profileModerationScroll} contentContainerStyle={styles.profileModerationContent} showsVerticalScrollIndicator={false}>
+                      {canModerate && !isOriginalOwnerTarget && targetStagePos === 'SPEAKER' ? (
+                        <Pressable onPress={() => void openParticipantSheetAction(
+                          () => selectedParticipant.isMuted
+                            ? api.unmuteSessionParticipant(sessionId, selectedParticipant.userId)
+                            : api.muteSessionParticipant(sessionId, selectedParticipant.userId),
+                          selectedParticipant.isMuted ? 'Unmuted participant' : 'Muted participant',
+                        )} style={styles.profileModerationRow}>
+                          {selectedParticipant.isMuted ? <Mic size={17} color="#16A34A" /> : <MicOff size={17} color="#DC2626" />}
+                          <Text style={styles.profileModerationText}>{selectedParticipant.isMuted ? 'Unmute microphone' : 'Mute microphone'}</Text>
+                        </Pressable>
+                      ) : null}
+                      {selectedSeat && canModerate && !isSelfTarget && !isOriginalOwnerTarget ? (
+                        <Pressable onPress={() => void openParticipantSheetAction(
+                          () => api.removeSessionSeatOccupant(sessionId, selectedSeat.id),
+                          `Removed ${selectedParticipant.displayName} from Seat ${selectedSeat.seatNumber + 1}`,
+                        )} style={styles.profileModerationRow}>
+                          <ArrowDownToLine size={17} color="#D97706" /><Text style={styles.profileModerationText}>Remove from Seat {selectedSeat.seatNumber + 1}</Text>
+                        </Pressable>
+                      ) : null}
+                      {session.mySpaceRole === 'OWNER' && !isOriginalOwnerTarget && !isSelfTarget ? (
+                        <Pressable onPress={() => void openParticipantSheetAction(
+                          () => api.changeSpaceMemberRole(session.spaceId, selectedParticipant.userId, selectedParticipant.spaceRole === 'ADMIN' ? 'MEMBER' : 'ADMIN').then(() => {
+                            void queryClient.invalidateQueries({ queryKey: ['space', session.spaceId, 'members'] });
+                          }),
+                          selectedParticipant.spaceRole === 'ADMIN' ? 'Removed Space Admin role' : 'Promoted to Space Admin',
+                        )} style={styles.profileModerationRow}>
+                          <ShieldCheck size={17} color="#7C3AED" /><Text style={styles.profileModerationText}>{selectedParticipant.spaceRole === 'ADMIN' ? 'Remove Admin' : 'Make Admin'}</Text>
+                        </Pressable>
+                      ) : null}
+                      {!isSelfTarget ? (
+                        <View style={styles.profileModerationActions}>
+                          <Pressable onPress={() => {
+                            const targetId = selectedParticipant.userId;
+                            setSelectedParticipant(null);
+                            router.push({ pathname: '/settings/report', params: { targetType: 'user', targetId } });
+                          }} style={styles.profileReportButton}><Text style={styles.profileReportText}>Report</Text></Pressable>
+                          <Pressable onPress={() => void openParticipantSheetAction(() => api.blockUser(selectedParticipant.userId), 'User blocked')} style={styles.profileReportButton}><Text style={styles.profileReportText}>Block</Text></Pressable>
+                        </View>
+                      ) : null}
+                    </ScrollView>
                   ) : null}
                 </View>
               </View>
@@ -3458,10 +3441,8 @@ export default function LiveRoomScreen() {
               <View style={styles.exitHeroBlock}>
                 <Text style={styles.exitTitle}>Leaving Live Room?</Text>
                 <Text style={styles.exitSub}>
-                  {session.myRole === 'HOST'
-                    ? session.hostLeavePolicy === 'transfer'
-                      ? 'Hosting transfers automatically if others remain, and the permanent Space stays open.'
-                      : 'This voice session closes cleanly while the permanent Space community stays open.'
+                  {myManagementRole === 'HOST'
+                    ? 'Leaving will not transfer ownership or end the session while other participants remain. You can rejoin while it is live.'
                     : 'Your audio connection will close cleanly while you can revisit this Space anytime.'}
                 </Text>
 
@@ -3591,7 +3572,7 @@ export default function LiveRoomScreen() {
           roomHostName={
             session?.host?.displayName ||
             session?.host?.username ||
-            'Host'
+            'Owner'
           }
           onJoinRoom={(targetSessionId) => {
             setFriendsSheetOpen(false);
@@ -3632,6 +3613,27 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     zIndex: 0,
+  },
+  nameSection: {
+    flexDirection: 'row',
+    alignContent: 'center',
+    gap: 8,
+  },
+  systemMessage: {
+    alignSelf: 'center',
+    maxWidth: '90%',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    marginVertical: 3,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.10)',
+  },
+
+  systemMessageText: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 11,
+    textAlign: 'center',
+    fontWeight: '500',
   },
   bottomBar: {
     flexDirection: 'row',
@@ -4040,6 +4042,18 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(250, 204, 21, 0.38)',
   },
+  adminCountPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 20,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    backgroundColor: 'rgba(79, 70, 229, 0.36)',
+    borderWidth: 1,
+    borderColor: 'rgba(165, 180, 252, 0.55)',
+  },
+  adminCountPillText: { fontSize: 10, fontWeight: fontWeights.bold, color: '#E0E7FF' },
   spaceLvText: { fontSize: 10, fontWeight: fontWeights.extrabold, color: '#FDE68A' },
   spaceHeaderLvText: { ...typography.micro, fontWeight: fontWeights.bold, color: '#FDE68A' },
   livePill: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 5, backgroundColor: 'rgba(184,13,72,0.24)', borderWidth: 1, borderColor: 'rgba(232,106,138,0.45)' },
@@ -4124,19 +4138,6 @@ const styles = StyleSheet.create({
   audienceStrip: { gap: 10, paddingVertical: 2 },
   listenerItem: { width: 56, alignItems: 'center', gap: 3 },
   listenerAvatarBox: { position: 'relative' },
-  raisedHandBadge: {
-    position: 'absolute',
-    right: -2,
-    bottom: -2,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: colors.status.live,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1.5,
-    borderColor: stageColors.background,
-  },
   listenerName: { fontSize: 11, color: stageColors.textSecondary, maxWidth: 54 },
   joinNoticeCard: {
     flexDirection: 'row',
@@ -4222,7 +4223,6 @@ const styles = StyleSheet.create({
   },
   ctrlDark: { backgroundColor: stageColors.chip, borderWidth: 1, borderColor: stageColors.border },
   ctrlMicLive: { backgroundColor: colors.status.speakingCrimson },
-  ctrlHandActive: { backgroundColor: colors.status.live },
   ctrlReactActive: { backgroundColor: brandColors.primary },
   ctrlGiftBtn: { backgroundColor: 'rgba(245, 158, 11, 0.18)', borderWidth: 1, borderColor: 'rgba(245, 158, 11, 0.45)' },
   ctrlLabel: { fontSize: 10, fontWeight: fontWeights.semibold, color: stageColors.textSecondary },
@@ -4239,6 +4239,43 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   moreBadgeText: { fontSize: 10, fontWeight: fontWeights.bold, color: '#FFFFFF' },
+  profileSheetBackdrop: { flex: 1, backgroundColor: 'rgba(9, 5, 18, 0.78)', justifyContent: 'flex-end' },
+  profileSheet: { backgroundColor: '#FFFFFF', borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingHorizontal: 18, paddingTop: 12, gap: 12, minHeight: 430, maxHeight: '84%' },
+  profileSheetTopRow: { flexDirection: 'row', alignItems: 'center', minHeight: 34 },
+  profileRoundIcon: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F7F8FA' },
+  profileMentionIcon: { backgroundColor: '#EAF4FF' },
+  profileMentionText: { color: '#1685D5', fontSize: 25, fontWeight: '700' },
+  profileAvatarWrap: { alignSelf: 'center', marginTop: -55, borderWidth: 4, borderColor: '#FFFFFF', borderRadius: 60, overflow: 'hidden', backgroundColor: '#FFFFFF' },
+  profileNameRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  profileName: { flex: 1, textAlign: 'center', color: '#171717', fontSize: 23, fontWeight: '600' },
+  profileIntimacyPill: { flexDirection: 'row', alignItems: 'center', gap: 7, borderRadius: 24, paddingHorizontal: 11, paddingVertical: 7, backgroundColor: '#FCEAF2' },
+  profileIntimacyLabel: { color: '#B66A91', fontSize: 10 },
+  profileIntimacyValue: { color: '#A83B72', fontSize: 12, fontWeight: '700' },
+  profileIdLine: { textAlign: 'center', color: '#858585', fontSize: 14, marginVertical: 2 },
+  profileBadgesRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+  profileStatPill: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 16, paddingHorizontal: 10, paddingVertical: 6, backgroundColor: '#F0F1F4' },
+  profileStatText: { color: '#6B7280', fontSize: 12, fontWeight: '600' },
+  profileOwnerPill: { backgroundColor: '#FFF4D8' },
+  profileOwnerText: { color: '#B7791F', fontSize: 13, fontWeight: '700' },
+  profileAdminPill: { backgroundColor: '#F1E9FF' },
+  profileAdminText: { color: '#8B5CF6', fontSize: 13, fontWeight: '700' },
+  profileSpeakerPill: { backgroundColor: '#E4F5FF' },
+  profileSpeakerText: { color: '#1687C9', fontSize: 12, fontWeight: '700' },
+  profileGiftWall: { minHeight: 76, borderRadius: 17, paddingHorizontal: 14, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#A44BC5', overflow: 'hidden' },
+  profileGiftWallTitle: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  profileGiftWallSub: { color: '#FFFFFF', fontSize: 12, flex: 1 },
+  profileGiftWallArt: { width: 48, height: 48, borderRadius: 10, backgroundColor: 'rgba(49, 21, 87, 0.35)', alignItems: 'center', justifyContent: 'center' },
+  profilePrimaryActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4 },
+  profileActionOuter: { flex: 1, minWidth: 0 },
+  profileActionGradient: { minHeight: 58, borderRadius: 30, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingHorizontal: 8 },
+  profileActionText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  profileModerationScroll: { maxHeight: 180 },
+  profileModerationContent: { gap: 8, paddingTop: 4 },
+  profileModerationRow: { minHeight: 42, borderRadius: 12, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#F5F5F7' },
+  profileModerationText: { color: '#30323A', fontSize: 13, fontWeight: '600' },
+  profileModerationActions: { flexDirection: 'row', gap: 8 },
+  profileReportButton: { flex: 1, minHeight: 38, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFF0F0' },
+  profileReportText: { color: '#C24141', fontSize: 13, fontWeight: '700' },
   sheetBackdrop: { flex: 1, backgroundColor: stageColors.overlay, justifyContent: 'flex-end' },
   darkSheet: {
     backgroundColor: stageColors.elevated,
