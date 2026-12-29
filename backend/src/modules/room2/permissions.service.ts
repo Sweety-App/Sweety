@@ -231,7 +231,7 @@ export function resolveSessionPermissions(
   const perms = new Set<Room2Permission>();
   if (sessionRole) {
     const mappedKey: VoiceSessionRole =
-      sessionRole === 'MEMBER'
+      sessionRole === 'MEMBER' || sessionRole === 'OWNER' || sessionRole === 'ADMIN'
         ? options.stagePosition === 'SPEAKER'
           ? 'SPEAKER'
           : 'LISTENER'
@@ -346,29 +346,11 @@ export function resolveSessionLiveKitGrants(
   }
 
   let grants: VoiceCapabilityGrants;
-  // 1. Space OWNER and ADMIN in this Space always have direct mic publishing access regardless of stagePosition.
-  if (options.spaceRole === 'OWNER' || options.spaceRole === 'ADMIN') {
-    grants = { canPublish: true, canSubscribe: true, canPublishData: true };
-  } else if (options.managementRole === 'HOST' || options.managementRole === 'CO_HOST') {
-    // 2. Session HOST and CO_HOST retain microphone publishing access regardless of stagePosition.
-    grants = { canPublish: true, canSubscribe: true, canPublishData: true };
-  } else if (sessionRole === 'HOST' || sessionRole === 'CO_HOST' || sessionRole === 'SPEAKER') {
-    // 3. Explicit HOST, CO_HOST, and SPEAKER session roles are allowed to publish.
-    grants = { canPublish: true, canSubscribe: true, canPublishData: true };
-  } else if (options.spaceRole === 'MODERATOR') {
-    // 4a. Permanent Space MODERATOR follows configured moderator publishing policy.
-    const canPublish = options.stagePosition === 'SPEAKER' || (options.moderatorCanPublish ?? true);
-    grants = { canPublish, canSubscribe: true, canPublishData: canPublish };
-  } else if (sessionRole === 'MODERATOR') {
-    // 4b. Session MODERATOR follows configured policy unless explicitly placed into LISTENER audience.
-    const canPublish =
-      options.stagePosition === 'LISTENER' ? false : (options.moderatorCanPublish ?? true);
-    grants = { canPublish, canSubscribe: true, canPublishData: canPublish };
-  } else if (options.stagePosition === 'SPEAKER') {
-    // 5. Explicit stage speaker promotion grants mic publishing even for MEMBER/GUEST.
+  // Microphone publishing is controlled only by the database-confirmed seat.
+  // Management authority never grants audio publishing by itself.
+  if (options.stagePosition === 'SPEAKER' && sessionRole === 'SPEAKER') {
     grants = { canPublish: true, canSubscribe: true, canPublishData: true };
   } else {
-    // 6. Regular MEMBER or GUEST with LISTENER role/stagePosition stays receive-only.
     grants = { canPublish: false, canSubscribe: true, canPublishData: false };
   }
 

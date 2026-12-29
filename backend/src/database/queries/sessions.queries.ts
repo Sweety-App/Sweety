@@ -1092,38 +1092,40 @@ export async function joinVoiceSession(
       if (existingPart.rows[0]) {
         const prev = existingPart.rows[0];
 
+        const isSessionOwner = sess.host_user_id === userId;
+        const spaceOwnerTargetMgmt: SessionManagementRole = isSpaceOwner ? 'OWNER' : 'ADMIN';
+        const seated = await client.query(
+          `SELECT 1 FROM session_seats WHERE session_id = $1 AND occupant_user_id = $2 LIMIT 1`,
+          [sessionId, userId],
+        );
+
         participantIdentity = prev.livekit_identity;
-        assignedManagementRole =
-          isSpaceOwner
-            ? 'HOST'
-            : (prev.management_role ??
-              (prev.role === 'HOST' || prev.role === 'CO_HOST' || prev.role === 'MODERATOR'
-                ? prev.role
-                : 'MEMBER'));
-        assignedStagePosition =
-          isSpaceOwner
-            ? 'SPEAKER'
-            : (prev.stage_position ?? (prev.role === 'LISTENER' ? 'LISTENER' : 'SPEAKER'));
-        assignedRole = isSpaceOwner ? 'HOST' : prev.role;
+        assignedManagementRole = isSpaceOwner
+          ? spaceOwnerTargetMgmt
+          : spaceMember.role === 'ADMIN'
+            ? 'ADMIN'
+            : 'MEMBER';
+        assignedStagePosition = seated.rowCount ? 'SPEAKER' : 'LISTENER';
+        assignedRole = seated.rowCount ? 'SPEAKER' : 'LISTENER';
 
         if (
           isSpaceOwner &&
-          (prev.role !== 'HOST' ||
-            prev.management_role !== 'HOST' ||
-            prev.stage_position !== 'SPEAKER')
+          (prev.role !== assignedRole ||
+            prev.management_role !== spaceOwnerTargetMgmt ||
+            prev.stage_position !== assignedStagePosition)
         ) {
           await client.query(
             `UPDATE session_participants
-             SET role = 'HOST', management_role = 'HOST', stage_position = 'SPEAKER', updated_at = now()
+             SET role = $2, management_role = $3, stage_position = 'SPEAKER', updated_at = now()
              WHERE id = $1`,
-            [prev.id],
+            [prev.id, assignedRole, spaceOwnerTargetMgmt],
           );
         }
 
         // Auto-seat HOST or CO_HOST entering from PENDING/DISCONNECTED if unseated and a seat is open.
         if (
           prevStatus !== 'JOINED' &&
-          (assignedManagementRole === 'HOST' || assignedManagementRole === 'CO_HOST')
+          isSessionOwner
         ) {
           const existingSeat = await client.query<{ id: string }>(
             `SELECT id
@@ -1150,6 +1152,12 @@ export async function joinVoiceSession(
                  SET occupant_user_id = $2, occupant_participant_id = $3, assigned_at = now(), updated_at = now()
                  WHERE id = $1`,
                 [freeSeat.rows[0].id, userId, prev.id],
+              );
+              await client.query(
+                `UPDATE session_participants
+                 SET role = 'SPEAKER', stage_position = 'SPEAKER', is_muted = FALSE, updated_at = now()
+                 WHERE id = $1`,
+                [prev.id],
               );
               const ver = await bumpSessionVersionTx(client, sessionId);
               const occupant = await fetchSeatOccupantProfileTx(client, {
@@ -1226,13 +1234,16 @@ export async function joinVoiceSession(
       }
 
       // 6. Assign management authority and check ordinary speaker-seat availability.
-      const isHostJoiner = sess.host_user_id === userId || isSpaceOwner;
-      assignedManagementRole = isHostJoiner ? 'HOST' : 'MEMBER';
-      assignedRole = isHostJoiner ? 'HOST' : 'LISTENER';
+      // Only the session creator (started_by_user_id / host_user_id) may hold HOST in PostgreSQL;
+      // a Space OWNER joining an Admin-started session receives CO_HOST + SPEAKER while keeping spaceRole='OWNER'.
+      const isSessionOwner = sess.host_user_id === userId;
+      const isPrivilegedOwnerJoiner = isSessionOwner;
+      assignedManagementRole = isSpaceOwner ? 'OWNER' : spaceMember.role === 'ADMIN' ? 'ADMIN' : 'MEMBER';
+      assignedRole = 'LISTENER';
       participantIdentity = generateOpaqueParticipantIdentity();
 
       let claimedSeat: { id: string; seat_number: number } | null = null;
-      if (isHostJoiner) {
+      if (isPrivilegedOwnerJoiner) {
         const freeSeat = await client.query<{ id: string; seat_number: number }>(
           `SELECT id, seat_number
            FROM session_seats
@@ -1248,10 +1259,9 @@ export async function joinVoiceSession(
         claimedSeat = freeSeat.rows[0] ?? null;
       }
 
-      // Seating and roles are strictly independent: HOST retains HOST/SPEAKER permissions
-      // even if all seats are occupied; regular joiners enter as unseated LISTENER.
-      assignedStagePosition = isHostJoiner ? 'SPEAKER' : 'LISTENER';
-      const initialMuted = !isHostJoiner;
+      assignedStagePosition = claimedSeat ? 'SPEAKER' : 'LISTENER';
+      assignedRole = claimedSeat ? 'SPEAKER' : 'LISTENER';
+      const initialMuted = !claimedSeat;
 
       // 7. Insert new participant.
       const partRes = await client.query<{ id: string }>(
@@ -4272,6 +4282,13 @@ export async function claimSessionSeatTx(
          WHERE id = $1`,
         [targetSeat.id, input.userId, part.id],
       );
+      await client.query(
+        `UPDATE session_participants
+         SET role = 'SPEAKER', stage_position = 'SPEAKER', is_muted = FALSE,
+             role_updated_at = now(), updated_at = now()
+         WHERE id = $1`,
+        [part.id],
+      );
 
       const version = await bumpSessionVersionTx(client, input.sessionId);
       const timestamp = new Date().toISOString();
@@ -4482,6 +4499,13 @@ export async function switchSessionSeatTx(
          WHERE id = $1`,
         [targetSeat.id, input.userId, part.id],
       );
+      await client.query(
+        `UPDATE session_participants
+         SET role = 'SPEAKER', stage_position = 'SPEAKER', is_muted = FALSE,
+             role_updated_at = now(), updated_at = now()
+         WHERE id = $1`,
+        [part.id],
+      );
 
       const version = await bumpSessionVersionTx(client, input.sessionId);
       const timestamp = new Date().toISOString();
@@ -4620,6 +4644,13 @@ export async function leaveMySeatTx(
            updated_at = now()
        WHERE id = $1`,
       [currentSeat.id],
+    );
+    await client.query(
+      `UPDATE session_participants
+       SET role = 'LISTENER', stage_position = 'LISTENER', is_muted = TRUE,
+           role_updated_at = now(), updated_at = now()
+       WHERE id = $1`,
+      [partRes.rows[0].id],
     );
 
     const version = await bumpSessionVersionTx(client, input.sessionId);

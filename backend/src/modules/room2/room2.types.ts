@@ -32,8 +32,8 @@ export const ACTIVE_SESSION_STATUSES: readonly VoiceSessionStatus[] = [
 export const SESSION_ROLES = ['HOST', 'CO_HOST', 'MODERATOR', 'SPEAKER', 'LISTENER'] as const;
 export type VoiceSessionRole = (typeof SESSION_ROLES)[number];
 
-export const SESSION_MANAGEMENT_ROLES = ['HOST', 'CO_HOST', 'MODERATOR', 'MEMBER'] as const;
-export type SessionManagementRole = (typeof SESSION_MANAGEMENT_ROLES)[number];
+export const SESSION_MANAGEMENT_ROLES = ['OWNER', 'ADMIN', 'MEMBER'] as const;
+export type SessionManagementRole = (typeof SESSION_MANAGEMENT_ROLES)[number] | 'HOST' | 'CO_HOST' | 'MODERATOR';
 
 export const SESSION_STAGE_POSITIONS = ['SPEAKER', 'LISTENER'] as const;
 export type SessionStagePosition = (typeof SESSION_STAGE_POSITIONS)[number];

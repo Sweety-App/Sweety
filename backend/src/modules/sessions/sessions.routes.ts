@@ -59,7 +59,7 @@ const leaveSessionBodySchema = z
 
 const changeSessionRoleBodySchema = z
   .object({
-    role: z.enum(SESSION_ROLES),
+    role: z.enum(['LISTENER', 'SPEAKER']),
   })
   .strict();
 
@@ -501,14 +501,12 @@ export function registerSessionRoutes(
     { preHandler: requireUserAuth },
     async (request) => {
       const { sessionId, userId } = sessionUserParamSchema.parse(request.params);
-      const body = changeSessionRoleBodySchema.parse(request.body);
-      const updated = await sessionsService.changeParticipantRole({
-        sessionId,
-        actorUserId: request.authUser!.userId,
-        targetUserId: userId,
-        nextRole: body.role,
-      });
-      return okResponse('Participant session role updated.', updated);
+      changeSessionRoleBodySchema.parse(request.body);
+      throw new AppError(
+        409,
+        'ROLE_FOLLOWS_SEAT',
+        'Session participation role is determined by seat occupancy. Use the seat endpoints to change it.',
+      );
     },
   );
 
