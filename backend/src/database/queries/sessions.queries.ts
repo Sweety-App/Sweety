@@ -182,25 +182,34 @@ async function enqueueParticipantPermissionSyncTx(
     input.userId,
   );
 
-  if (member.isBanned || !member.role) {
+  // Public session guests are allowed.
+  // Space-banned users are still rejected.
+  if (member.isBanned) {
     throw new AppError(
       403,
-      'SPACE_MEMBERSHIP_REQUIRED',
-      'You must be an active Space member to change your session participation.',
+      'SPACE_BANNED',
+      'You are banned from this Space and cannot participate in its sessions.',
     );
   }
+
   await enqueueRoom2OutboxTx(client, {
-    aggregateType: 'SESSION', aggregateId: input.sessionId, spaceId: input.spaceId,
-    sessionId: input.sessionId, eventType: 'livekit.update_participant',
-    targetUserId: input.userId, targetIdentity: input.identity,
+    aggregateType: 'SESSION',
+    aggregateId: input.sessionId,
+    spaceId: input.spaceId,
+    sessionId: input.sessionId,
+    eventType: 'livekit.update_participant',
+    targetUserId: input.userId,
+    targetIdentity: input.identity,
     payload: {
-      livekitRoomName: input.livekitRoomName, identity: input.identity,
-      role: input.role, managementRole: input.managementRole,
-      spaceRole: member.role, stagePosition: input.stagePosition,
+      livekitRoomName: input.livekitRoomName,
+      identity: input.identity,
+      role: input.role,
+      managementRole: input.managementRole,
+      spaceRole: member.role ?? null,
+      stagePosition: input.stagePosition,
     },
   });
 }
-
 const VALID_TRANSITIONS: Record<VoiceSessionStatus, readonly VoiceSessionStatus[]> = {
   CREATED: ['OPEN', 'LIVE', 'EMPTY', 'SUSPENDED', 'CLOSED'],
   OPEN: ['LIVE', 'EMPTY', 'SUSPENDED', 'CLOSED'],
