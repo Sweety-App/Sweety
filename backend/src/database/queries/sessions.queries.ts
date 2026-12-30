@@ -4566,10 +4566,10 @@ export async function claimSessionSeatTx(
       const occupant = await fetchSeatOccupantProfileTx(client, {
         spaceId: sess.space_id,
         userId: input.userId,
-        role: part.role,
+        role: 'SPEAKER',
         managementRole: mgmt,
-        stagePosition: stage,
-        isMuted: part.is_muted,
+        stagePosition: 'SPEAKER',
+        isMuted: false,
       });
 
       if (existingSeat) {
