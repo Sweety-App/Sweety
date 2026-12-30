@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { resolveAvatarId } from '../../types/contracts.js';
 import { AppError } from '../../utils/errors.js';
 import {
@@ -31,8 +31,24 @@ export interface MomentPostItem {
   category: string;
   spaceId: string | null;
   likesCount: number;
+  commentsCount: number;
   isLikedByMe: boolean;
   visibility: 'PUBLIC' | 'FRIENDS';
+  createdAt: string;
+}
+
+export interface MomentCommentItem {
+  id: string;
+  momentId: string;
+  author: {
+    id: string;
+    publicProfileId?: string;
+    username: string;
+    displayName: string;
+    avatarId: string;
+  };
+  body: string;
+  canDelete: boolean;
   createdAt: string;
 }
 
@@ -237,18 +253,62 @@ export async function createMoment(
   },
 ): Promise<MomentPostItem> {
   return withTransaction(pool, async (client) => {
+    if (input.spaceId) {
+      const spRes = await client.query<{
+        id: string;
+        status: string;
+        visibility: string;
+        owner_user_id: string;
+        member_role: string | null;
+        member_status: string | null;
+        ban_is_permanent: boolean | null;
+        ban_expires_at: Date | null;
+      }>(
+        `SELECT s.id, s.status, s.visibility, s.owner_user_id,
+                sm.role AS member_role, sm.status AS member_status,
+                sm.ban_is_permanent, sm.ban_expires_at
+         FROM spaces s
+         LEFT JOIN LATERAL (
+           SELECT role, status, ban_is_permanent, ban_expires_at
+           FROM space_members
+           WHERE space_id = s.id AND user_id = $2
+           ORDER BY (status = 'ACTIVE') DESC, updated_at DESC
+           LIMIT 1
+         ) sm ON TRUE
+         WHERE s.id = $1`,
+        [input.spaceId, input.authorUserId],
+      );
+      const sp = spRes.rows[0];
+      if (!sp) {
+        throw new AppError(404, 'SPACE_NOT_FOUND', 'Space not found.');
+      }
+      if (sp.status !== 'ACTIVE') {
+        throw new AppError(409, 'SPACE_NOT_ACTIVE', 'Cannot link a Moment to an inactive Space.');
+      }
+      const isActivelyBanned =
+        sp.member_status === 'BANNED' &&
+        (Boolean(sp.ban_is_permanent) || !sp.ban_expires_at || sp.ban_expires_at.getTime() > Date.now());
+      if (isActivelyBanned) {
+        throw new AppError(403, 'SPACE_BANNED', 'You are blocked from this Space.');
+      }
+      if (sp.visibility !== 'PUBLIC' && sp.owner_user_id !== input.authorUserId && sp.member_status !== 'ACTIVE') {
+        throw new AppError(403, 'PRIVATE_SPACE_FORBIDDEN', 'Join the Space before sharing Moments to it.');
+      }
+    }
+
     const ins = await client.query<{
       id: string;
       body: string;
       category: string;
       space_id: string | null;
       likes_count: number;
+      comments_count: number;
       visibility: 'PUBLIC' | 'FRIENDS';
       created_at: Date;
     }>(
       `INSERT INTO moments (author_user_id, body, category, space_id, visibility)
        VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, body, category, space_id, likes_count, visibility, created_at`,
+       RETURNING id, body, category, space_id, likes_count, comments_count, visibility, created_at`,
       [
         input.authorUserId,
         input.body.trim(),
@@ -289,11 +349,117 @@ export async function createMoment(
       category: row.category,
       spaceId: row.space_id,
       likesCount: row.likes_count,
+      commentsCount: row.comments_count,
       isLikedByMe: false,
       visibility: row.visibility,
       createdAt: row.created_at.toISOString(),
     };
   });
+}
+
+async function assertAccessibleMoment(
+  db: SqlExecutor | PoolClient,
+  momentId: string,
+  viewerUserId: string,
+  forUpdate = false,
+): Promise<{
+  id: string;
+  author_user_id: string;
+  visibility: 'PUBLIC' | 'FRIENDS';
+  likes_count: number;
+  comments_count: number;
+  body: string;
+  category: string;
+  space_id: string | null;
+  created_at: Date;
+}> {
+  const lockSql = forUpdate ? 'FOR UPDATE OF m' : '';
+  const mRes = await query<{
+    id: string;
+    author_user_id: string;
+    visibility: 'PUBLIC' | 'FRIENDS';
+    likes_count: number;
+    comments_count: number;
+    body: string;
+    category: string;
+    space_id: string | null;
+    created_at: Date;
+    author_status: string;
+    is_blocked: boolean;
+    is_friend: boolean;
+  }>(
+    db,
+    `SELECT
+       m.id, m.author_user_id, m.visibility, m.likes_count, m.comments_count,
+       m.body, m.category, m.space_id, m.created_at,
+       u.status AS author_status,
+       EXISTS (
+         SELECT 1 FROM user_blocks b
+         WHERE (b.blocker_user_id = $2 AND b.blocked_user_id = m.author_user_id)
+            OR (b.blocker_user_id = m.author_user_id AND b.blocked_user_id = $2)
+       ) AS is_blocked,
+       EXISTS (
+         SELECT 1 FROM friendships f
+         WHERE f.user_low_id = LEAST($2::UUID, m.author_user_id)
+           AND f.user_high_id = GREATEST($2::UUID, m.author_user_id)
+       ) AS is_friend
+     FROM moments m
+     JOIN users u ON u.id = m.author_user_id
+     WHERE m.id = $1 AND m.status = 'active'
+     ${lockSql}`,
+    [momentId, viewerUserId],
+  );
+  const moment = mRes.rows[0];
+  if (!moment || moment.author_status !== 'active') {
+    throw new AppError(404, 'MOMENT_NOT_FOUND', 'Moment not found.');
+  }
+  if (moment.is_blocked) {
+    throw new AppError(403, 'USER_BLOCKED', 'Cannot interact with this post.');
+  }
+  if (moment.visibility === 'FRIENDS' && moment.author_user_id !== viewerUserId && !moment.is_friend) {
+    throw new AppError(403, 'MOMENT_FORBIDDEN', 'Only friends can access this Moment.');
+  }
+  return moment;
+}
+
+export async function getMomentById(
+  db: SqlExecutor,
+  momentId: string,
+  viewerUserId: string,
+): Promise<MomentPostItem> {
+  const m = await assertAccessibleMoment(db, momentId, viewerUserId, false);
+  const authorRes = await query<{
+    username: string | null;
+    display_name: string;
+    avatar_id: string | null;
+    is_liked: boolean;
+  }>(
+    db,
+    `SELECT u.username, up.display_name, up.avatar_id,
+            EXISTS (SELECT 1 FROM moment_likes ml WHERE ml.moment_id = $1 AND ml.user_id = $3) AS is_liked
+     FROM users u
+     JOIN user_profiles up ON up.user_id = u.id
+     WHERE u.id = $2`,
+    [momentId, m.author_user_id, viewerUserId],
+  );
+  const a = authorRes.rows[0]!;
+  return {
+    id: m.id,
+    author: {
+      id: m.author_user_id,
+      username: a.username ?? '',
+      displayName: a.display_name,
+      avatarId: resolveAvatarId(a.avatar_id),
+    },
+    body: m.body,
+    category: m.category,
+    spaceId: m.space_id,
+    likesCount: m.likes_count,
+    commentsCount: m.comments_count,
+    isLikedByMe: Boolean(a.is_liked),
+    visibility: m.visibility,
+    createdAt: m.created_at.toISOString(),
+  };
 }
 
 export async function listMoments(
@@ -315,6 +481,7 @@ export async function listMoments(
     category: string;
     space_id: string | null;
     likes_count: number;
+    comments_count: number;
     is_liked: boolean;
     visibility: 'PUBLIC' | 'FRIENDS';
     created_at: Date;
@@ -322,7 +489,7 @@ export async function listMoments(
     db,
     `SELECT
        m.id, m.author_user_id AS author_id, u.username, up.display_name, up.avatar_id,
-       m.body, m.category, m.space_id, m.likes_count, m.visibility, m.created_at,
+       m.body, m.category, m.space_id, m.likes_count, m.comments_count, m.visibility, m.created_at,
        EXISTS (SELECT 1 FROM moment_likes ml WHERE ml.moment_id = m.id AND ml.user_id = $1) AS is_liked
      FROM moments m
      JOIN users u ON u.id = m.author_user_id
@@ -379,6 +546,7 @@ export async function listMoments(
       category: r.category,
       spaceId: r.space_id,
       likesCount: r.likes_count,
+      commentsCount: r.comments_count,
       isLikedByMe: Boolean(r.is_liked),
       visibility: r.visibility,
       createdAt: r.created_at.toISOString(),
@@ -393,32 +561,7 @@ export async function likeMoment(
   userId: string,
 ): Promise<{ liked: boolean; likesCount: number }> {
   return withTransaction(pool, async (client) => {
-    const mRes = await client.query<{
-      id: string;
-      author_user_id: string;
-      visibility: string;
-      likes_count: number;
-    }>(
-      `SELECT id, author_user_id, visibility, likes_count
-       FROM moments
-       WHERE id = $1 AND status = 'active'
-       FOR UPDATE`,
-      [momentId],
-    );
-    const moment = mRes.rows[0];
-    if (!moment) throw new AppError(404, 'MOMENT_NOT_FOUND', 'Moment not found.');
-
-    const blockRes = await client.query<{ blocked: boolean }>(
-      `SELECT EXISTS (
-         SELECT 1 FROM user_blocks
-         WHERE (blocker_user_id = $1 AND blocked_user_id = $2)
-            OR (blocker_user_id = $2 AND blocked_user_id = $1)
-       ) AS blocked`,
-      [userId, moment.author_user_id],
-    );
-    if (blockRes.rows[0]?.blocked) {
-      throw new AppError(403, 'USER_BLOCKED', 'Cannot interact with this post.');
-    }
+    const moment = await assertAccessibleMoment(client, momentId, userId, true);
 
     const ins = await client.query<{ moment_id: string }>(
       `INSERT INTO moment_likes (moment_id, user_id)
@@ -472,6 +615,7 @@ export async function unlikeMoment(
   userId: string,
 ): Promise<{ liked: boolean; likesCount: number }> {
   return withTransaction(pool, async (client) => {
+    const moment = await assertAccessibleMoment(client, momentId, userId, true);
     const del = await client.query<{ moment_id: string }>(
       `DELETE FROM moment_likes WHERE moment_id = $1 AND user_id = $2 RETURNING moment_id`,
       [momentId, userId],
@@ -484,8 +628,245 @@ export async function unlikeMoment(
       );
       return { liked: false, likesCount: upd.rows[0]?.likes_count ?? 0 };
     }
-    const cur = await client.query<{ likes_count: number }>(`SELECT likes_count FROM moments WHERE id = $1`, [momentId]);
-    return { liked: false, likesCount: cur.rows[0]?.likes_count ?? 0 };
+    return { liked: false, likesCount: moment.likes_count };
+  });
+}
+
+export async function deleteMoment(
+  pool: Pool,
+  momentId: string,
+  actorUserId: string,
+): Promise<{ deleted: true; momentId: string }> {
+  return withTransaction(pool, async (client) => {
+    const mRes = await client.query<{ id: string; author_user_id: string }>(
+      `SELECT id, author_user_id
+       FROM moments
+       WHERE id = $1 AND status = 'active'
+       FOR UPDATE`,
+      [momentId],
+    );
+    const moment = mRes.rows[0];
+    if (!moment) {
+      throw new AppError(404, 'MOMENT_NOT_FOUND', 'Moment not found.');
+    }
+
+    if (moment.author_user_id !== actorUserId && !(await isPlatformStaffUser(client, actorUserId))) {
+      throw new AppError(403, 'FORBIDDEN', 'You cannot delete this Moment.');
+    }
+
+    await client.query(
+      `UPDATE moments SET status = 'deleted', updated_at = now() WHERE id = $1`,
+      [momentId],
+    );
+    return { deleted: true, momentId };
+  });
+}
+
+async function isPlatformStaffUser(db: SqlExecutor, userId: string): Promise<boolean> {
+  const res = await query<{ role: string }>(db, `SELECT role FROM users WHERE id = $1`, [userId]);
+  const role = res.rows[0]?.role ?? 'user';
+  return role === 'admin' || role === 'moderator';
+}
+
+export async function listMomentComments(
+  db: SqlExecutor,
+  momentId: string,
+  viewerUserId: string,
+  options: { cursor?: string | null; limit?: number } = {},
+): Promise<{ comments: MomentCommentItem[]; nextCursor: string | null }> {
+  const moment = await assertAccessibleMoment(db, momentId, viewerUserId, false);
+  const isStaff = await isPlatformStaffUser(db, viewerUserId);
+
+  const limit = Math.min(Math.max(options.limit ?? 20, 1), 50);
+  const cursor = decodeCursor(options.cursor);
+
+  const res = await query<{
+    id: string;
+    moment_id: string;
+    author_user_id: string;
+    public_profile_id: string | null;
+    username: string | null;
+    display_name: string;
+    avatar_id: string | null;
+    body: string;
+    created_at: Date;
+  }>(
+    db,
+    `SELECT mc.id, mc.moment_id, mc.author_user_id, u.public_profile_id, u.username,
+            COALESCE(NULLIF(btrim(up.display_name), ''), u.username, 'User') AS display_name,
+            up.avatar_id, mc.body, mc.created_at
+     FROM moment_comments mc
+     JOIN users u ON u.id = mc.author_user_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     WHERE mc.moment_id = $1
+       AND mc.status = 'active'
+       AND u.status = 'active'
+       AND NOT EXISTS (
+         SELECT 1 FROM user_blocks b
+         WHERE (b.blocker_user_id = $2 AND b.blocked_user_id = mc.author_user_id)
+            OR (b.blocker_user_id = mc.author_user_id AND b.blocked_user_id = $2)
+       )
+       AND ($3::TIMESTAMPTZ IS NULL OR (mc.created_at, mc.id) < ($3::TIMESTAMPTZ, $4::UUID))
+     ORDER BY mc.created_at DESC, mc.id DESC
+     LIMIT $5`,
+    [momentId, viewerUserId, cursor?.ts ?? null, cursor?.id ?? null, limit + 1],
+  );
+
+  const hasMore = res.rows.length > limit;
+  const slice = hasMore ? res.rows.slice(0, limit) : res.rows;
+  const last = slice.at(-1);
+
+  return {
+    comments: slice.map((r) => ({
+      id: r.id,
+      momentId: r.moment_id,
+      author: {
+        id: r.author_user_id,
+        ...(r.public_profile_id ? { publicProfileId: r.public_profile_id } : {}),
+        username: r.username ?? '',
+        displayName: r.display_name,
+        avatarId: resolveAvatarId(r.avatar_id),
+      },
+      body: r.body,
+      canDelete: r.author_user_id === viewerUserId || moment.author_user_id === viewerUserId || isStaff,
+      createdAt: r.created_at.toISOString(),
+    })),
+    nextCursor: hasMore && last ? encodeCursor({ ts: last.created_at.toISOString(), id: last.id }) : null,
+  };
+}
+
+export async function createMomentComment(
+  pool: Pool,
+  input: { momentId: string; authorUserId: string; body: string },
+): Promise<{ comment: MomentCommentItem; commentsCount: number }> {
+  const trimmedBody = input.body.trim();
+  if (!trimmedBody || trimmedBody.length > 300) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Comment must be between 1 and 300 characters.');
+  }
+
+  return withTransaction(pool, async (client) => {
+    const moment = await assertAccessibleMoment(client, input.momentId, input.authorUserId, true);
+
+    const ins = await client.query<{ id: string; created_at: Date }>(
+      `INSERT INTO moment_comments (moment_id, author_user_id, body)
+       VALUES ($1, $2, $3)
+       RETURNING id, created_at`,
+      [input.momentId, input.authorUserId, trimmedBody],
+    );
+    const commentRow = ins.rows[0]!;
+
+    const upd = await client.query<{ comments_count: number }>(
+      `UPDATE moments
+       SET comments_count = comments_count + 1, updated_at = now()
+       WHERE id = $1
+       RETURNING comments_count`,
+      [input.momentId],
+    );
+    const commentsCount = upd.rows[0]!.comments_count;
+
+    const authorRes = await client.query<{
+      public_profile_id: string | null;
+      username: string | null;
+      display_name: string;
+      avatar_id: string | null;
+    }>(
+      `SELECT u.public_profile_id, u.username,
+              COALESCE(NULLIF(btrim(up.display_name), ''), u.username, 'User') AS display_name,
+              up.avatar_id
+       FROM users u
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       WHERE u.id = $1`,
+      [input.authorUserId],
+    );
+    const author = authorRes.rows[0]!;
+
+    if (moment.author_user_id !== input.authorUserId) {
+      await client.query(
+        `INSERT INTO notifications (user_id, type, title, body, target_route)
+         VALUES ($1, 'moment_comment', 'New Moment Comment', $2, '/moments')`,
+        [moment.author_user_id, `${author.display_name} commented on your moment.`],
+      );
+    }
+
+    return {
+      commentsCount,
+      comment: {
+        id: commentRow.id,
+        momentId: input.momentId,
+        author: {
+          id: input.authorUserId,
+          ...(author.public_profile_id ? { publicProfileId: author.public_profile_id } : {}),
+          username: author.username ?? '',
+          displayName: author.display_name,
+          avatarId: resolveAvatarId(author.avatar_id),
+        },
+        body: trimmedBody,
+        canDelete: true,
+        createdAt: commentRow.created_at.toISOString(),
+      },
+    };
+  });
+}
+
+export async function deleteMomentComment(
+  pool: Pool,
+  input: { momentId: string; commentId: string; actorUserId: string },
+): Promise<{ deleted: true; commentId: string; commentsCount: number }> {
+  return withTransaction(pool, async (client) => {
+    const rowRes = await client.query<{
+      id: string;
+      comment_author_id: string;
+      moment_author_id: string;
+      moment_status: string;
+      comment_status: string;
+      comments_count: number;
+    }>(
+      `SELECT mc.id,
+              mc.author_user_id AS comment_author_id,
+              m.author_user_id AS moment_author_id,
+              m.status AS moment_status,
+              mc.status AS comment_status,
+              m.comments_count
+       FROM moment_comments mc
+       JOIN moments m ON m.id = mc.moment_id
+       WHERE mc.id = $1 AND mc.moment_id = $2
+       FOR UPDATE OF mc, m`,
+      [input.commentId, input.momentId],
+    );
+    const row = rowRes.rows[0];
+    if (!row || row.moment_status !== 'active' || row.comment_status !== 'active') {
+      throw new AppError(404, 'COMMENT_NOT_FOUND', 'Comment not found.');
+    }
+
+    const isStaff = await isPlatformStaffUser(client, input.actorUserId);
+
+    if (
+      row.comment_author_id !== input.actorUserId &&
+      row.moment_author_id !== input.actorUserId &&
+      !isStaff
+    ) {
+      throw new AppError(403, 'FORBIDDEN', 'You do not have permission to delete this comment.');
+    }
+
+    await client.query(
+      `UPDATE moment_comments
+       SET status = 'deleted', deleted_at = now(), deleted_by_user_id = $2, updated_at = now()
+       WHERE id = $1`,
+      [input.commentId, input.actorUserId],
+    );
+    const upd = await client.query<{ comments_count: number }>(
+      `UPDATE moments
+       SET comments_count = GREATEST(0, comments_count - 1), updated_at = now()
+       WHERE id = $1
+       RETURNING comments_count`,
+      [input.momentId],
+    );
+
+    return {
+      deleted: true,
+      commentId: input.commentId,
+      commentsCount: upd.rows[0]?.comments_count ?? Math.max(0, row.comments_count - 1),
+    };
   });
 }
 

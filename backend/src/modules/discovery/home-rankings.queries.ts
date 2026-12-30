@@ -73,18 +73,7 @@ export async function listUnifiedLiveRooms(
   const params: unknown[] = [viewerUserId, limit + 1];
   const conditions: string[] = [
     `s.status = 'ACTIVE'`,
-    `vs.status = 'LIVE'`,
-    `EXISTS (
-       SELECT 1 FROM session_participants manager
-       LEFT JOIN space_members manager_member
-         ON manager_member.space_id = manager.space_id
-        AND manager_member.user_id = manager.user_id AND manager_member.status = 'ACTIVE'
-       WHERE manager.session_id = vs.id AND manager.left_at IS NULL
-         AND manager.status IN ('JOINED', 'DISCONNECTED')
-         AND ((manager.status = 'JOINED' AND manager.last_seen_at > now() - interval '90 seconds')
-           OR (manager.status = 'DISCONNECTED' AND manager.reconnect_grace_expires_at > now()))
-         AND (manager.user_id = s.owner_user_id OR manager_member.role = 'ADMIN')
-     )`,
+    `vs.status IN ('CREATED', 'OPEN', 'LIVE', 'EMPTY')`,
     `ou.status = 'active'`,
     `hu.status = 'active'`,
     `(
@@ -255,11 +244,11 @@ export async function listUnifiedLiveRooms(
       },
       gameSession: r.game_session_id
         ? {
-            id: r.game_session_id,
-            gameCode: r.game_code!,
-            gameName: r.game_name ?? r.game_code!,
-            status: r.game_status ?? 'ACTIVE',
-          }
+          id: r.game_session_id,
+          gameCode: r.game_code!,
+          gameName: r.game_name ?? r.game_code!,
+          status: r.game_status ?? 'ACTIVE',
+        }
         : null,
       startedAt: r.started_at ? r.started_at.toISOString() : null,
       lastActivityAt: r.last_activity_at.toISOString(),
@@ -408,7 +397,7 @@ export async function listUserRankings(
   };
 
   if (redis && redis.enabled && redis.isReady() && cacheKey) {
-    await redis.setEx(cacheKey, JSON.stringify(payload), 60).catch(() => {});
+    await redis.setEx(cacheKey, JSON.stringify(payload), 60).catch(() => { });
   }
   return payload;
 }
@@ -421,13 +410,32 @@ export async function listRoomRankings(
   redis?: RedisProvider,
 ): Promise<{ period: RankingPeriod; rankings: RankedRoomItem[] }> {
   const safeLimit = Math.min(Math.max(limit, 1), 50);
+  const bannedSpacesRes = await query<{ space_id: string }>(
+    db,
+    `SELECT space_id
+     FROM space_members
+     WHERE user_id = $1
+       AND status = 'BANNED'
+       AND (ban_is_permanent = TRUE OR ban_expires_at IS NULL OR ban_expires_at > now())`,
+    [viewerUserId],
+  );
+  const bannedSpaceIds = new Set(bannedSpacesRes.rows.map((r) => r.space_id));
+
   const cacheKey = redis ? `${redis.keyPrefix}:rankings:rooms:${period}:${safeLimit}` : null;
   if (redis && redis.enabled && redis.isReady() && cacheKey) {
     const cached = await redis.get(cacheKey).catch(() => null);
     if (cached) {
       try {
         const parsed = JSON.parse(cached) as { period: RankingPeriod; rankings: RankedRoomItem[] };
-        if (Array.isArray(parsed.rankings)) return parsed;
+        if (Array.isArray(parsed.rankings)) {
+          return {
+            period: parsed.period,
+            rankings:
+              bannedSpaceIds.size === 0
+                ? parsed.rankings
+                : parsed.rankings.filter((r) => !bannedSpaceIds.has(r.spaceId)),
+          };
+        }
       } catch {
         // Ignore stale cache
       }
@@ -473,18 +481,7 @@ export async function listRoomRankings(
      JOIN users ou ON ou.id = s.owner_user_id
      JOIN user_profiles oup ON oup.user_id = ou.id
      LEFT JOIN space_gifts sg ON sg.space_id = s.id
-     LEFT JOIN voice_sessions vs ON vs.space_id = s.id AND vs.status = 'LIVE'
-       AND EXISTS (
-         SELECT 1 FROM session_participants manager
-         LEFT JOIN space_members manager_member
-           ON manager_member.space_id = manager.space_id
-          AND manager_member.user_id = manager.user_id AND manager_member.status = 'ACTIVE'
-         WHERE manager.session_id = vs.id AND manager.left_at IS NULL
-           AND manager.status IN ('JOINED', 'DISCONNECTED')
-           AND ((manager.status = 'JOINED' AND manager.last_seen_at > now() - interval '90 seconds')
-             OR (manager.status = 'DISCONNECTED' AND manager.reconnect_grace_expires_at > now()))
-           AND (manager.user_id = s.owner_user_id OR manager_member.role = 'ADMIN')
-       )
+     LEFT JOIN voice_sessions vs ON vs.space_id = s.id AND vs.status IN ('OPEN', 'LIVE', 'EMPTY')
      WHERE s.status = 'ACTIVE'
        AND s.visibility = 'PUBLIC'
        AND NOT EXISTS (
@@ -518,7 +515,13 @@ export async function listRoomRankings(
   };
 
   if (redis && redis.enabled && redis.isReady() && cacheKey) {
-    await redis.setEx(cacheKey, JSON.stringify(payload), 60).catch(() => {});
+    await redis.setEx(cacheKey, JSON.stringify(payload), 60).catch(() => { });
+  }
+  if (bannedSpaceIds.size > 0) {
+    return {
+      period: payload.period,
+      rankings: payload.rankings.filter((r) => !bannedSpaceIds.has(r.spaceId)),
+    };
   }
   return payload;
 }

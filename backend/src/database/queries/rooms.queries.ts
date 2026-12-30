@@ -148,6 +148,26 @@ async function queryLivePublicRooms(
           WHERE (b.blocker_user_id = $4 AND b.blocked_user_id = r.host_user_id)
              OR (b.blocker_user_id = r.host_user_id AND b.blocked_user_id = $4)
         )
+        AND NOT EXISTS (
+          SELECT 1 FROM room_bans rb
+          WHERE rb.room_id = r.id
+            AND rb.user_id = $4
+            AND rb.revoked_at IS NULL
+            AND (rb.expires_at IS NULL OR rb.expires_at > now())
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM spaces sp
+          JOIN space_members ban_sm ON ban_sm.space_id = sp.id
+          WHERE sp.legacy_room_id = r.id
+            AND ban_sm.user_id = $4
+            AND ban_sm.status = 'BANNED'
+            AND (
+              ban_sm.ban_is_permanent = TRUE
+              OR ban_sm.ban_expires_at IS NULL
+              OR ban_sm.ban_expires_at > now()
+            )
+        )
       GROUP BY r.id, h.id, hp.user_id
     )
     SELECT

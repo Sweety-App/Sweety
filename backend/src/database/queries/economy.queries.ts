@@ -498,9 +498,9 @@ export async function sendRoomGift(
           prev.request_payload_hash !== null
             ? prev.request_payload_hash === payloadDigest
             : prev.room_id === input.roomId &&
-              prev.recipient_user_id === input.recipientUserId &&
-              prev.gift_id === input.giftId &&
-              prev.quantity === input.quantity;
+            prev.recipient_user_id === input.recipientUserId &&
+            prev.gift_id === input.giftId &&
+            prev.quantity === input.quantity;
         if (!prevMatches) {
           throw new AppError(
             409,
@@ -952,7 +952,7 @@ export async function processPendingGiftOutboxEvents(
              available_at = now() + make_interval(secs => LEAST(60, $3 * 5))
          WHERE id = $1`,
         [row.id, nextStatus, nextAttempts, msg.slice(0, 500)],
-      ).catch(() => {});
+      ).catch(() => { });
     }
   }
 
@@ -1557,9 +1557,9 @@ export async function sendSessionGift(
           prev.request_payload_hash !== null
             ? prev.request_payload_hash === payloadDigest
             : prev.session_id === input.sessionId &&
-              prev.recipient_user_id === input.recipientUserId &&
-              prev.gift_id === input.giftId &&
-              prev.quantity === input.quantity;
+            prev.recipient_user_id === input.recipientUserId &&
+            prev.gift_id === input.giftId &&
+            prev.quantity === input.quantity;
         if (!prevMatches) {
           throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency key already used with another payload.');
         }
@@ -1790,8 +1790,8 @@ export async function sendSessionGift(
                 description, gift_transaction_id, idempotency_key, metadata)
              VALUES ($1, 'gift_received', 'completed', $2, $3, $4, $2, $5, $6, $7, $8::jsonb)`,
             [input.recipientUserId, recipientDiamonds, rw.coin_balance, rwNext,
-             `Creator reward from ${gift.name}`, giftTxRow.id, `gift-rcpt:${giftTxRow.id}`,
-             JSON.stringify({ sessionId: input.sessionId, commissionBps })],
+            `Creator reward from ${gift.name}`, giftTxRow.id, `gift-rcpt:${giftTxRow.id}`,
+            JSON.stringify({ sessionId: input.sessionId, commissionBps })],
           );
           await client.query(
             `UPDATE wallet_accounts SET coin_balance = $1, earned_diamonds = earned_diamonds + $2,

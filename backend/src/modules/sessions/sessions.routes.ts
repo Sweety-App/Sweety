@@ -105,14 +105,26 @@ const sessionPresenceStateBodySchema = z
 const removeParticipantBodySchema = z
   .object({
     reason: z.string().trim().max(300).optional(),
+    blockFromSpace: z.boolean().optional(),
+    permanentBlock: z.boolean().optional(),
   })
   .strict()
   .default({});
+
+const sessionChatMentionInputSchema = z
+  .object({
+    userId: z.string().uuid('Invalid mentioned user ID.'),
+    offset: z.number().int().min(0).max(ROOM_CHAT_MAX_LENGTH).optional(),
+    length: z.number().int().min(1).max(120).optional(),
+  })
+  .strict();
 
 const sendSessionChatBodySchema = z
   .object({
     body: z.string().trim().min(1).max(ROOM_CHAT_MAX_LENGTH),
     idempotencyKey: z.string().trim().min(8).max(128).optional(),
+    mentionedUserIds: z.array(z.string().uuid('Invalid mentioned user ID.')).max(20).optional(),
+    mentions: z.array(sessionChatMentionInputSchema).max(20).optional(),
   })
   .strict();
 
@@ -551,6 +563,8 @@ export function registerSessionRoutes(
         actorUserId: request.authUser!.userId,
         targetUserId: userId,
         reason: body.reason,
+        blockFromSpace: body.blockFromSpace,
+        permanentBlock: body.permanentBlock,
       });
       return okResponse('Participant removed from session.', removed);
     },
@@ -764,6 +778,8 @@ export function registerSessionRoutes(
         senderUserId: request.authUser!.userId,
         body: body.body,
         idempotencyKey: readIdempotencyHeader(request, body.idempotencyKey),
+        mentionedUserIds: body.mentionedUserIds,
+        mentions: body.mentions,
       });
       if (res.created) {
         return sendCreated(reply, 'Message sent.', { message: res.message });

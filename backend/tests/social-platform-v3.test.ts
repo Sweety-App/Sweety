@@ -81,7 +81,7 @@ describe('Tweo Complete Social Platform Transformation (Wallet, Tasks, Milestone
         port: TEST_PORT,
         persistent: false,
         initdbFlags: ['--encoding=UTF8', '--locale=C'],
-        onLog: () => {},
+        onLog: () => { },
       });
       await embeddedPg.initialise();
       await embeddedPg.start();
@@ -101,11 +101,11 @@ describe('Tweo Complete Social Platform Transformation (Wallet, Tasks, Milestone
   afterAll(async () => {
     if (pool) await pool.end();
     if (adminPool) {
-      await adminPool.query(`DROP DATABASE IF EXISTS ${testDbName}`).catch(() => {});
+      await adminPool.query(`DROP DATABASE IF EXISTS ${testDbName}`).catch(() => { });
       await adminPool.end();
     }
     if (embeddedPg) await embeddedPg.stop();
-    if (pgDataDir) await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => {});
+    if (pgDataDir) await fs.rm(pgDataDir, { recursive: true, force: true }).catch(() => { });
   }, 30_000);
 
   it('enforces real transactional diamond wallet totals, gift inventory separation, RTDN guard, and atomic room backgrounds', async () => {
@@ -727,6 +727,345 @@ describe('Tweo Complete Social Platform Transformation (Wallet, Tasks, Milestone
         (t) => t.code === 'take_mic_15m',
       );
       expect(micTask?.progress).toBeGreaterThanOrEqual(88);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('enforces seat-only speaker heartbeat validation, rejoin after LEFT, mute/background/leave cleanup, concurrency locking, and diagnostic errors', async () => {
+    const env = makeTestEnv();
+    const redis = createInMemoryRedisProvider();
+    const app = buildApp({
+      env,
+      pool,
+      checkReadiness: () => checkDbHealth(pool),
+      verifyFirebaseToken: verifyTestFirebaseToken,
+      redisProvider: redis,
+    });
+    await app.ready();
+
+    try {
+      const owner = await createCompletedUser(app, 'hb_owner', 'hbowner', 'Heartbeat Owner');
+      const adminUser = await createCompletedUser(app, 'hb_admin', 'hbadmin', 'Heartbeat Admin');
+      const rejoinUser = await createCompletedUser(app, 'hb_rejoin', 'hbrejoin', 'Rejoin Speaker');
+      const outsider = await createCompletedUser(app, 'hb_out', 'hbout', 'Outsider User');
+
+      const spaceRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/spaces',
+        headers: { authorization: `Bearer ${owner.accessToken}` },
+        payload: {
+          name: 'Heartbeat Matrix Space',
+          category: 'general',
+          spaceType: 'PUBLIC_PARTY',
+          visibility: 'PUBLIC',
+        },
+      });
+      expect(spaceRes.statusCode, spaceRes.body).toBe(201);
+      const spaceId = (spaceRes.json() as { data: { space: { id: string } } }).data.space.id;
+
+      // Join adminUser into space & promote to space ADMIN (while keeping seat independent)
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${spaceId}/join`,
+        headers: { authorization: `Bearer ${adminUser.accessToken}` },
+      });
+      const promoteRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/spaces/${spaceId}/members/${adminUser.userId}/role`,
+        headers: { authorization: `Bearer ${owner.accessToken}` },
+        payload: { role: 'ADMIN' },
+      });
+      expect(promoteRes.statusCode, promoteRes.body).toBe(200);
+
+      // Start session (owner gets seat 0)
+      const sessRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${spaceId}/sessions`,
+        headers: { authorization: `Bearer ${owner.accessToken}` },
+        payload: { title: 'Heartbeat Rules Session' },
+      });
+      expect(sessRes.statusCode, sessRes.body).toBe(201);
+      const sessionId = (sessRes.json() as { data: { session: { id: string } } }).data.session.id;
+
+      // 1. Non-participant -> 403 PARTICIPANT_NOT_FOUND
+      const missingRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+        headers: { authorization: `Bearer ${outsider.accessToken}` },
+        payload: {},
+      });
+      expect(missingRes.statusCode).toBe(403);
+      expect((missingRes.json() as { error: { code: string; message: string } }).error.code).toBe('PARTICIPANT_NOT_FOUND');
+
+      // 2. Unseated ADMIN joins as Listener -> 200 with deltaSeconds=0, skippedReason=SPEAKER_SEAT_NOT_OCCUPIED
+      const joinAdminRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/join`,
+        headers: { authorization: `Bearer ${adminUser.accessToken}` },
+        payload: {},
+      });
+      expect(joinAdminRes.statusCode, joinAdminRes.body).toBe(200);
+
+      const unseatedAdminHb = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+        headers: { authorization: `Bearer ${adminUser.accessToken}` },
+        payload: {},
+      });
+      expect(unseatedAdminHb.statusCode, unseatedAdminHb.body).toBe(200);
+      expect((unseatedAdminHb.json() as { data: { deltaSeconds: number; skippedReason?: string } }).data).toMatchObject({
+        deltaSeconds: 0,
+        skippedReason: 'SPEAKER_SEAT_NOT_OCCUPIED',
+      });
+
+      // 3. Seated ADMIN claims seat 1 -> accrues speaker time
+      const seatsRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/sessions/${sessionId}/seats`,
+        headers: { authorization: `Bearer ${owner.accessToken}` },
+      });
+      const seats = (seatsRes.json() as { data: { seats: Array<{ id: string; seatNumber: number }> } }).data.seats;
+      const seat1 = seats.find((s) => s.seatNumber === 1)!;
+      const seat2 = seats.find((s) => s.seatNumber === 2)!;
+
+      const adminClaimRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/seats/${seat1.id}/claim`,
+        headers: { authorization: `Bearer ${adminUser.accessToken}` },
+        payload: {},
+      });
+      expect(adminClaimRes.statusCode, adminClaimRes.body).toBe(200);
+
+      await pool.query(
+        `UPDATE speaker_time_segments
+         SET last_recorded_at = now() - interval '50 seconds'
+         WHERE session_id = $1 AND user_id = $2 AND status = 'active'`,
+        [sessionId, adminUser.userId],
+      );
+      const seatedAdminHb = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+        headers: { authorization: `Bearer ${adminUser.accessToken}` },
+        payload: {},
+      });
+      expect(seatedAdminHb.statusCode, seatedAdminHb.body).toBe(200);
+      expect((seatedAdminHb.json() as { data: { deltaSeconds: number } }).data.deltaSeconds).toBeGreaterThanOrEqual(48);
+
+      // 4. Leaving seat immediately closes active segment and blocks post-unseat rewards (for ADMIN and OWNER)
+      const adminLeaveSeatRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sessions/${sessionId}/seats/me`,
+        headers: { authorization: `Bearer ${adminUser.accessToken}` },
+      });
+      expect(adminLeaveSeatRes.statusCode, adminLeaveSeatRes.body).toBe(200);
+      const adminSegAfterLeaveSeat = await pool.query<{ status: string }>(
+        `SELECT status FROM speaker_time_segments WHERE session_id = $1 AND user_id = $2 AND status = 'active'`,
+        [sessionId, adminUser.userId],
+      );
+      expect(adminSegAfterLeaveSeat.rowCount).toBe(0);
+
+      const postLeaveSeatAdminHb = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+        headers: { authorization: `Bearer ${adminUser.accessToken}` },
+        payload: {},
+      });
+      expect(postLeaveSeatAdminHb.statusCode).toBe(200);
+      expect((postLeaveSeatAdminHb.json() as { data: { deltaSeconds: number; skippedReason?: string } }).data).toMatchObject({
+        deltaSeconds: 0,
+        skippedReason: 'SPEAKER_SEAT_NOT_OCCUPIED',
+      });
+
+      const ownerLeaveSeatRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/sessions/${sessionId}/seats/me`,
+        headers: { authorization: `Bearer ${owner.accessToken}` },
+      });
+      expect(ownerLeaveSeatRes.statusCode, ownerLeaveSeatRes.body).toBe(200);
+      const unseatedOwnerHb = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+        headers: { authorization: `Bearer ${owner.accessToken}` },
+        payload: {},
+      });
+      expect(unseatedOwnerHb.statusCode).toBe(200);
+      expect((unseatedOwnerHb.json() as { data: { deltaSeconds: number; skippedReason?: string } }).data).toMatchObject({
+        deltaSeconds: 0,
+        skippedReason: 'SPEAKER_SEAT_NOT_OCCUPIED',
+      });
+
+      // 5. Leave session (creates LEFT row) then rejoin same session & claim seat -> NO NOT_ACTIVE_SPEAKER bug!
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/spaces/${spaceId}/join`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+      });
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/join`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+        payload: {},
+      });
+      const leaveRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/leave`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+        payload: {},
+      });
+      expect(leaveRes.statusCode, leaveRes.body).toBe(200);
+
+      // While LEFT, heartbeat rejects cleanly with PARTICIPANT_NOT_JOINED
+      const whileLeftHb = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+        payload: {},
+      });
+      expect(whileLeftHb.statusCode).toBe(403);
+      expect((whileLeftHb.json() as { error: { code: string } }).error.code).toBe('PARTICIPANT_NOT_JOINED');
+
+      const rejoinRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/join`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+        payload: {},
+      });
+      expect(rejoinRes.statusCode, rejoinRes.body).toBe(200);
+
+      const claimSeat2Res = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/seats/${seat2.id}/claim`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+        payload: {},
+      });
+      expect(claimSeat2Res.statusCode, claimSeat2Res.body).toBe(200);
+
+      await pool.query(
+        `UPDATE speaker_time_segments
+         SET last_recorded_at = now() - interval '40 seconds'
+         WHERE session_id = $1 AND user_id = $2 AND status = 'active'`,
+        [sessionId, rejoinUser.userId],
+      );
+      const rejoinHb = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+        payload: {},
+      });
+      expect(rejoinHb.statusCode, rejoinHb.body).toBe(200);
+      expect((rejoinHb.json() as { data: { deltaSeconds: number } }).data.deltaSeconds).toBeGreaterThanOrEqual(38);
+
+      // 6. Mute speaker -> closes active segment & skippedReason = PARTICIPANT_MUTED
+      const muteRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/participants/${rejoinUser.userId}/mute`,
+        headers: { authorization: `Bearer ${owner.accessToken}` },
+        payload: {},
+      });
+      expect(muteRes.statusCode, muteRes.body).toBe(200);
+      const mutedHb = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+        payload: {},
+      });
+      expect(mutedHb.statusCode).toBe(200);
+      expect((mutedHb.json() as { data: { deltaSeconds: number; skippedReason?: string } }).data).toMatchObject({
+        deltaSeconds: 0,
+        skippedReason: 'PARTICIPANT_MUTED',
+      });
+
+      // 7. Unmute then background -> skippedReason = PARTICIPANT_BACKGROUNDED
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/participants/${rejoinUser.userId}/unmute`,
+        headers: { authorization: `Bearer ${owner.accessToken}` },
+        payload: {},
+      });
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/heartbeat`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+        payload: { isBackgrounded: true },
+      });
+      const bgHb = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+        payload: {},
+      });
+      expect(bgHb.statusCode).toBe(200);
+      expect((bgHb.json() as { data: { deltaSeconds: number; skippedReason?: string } }).data).toMatchObject({
+        deltaSeconds: 0,
+        skippedReason: 'PARTICIPANT_BACKGROUNDED',
+      });
+
+      // 8. Foreground again and fire concurrent duplicate heartbeats -> row lock prevents double counting
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/heartbeat`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+        payload: { isBackgrounded: false },
+      });
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/participants/${rejoinUser.userId}/unmute`,
+        headers: { authorization: `Bearer ${owner.accessToken}` },
+        payload: {},
+      });
+      await pool.query(
+        `UPDATE speaker_time_segments
+         SET last_recorded_at = now() - interval '35 seconds'
+         WHERE session_id = $1 AND user_id = $2 AND status = 'active'`,
+        [sessionId, rejoinUser.userId],
+      );
+      const [concA, concB] = await Promise.all([
+        app.inject({
+          method: 'POST',
+          url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+          headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+          payload: {},
+        }),
+        app.inject({
+          method: 'POST',
+          url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+          headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+          payload: {},
+        }),
+      ]);
+      expect(concA.statusCode, concA.body).toBe(200);
+      expect(concB.statusCode, concB.body).toBe(200);
+      const deltaA = (concA.json() as { data: { deltaSeconds: number } }).data.deltaSeconds;
+      const deltaB = (concB.json() as { data: { deltaSeconds: number } }).data.deltaSeconds;
+      expect(deltaA + deltaB).toBeGreaterThanOrEqual(33);
+      expect(deltaA + deltaB).toBeLessThanOrEqual(40);
+
+      // 9. Session ended -> 409 SESSION_NOT_OPEN and closes all active segments
+      const endRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/end`,
+        headers: { authorization: `Bearer ${owner.accessToken}` },
+        payload: {},
+      });
+      expect(endRes.statusCode, endRes.body).toBe(200);
+
+      const staleActiveAfterEnd = await pool.query(
+        `SELECT id FROM speaker_time_segments WHERE session_id = $1 AND status = 'active'`,
+        [sessionId],
+      );
+      expect(staleActiveAfterEnd.rowCount).toBe(0);
+
+      const closedHb = await app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/speaker-heartbeat`,
+        headers: { authorization: `Bearer ${rejoinUser.accessToken}` },
+        payload: {},
+      });
+      expect(closedHb.statusCode).toBe(409);
+      const closedJson = closedHb.json() as { error: { code: string; message: string } };
+      expect(closedJson.error.code).toBe('SESSION_NOT_OPEN');
+      expect(closedJson.error.message.toLowerCase()).not.toContain('select');
     } finally {
       await app.close();
     }

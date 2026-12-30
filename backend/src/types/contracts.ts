@@ -81,7 +81,7 @@ export function resolveAvatarId(value: unknown): AvatarId {
   return isValidAvatarId(value) ? value : DEFAULT_AVATAR_ID;
 }
 
-export const REPORT_TARGET_TYPES = ['user', 'room', 'room_message', 'dm_message'] as const;
+export const REPORT_TARGET_TYPES = ['user', 'room', 'room_message', 'dm_message', 'moment', 'moment_comment'] as const;
 export type ReportTargetType = (typeof REPORT_TARGET_TYPES)[number];
 
 export const REPORT_REASONS = [
@@ -838,6 +838,7 @@ export interface NotificationItem {
   | 'close_friend_level_up'
   | 'task_reward_ready'
   | 'moment_like'
+  | 'moment_comment'
   | 'new_follower';
   title: string;
   body: string;

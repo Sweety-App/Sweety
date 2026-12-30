@@ -16,9 +16,15 @@ import {
 } from './room-helpers.js';
 import {
   assertNotSpaceBanned,
+  blockUserFromSpaceTx,
   buildSpaceBanError,
   getSpaceMembershipRow,
 } from './spaces.queries.js';
+import {
+  emitSessionSystemChatMessageTx,
+  parseMessageMetadata,
+  type SessionMentionItem,
+} from './session-system-messages.js';
 import {
   bumpSessionVersionTx,
   enqueueRoom2OutboxTx,
@@ -750,6 +756,15 @@ export async function startVoiceSessionTx(
         sessionVersion: 1,
         metadata: { hostUserId: input.starterUserId },
       });
+      await emitSessionSystemChatMessageTx(client, {
+        spaceId: input.spaceId,
+        sessionId,
+        actorUserId: input.starterUserId,
+        subjectUserId: input.starterUserId,
+        template: 'joined',
+        idempotencyKey: `system:join:${sessionId}:${hostPartId}`,
+        version: 1,
+      });
 
       await enqueueRoom2OutboxTx(client, {
         aggregateType: 'SESSION',
@@ -1181,24 +1196,25 @@ export async function joinVoiceSession(
 
         const isSessionOwner = sess.host_user_id === userId;
         const seated = await client.query(
-          `SELECT 1 FROM session_seats WHERE session_id = $1 AND occupant_user_id = $2 LIMIT 1`,
+          `SELECT 1 FROM session_seats WHERE session_id = $1 AND occupant_user_id = $2 AND is_locked = FALSE LIMIT 1`,
           [sessionId, userId],
         );
 
         participantIdentity = prev.livekit_identity;
         assignedManagementRole = isSpaceOwner ? 'OWNER' : spaceMember.role === 'ADMIN' ? 'ADMIN' : 'MEMBER';
-        assignedStagePosition = seated.rowCount ? 'SPEAKER' : 'LISTENER';
-        assignedRole = seated.rowCount ? 'SPEAKER' : 'LISTENER';
+        assignedStagePosition = (seated.rowCount ?? 0) > 0 ? 'SPEAKER' : 'LISTENER';
+        assignedRole = (seated.rowCount ?? 0) > 0 ? 'SPEAKER' : 'LISTENER';
+        let finalMuted = assignedStagePosition === 'LISTENER';
 
         await client.query(
           `UPDATE session_participants
            SET role = $2, management_role = $3, stage_position = $4,
-               is_muted = ($4 = 'LISTENER'), updated_at = now()
+               is_muted = $5, updated_at = now()
            WHERE id = $1`,
-          [prev.id, assignedRole, assignedManagementRole, assignedStagePosition],
+          [prev.id, assignedRole, assignedManagementRole, assignedStagePosition, finalMuted],
         );
 
-        // Auto-seat HOST or CO_HOST entering from PENDING/DISCONNECTED if unseated and a seat is open.
+        // Auto-seat session owner entering from PENDING/DISCONNECTED if unseated and a seat is open.
         if (
           prevStatus !== 'JOINED' &&
           isSessionOwner
@@ -1223,6 +1239,9 @@ export async function joinVoiceSession(
               [sessionId, sess.max_speakers],
             );
             if (freeSeat.rows[0]) {
+              assignedRole = 'SPEAKER';
+              assignedStagePosition = 'SPEAKER';
+              finalMuted = false;
               await client.query(
                 `UPDATE session_seats
                  SET occupant_user_id = $2, occupant_participant_id = $3, assigned_at = now(), updated_at = now()
@@ -1242,7 +1261,7 @@ export async function joinVoiceSession(
                 role: assignedRole,
                 managementRole: assignedManagementRole,
                 stagePosition: assignedStagePosition,
-                isMuted: prev.is_muted,
+                isMuted: finalMuted,
               });
               await enqueueRoom2OutboxTx(client, {
                 aggregateType: 'SESSION',
@@ -1267,6 +1286,28 @@ export async function joinVoiceSession(
               });
             }
           }
+        }
+
+        await syncSpeakerSegmentStateTx(client, {
+          sessionId,
+          userId,
+          role: assignedRole,
+          shouldCountActiveSpeaker: assignedStagePosition === 'SPEAKER' && !finalMuted,
+        });
+
+        // Only emit a join system message when transitioning out of PENDING on initial entry,
+        // never on JOINED retries or DISCONNECTED reconnects.
+        if (prevStatus === 'PENDING') {
+          const joinVer = await bumpSessionVersionTx(client, sessionId);
+          await emitSessionSystemChatMessageTx(client, {
+            spaceId: sess.space_id,
+            sessionId,
+            actorUserId: userId,
+            subjectUserId: userId,
+            template: 'joined',
+            idempotencyKey: `system:join:${sessionId}:${prev.id}`,
+            version: joinVer,
+          });
         }
 
         return;
@@ -1409,7 +1450,7 @@ export async function joinVoiceSession(
         sessionId,
       );
 
-      // 11. Record participant-joined event.
+      // 11. Record participant-joined event & persistent chat system message.
       const evtId = await recordSessionEventTx(client, {
         sessionId,
         spaceId: sess.space_id,
@@ -1421,6 +1462,15 @@ export async function joinVoiceSession(
           role: assignedRole,
           participantCount: count,
         },
+      });
+      await emitSessionSystemChatMessageTx(client, {
+        spaceId: sess.space_id,
+        sessionId,
+        actorUserId: userId,
+        subjectUserId: userId,
+        template: 'joined',
+        idempotencyKey: `system:join:${sessionId}:${partId}`,
+        version,
       });
 
       // 12. Queue LiveKit room creation.
@@ -1719,6 +1769,15 @@ export async function leaveVoiceSession(
       eventType: 'session.participant.left',
       sessionVersion: version,
       metadata: { participantCount: remainingCount },
+    });
+    await emitSessionSystemChatMessageTx(client, {
+      spaceId: sess.space_id,
+      sessionId,
+      actorUserId: userId,
+      subjectUserId: userId,
+      template: 'left',
+      idempotencyKey: `system:leave:${sessionId}:${part.id}`,
+      version,
     });
     await enqueueRoom2OutboxTx(client, {
       aggregateType: 'SESSION',
@@ -2570,9 +2629,13 @@ export async function setSessionParticipantMute(
       role: VoiceSessionRole;
       management_role: SessionManagementRole;
       stage_position: SessionStagePosition;
+      status: SessionParticipantStatus;
+      is_backgrounded: boolean;
       livekit_identity: string;
     }>(
-      `SELECT id, role, management_role, stage_position, livekit_identity FROM session_participants
+      `SELECT id, role, management_role, stage_position, status,
+              COALESCE(is_backgrounded, FALSE) AS is_backgrounded, livekit_identity
+       FROM session_participants
        WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE} FOR UPDATE`,
       [input.sessionId, input.targetUserId],
     );
@@ -2588,27 +2651,39 @@ export async function setSessionParticipantMute(
       requiredPermission: 'session.participants.mute',
     });
 
+    const seatCheckRes = await client.query<{ seat_number: number }>(
+      `SELECT seat_number
+       FROM session_seats
+       WHERE session_id = $1 AND occupant_user_id = $2 AND is_locked = FALSE
+       LIMIT 1
+       FOR UPDATE`,
+      [input.sessionId, input.targetUserId],
+    );
+    const hasSeat = (seatCheckRes.rowCount ?? 0) > 0;
+
     const targetSpace = await getSpaceMembershipRow(client, sess.space_id, input.targetUserId);
-    const targetGrants = resolveSessionLiveKitGrants(target.role, {
+    const targetGrants = resolveSessionLiveKitGrants(hasSeat ? 'SPEAKER' : 'LISTENER', {
       moderatorCanPublish: input.moderatorCanPublish,
       managementRole: target.management_role,
       spaceRole: targetSpace.role,
-      stagePosition: target.stage_position,
+      stagePosition: hasSeat ? 'SPEAKER' : 'LISTENER',
     });
-    if (!input.muted && !targetGrants.canPublish) {
+    if (!input.muted && (!hasSeat || !targetGrants.canPublish)) {
       throw new AppError(409, 'SPEAKER_SEAT_REQUIRED', 'Join an open speaker seat before unmuting your microphone.');
     }
 
+    const effectiveMuted = !hasSeat ? true : input.muted;
     await client.query(`UPDATE session_participants SET is_muted = $2, updated_at = now() WHERE id = $1`, [
       target.id,
-      input.muted,
+      effectiveMuted,
     ]);
 
     await syncSpeakerSegmentStateTx(client, {
       sessionId: input.sessionId,
       userId: input.targetUserId,
-      role: target.role,
-      shouldCountActiveSpeaker: targetGrants.canPublish && !input.muted,
+      role: hasSeat ? 'SPEAKER' : 'LISTENER',
+      shouldCountActiveSpeaker:
+        hasSeat && target.status === 'JOINED' && !target.is_backgrounded && targetGrants.canPublish && !effectiveMuted,
     });
     const version = await bumpSessionVersionTx(client, input.sessionId);
     const evtName = input.muted ? 'session.participant.muted' : 'session.participant.unmuted';
@@ -2662,13 +2737,23 @@ export async function setSessionParticipantMute(
 
 export async function removeSessionParticipant(
   pool: Pool,
-  input: { sessionId: string; actorUserId: string; targetUserId: string; reason?: string },
+  input: {
+    sessionId: string;
+    actorUserId: string;
+    targetUserId: string;
+    reason?: string;
+    blockFromSpace?: boolean;
+    permanentBlock?: boolean;
+  },
 ): Promise<{
   spaceId: string;
   livekitRoomName: string;
   targetIdentity: string;
   participantCount: number;
   version: number;
+  blockedInSpace: boolean;
+  banType: 'PERMANENT' | 'TEMPORARY_24H' | null;
+  banExpiresAt: string | null;
 }> {
   return withTransaction(pool, async (client) => {
     const sessRes = await client.query<{
@@ -2685,24 +2770,24 @@ export async function removeSessionParticipant(
     if (sess.status === 'CLOSED') throw new AppError(410, 'SESSION_ENDED', 'Session has ended.');
 
     const actorSpace = await getSpaceMembershipRow(client, sess.space_id, input.actorUserId);
-    const actorPart = await client.query<{ role: VoiceSessionRole }>(
-      `SELECT role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
+    const actorPart = await client.query<{ role: VoiceSessionRole; management_role: SessionManagementRole }>(
+      `SELECT role, management_role FROM session_participants WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE}`,
       [input.sessionId, input.actorUserId],
     );
     const targetPart = await client.query<{
       id: string;
       role: VoiceSessionRole;
+      management_role: SessionManagementRole;
       livekit_identity: string;
     }>(
-      `SELECT id, role, livekit_identity FROM session_participants
+      `SELECT id, role, management_role, livekit_identity FROM session_participants
        WHERE session_id = $1 AND user_id = $2 AND ${ACTIVE_SESSION_PREDICATE} FOR UPDATE`,
       [input.sessionId, input.targetUserId],
     );
     const target = targetPart.rows[0];
     if (!target) throw new AppError(404, 'PARTICIPANT_NOT_FOUND', 'Target user is not in this session.');
 
-    // The original session Owner is permanent and cannot be removed by moderation APIs.
-    // Use started_by_user_id as the source of truth, not a mutable participant role.
+    // The original session/space Owner is permanent and cannot be kicked or blocked.
     if (input.targetUserId === sess.started_by_user_id) {
       throw new AppError(
         403,
@@ -2713,14 +2798,33 @@ export async function removeSessionParticipant(
 
     const targetSpace = await getSpaceMembershipRow(client, sess.space_id, input.targetUserId);
     assertCanModerateSessionTarget({
-      actorSessionRole: actorPart.rows[0]?.role ?? null,
+      actorSessionRole: actorPart.rows[0]?.management_role ?? actorPart.rows[0]?.role ?? null,
       actorSpaceRole: actorSpace.role,
       actorUserId: input.actorUserId,
       targetUserId: input.targetUserId,
-      targetSessionRole: target.role,
+      targetSessionRole: target.management_role ?? target.role,
       targetSpaceRole: targetSpace.role,
       requiredPermission: 'session.participants.remove',
     });
+
+    const shouldBlockFromSpace = input.blockFromSpace !== false;
+    const isPermanentBlock = input.permanentBlock !== false;
+    let banType: 'PERMANENT' | 'TEMPORARY_24H' | null = null;
+    let banExpiresAt: string | null = null;
+
+    if (shouldBlockFromSpace) {
+      const banRes = await blockUserFromSpaceTx(client, {
+        spaceId: sess.space_id,
+        actorUserId: input.actorUserId,
+        targetUserId: input.targetUserId,
+        permanentBlock: isPermanentBlock,
+        reason: input.reason,
+        removedSessionId: input.sessionId,
+        requireExistingMembership: false,
+      });
+      banType = banRes.banType;
+      banExpiresAt = banRes.banExpiresAt;
+    }
 
     await client.query(
       `UPDATE session_participants
@@ -2729,6 +2833,17 @@ export async function removeSessionParticipant(
        WHERE id = $1`,
       [target.id],
     );
+    await syncSpeakerSegmentStateTx(client, {
+      sessionId: input.sessionId,
+      userId: input.targetUserId,
+      role: 'LISTENER',
+      shouldCountActiveSpeaker: false,
+    });
+    await awardVerifiedActiveMicTimeXpTx(client, {
+      sessionId: input.sessionId,
+      spaceId: sess.space_id,
+      userId: input.targetUserId,
+    });
     const releasedSeatRes = await client.query<{ id: string; seat_number: number }>(
       `UPDATE session_seats
        SET occupant_user_id = NULL, occupant_participant_id = NULL, released_at = now(), updated_at = now()
@@ -2761,6 +2876,16 @@ export async function removeSessionParticipant(
       });
     }
 
+    await emitSessionSystemChatMessageTx(client, {
+      spaceId: sess.space_id,
+      sessionId: input.sessionId,
+      actorUserId: input.actorUserId,
+      subjectUserId: input.targetUserId,
+      template: 'kicked',
+      idempotencyKey: `system:kick:${input.sessionId}:${target.id}`,
+      version,
+    });
+
     const evtId = await recordSessionEventTx(client, {
       sessionId: input.sessionId,
       spaceId: sess.space_id,
@@ -2768,7 +2893,7 @@ export async function removeSessionParticipant(
       targetUserId: input.targetUserId,
       eventType: 'session.participant.removed',
       sessionVersion: version,
-      metadata: { reason: input.reason ?? null },
+      metadata: { reason: input.reason ?? null, blockedInSpace: shouldBlockFromSpace, banType },
     });
     await recordModerationActionTx(client, {
       scopeType: 'SESSION',
@@ -2810,6 +2935,9 @@ export async function removeSessionParticipant(
       targetIdentity: target.livekit_identity,
       participantCount: count,
       version,
+      blockedInSpace: shouldBlockFromSpace,
+      banType,
+      banExpiresAt,
     };
   });
 }
@@ -3109,8 +3237,8 @@ export async function reviewSessionSpeakerRequest(
     await syncSpeakerSegmentStateTx(client, {
       sessionId: input.sessionId,
       userId: req.user_id,
-      role: promotedCompatRole,
-      shouldCountActiveSpeaker: true,
+      role: seatNumber !== null ? 'SPEAKER' : 'LISTENER',
+      shouldCountActiveSpeaker: seatNumber !== null,
     });
     await client.query(
       `UPDATE session_speaker_requests
@@ -3207,6 +3335,7 @@ export async function listSessionMessages(
   const sess = sessRes.rows[0];
   if (!sess) throw new AppError(404, 'SESSION_NOT_FOUND', 'Voice session not found.');
   const spaceMember = await getSpaceMembershipRow(db, sess.space_id, viewerUserId);
+  assertNotSpaceBanned(spaceMember);
   const partRes = await db.query<{ id: string }>(
     `SELECT id FROM session_participants WHERE session_id = $1 AND user_id = $2 LIMIT 1`,
     [sessionId, viewerUserId],
@@ -3229,6 +3358,7 @@ export async function listSessionMessages(
     sender_user_id: string;
     kind: 'text' | 'gift' | 'system';
     body: string;
+    metadata: unknown;
     created_at: Date;
     public_profile_id: string | null;
     username: string | null;
@@ -3237,7 +3367,7 @@ export async function listSessionMessages(
     management_role: SessionManagementRole | null;
     stage_position: SessionStagePosition | null;
   }>(
-    `SELECT rm.id, rm.sender_user_id, rm.kind, rm.body, rm.created_at,
+    `SELECT rm.id, rm.sender_user_id, rm.kind, rm.body, rm.metadata, rm.created_at,
             u.public_profile_id, u.username, COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id,
             sp.management_role, sp.stage_position
      FROM room_messages rm
@@ -3253,10 +3383,13 @@ export async function listSessionMessages(
      WHERE rm.session_id = $1
        AND rm.deleted_at IS NULL
        AND ($4::timestamptz IS NULL OR rm.created_at > $4::timestamptz)
-       AND NOT EXISTS (
-         SELECT 1 FROM user_blocks ub
-         WHERE (ub.blocker_user_id = $2 AND ub.blocked_user_id = rm.sender_user_id)
-            OR (ub.blocker_user_id = rm.sender_user_id AND ub.blocked_user_id = $2)
+       AND (
+         rm.kind = 'system'
+         OR NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_user_id = $2 AND ub.blocked_user_id = rm.sender_user_id)
+              OR (ub.blocker_user_id = rm.sender_user_id AND ub.blocked_user_id = $2)
+         )
        )
        ${cursorSql}
      ORDER BY rm.created_at DESC, rm.id DESC
@@ -3270,22 +3403,26 @@ export async function listSessionMessages(
   const chronological = [...rows].reverse();
 
   return {
-    messages: chronological.map((m) => ({
-      id: m.id,
-      sessionId,
-      sender: {
-        id: m.sender_user_id,
-        ...(m.public_profile_id ? { publicProfileId: m.public_profile_id } : {}),
-        username: m.username ?? '',
-        displayName: m.display_name,
-        avatarId: resolveAvatarId(m.avatar_id),
-        ...(m.management_role ? { managementRole: m.management_role } : {}),
-        ...(m.stage_position ? { stagePosition: m.stage_position } : {}),
-      },
-      kind: m.kind,
-      body: m.body,
-      createdAt: m.created_at.toISOString(),
-    })),
+    messages: chronological.map((m) => {
+      const parsedMeta = parseMessageMetadata(m.metadata);
+      return {
+        id: m.id,
+        sessionId,
+        sender: {
+          id: m.sender_user_id,
+          ...(m.public_profile_id ? { publicProfileId: m.public_profile_id } : {}),
+          username: m.username ?? '',
+          displayName: m.display_name,
+          avatarId: resolveAvatarId(m.avatar_id),
+          ...(m.management_role ? { managementRole: m.management_role } : {}),
+          ...(m.stage_position ? { stagePosition: m.stage_position } : {}),
+        },
+        kind: m.kind,
+        body: m.body,
+        ...parsedMeta,
+        createdAt: m.created_at.toISOString(),
+      };
+    }),
     nextCursor: hasMore && oldest ? encodeCursor({ ts: oldest.created_at.toISOString(), id: oldest.id }) : null,
     chatClearVersion: Number(sess.chat_clear_version ?? 0),
     chatClearedAt: sess.chat_cleared_at ? sess.chat_cleared_at.toISOString() : null,
@@ -3294,7 +3431,14 @@ export async function listSessionMessages(
 
 export async function postSessionMessage(
   pool: Pool,
-  input: { sessionId: string; senderUserId: string; body: string; idempotencyKey?: string },
+  input: {
+    sessionId: string;
+    senderUserId: string;
+    body: string;
+    idempotencyKey?: string;
+    mentionedUserIds?: string[];
+    mentions?: Array<{ userId: string; offset?: number; length?: number }>;
+  },
 ) {
   return withTransaction(pool, async (client) => {
     const sessRes = await client.query<{ id: string; space_id: string; status: VoiceSessionStatus }>(
@@ -3321,6 +3465,8 @@ export async function postSessionMessage(
       throw new AppError(403, 'NOT_SESSION_PARTICIPANT', 'Join the voice session before sending messages.');
     }
 
+    const trimmedBody = input.body.trim();
+
     if (input.idempotencyKey) {
       const existing = await client.query<{ resource_id: string | null }>(
         `SELECT resource_id FROM api_idempotency_keys
@@ -3331,13 +3477,14 @@ export async function postSessionMessage(
         const prev = await client.query<{
           id: string;
           body: string;
+          metadata: unknown;
           created_at: Date;
           public_profile_id: string | null;
           username: string | null;
           display_name: string;
           avatar_id: string | null;
         }>(
-          `SELECT rm.id, rm.body, rm.created_at, u.public_profile_id, u.username,
+          `SELECT rm.id, rm.body, rm.metadata, rm.created_at, u.public_profile_id, u.username,
                   COALESCE(up.display_name, u.username, 'User') AS display_name, up.avatar_id
            FROM room_messages rm
            JOIN users u ON u.id = rm.sender_user_id
@@ -3347,6 +3494,7 @@ export async function postSessionMessage(
         );
         if (prev.rows[0]) {
           const m = prev.rows[0];
+          const parsedMeta = parseMessageMetadata(m.metadata);
           return {
             created: false,
             spaceId: sess.space_id,
@@ -3364,6 +3512,7 @@ export async function postSessionMessage(
               },
               kind: 'text' as const,
               body: m.body,
+              ...parsedMeta,
               createdAt: m.created_at.toISOString(),
             },
           };
@@ -3371,11 +3520,113 @@ export async function postSessionMessage(
       }
     }
 
+    // Resolve and strictly authorize @mentions against active non-blocked room/space users.
+    const orderedMentionRequests: Array<{ userId: string; offset?: number; length?: number }> = [];
+    if (Array.isArray(input.mentions)) {
+      for (const m of input.mentions) {
+        orderedMentionRequests.push(m);
+      }
+    }
+    if (Array.isArray(input.mentionedUserIds)) {
+      const coveredIds = new Set(orderedMentionRequests.map((m) => m.userId));
+      for (const uid of input.mentionedUserIds) {
+        if (!coveredIds.has(uid)) {
+          orderedMentionRequests.push({ userId: uid });
+        }
+      }
+    }
+
+    const resolvedMentions: SessionMentionItem[] = [];
+    if (orderedMentionRequests.length > 0) {
+      const uniqueIds = [...new Set(orderedMentionRequests.map((m) => m.userId))];
+      const usersCheck = await client.query<{
+        id: string;
+        public_profile_id: string | null;
+        username: string | null;
+        display_name: string;
+        is_blocked: boolean;
+        is_space_banned: boolean;
+        in_room_context: boolean;
+      }>(
+        `SELECT u.id,
+                u.public_profile_id,
+                u.username,
+                COALESCE(NULLIF(btrim(up.display_name), ''), u.username, 'User') AS display_name,
+                EXISTS (
+                  SELECT 1 FROM user_blocks b
+                  WHERE (b.blocker_user_id = $1 AND b.blocked_user_id = u.id)
+                     OR (b.blocker_user_id = u.id AND b.blocked_user_id = $1)
+                ) AS is_blocked,
+                EXISTS (
+                  SELECT 1 FROM space_members ban_sm
+                  WHERE ban_sm.space_id = $3
+                    AND ban_sm.user_id = u.id
+                    AND ban_sm.status = 'BANNED'
+                    AND (ban_sm.ban_is_permanent = TRUE OR ban_sm.ban_expires_at IS NULL OR ban_sm.ban_expires_at > now())
+                ) AS is_space_banned,
+                (
+                  EXISTS (
+                    SELECT 1 FROM session_participants sp
+                    WHERE sp.session_id = $2
+                      AND sp.user_id = u.id
+                      AND sp.status IN ('PENDING', 'JOINED', 'DISCONNECTED', 'LEFT')
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM space_members sm
+                    WHERE sm.space_id = $3 AND sm.user_id = u.id AND sm.status = 'ACTIVE'
+                  )
+                ) AS in_room_context
+         FROM users u
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         WHERE u.id = ANY($4::uuid[]) AND u.status = 'active'`,
+        [input.senderUserId, input.sessionId, sess.space_id, uniqueIds],
+      );
+
+      const userById = new Map(usersCheck.rows.map((r) => [r.id, r]));
+      for (const reqItem of orderedMentionRequests) {
+        const target = userById.get(reqItem.userId);
+        if (!target) {
+          throw new AppError(400, 'INVALID_MENTION_TARGET', 'One or more mentioned users do not exist.');
+        }
+        if (target.is_blocked || target.is_space_banned) {
+          throw new AppError(403, 'MENTION_BLOCKED', 'Cannot mention a blocked user.');
+        }
+        if (!target.in_room_context) {
+          throw new AppError(403, 'MENTION_NOT_IN_ROOM', 'Mentioned users must belong to this room or Space.');
+        }
+
+        let offset: number | undefined;
+        let length: number | undefined;
+        if (typeof reqItem.offset === 'number' && typeof reqItem.length === 'number') {
+          if (reqItem.offset < 0 || reqItem.offset + reqItem.length > trimmedBody.length) {
+            throw new AppError(400, 'INVALID_MENTION_SPAN', 'Mention offset exceeds message length.');
+          }
+          const spanText = trimmedBody.slice(reqItem.offset, reqItem.offset + reqItem.length);
+          if (!spanText.startsWith('@')) {
+            throw new AppError(400, 'INVALID_MENTION_SPAN', 'Mention span must start with @.');
+          }
+          offset = reqItem.offset;
+          length = reqItem.length;
+        }
+
+        resolvedMentions.push({
+          userId: target.id,
+          displayName: target.display_name,
+          username: target.username ?? '',
+          ...(target.public_profile_id ? { publicProfileId: target.public_profile_id } : {}),
+          ...(offset !== undefined ? { offset } : {}),
+          ...(length !== undefined ? { length } : {}),
+        });
+      }
+    }
+
+    const msgMetadata = resolvedMentions.length > 0 ? { mentions: resolvedMentions } : {};
+
     const ins = await client.query<{ id: string; created_at: Date }>(
-      `INSERT INTO room_messages (space_id, session_id, sender_user_id, kind, body)
-       VALUES ($1, $2, $3, 'text', $4)
+      `INSERT INTO room_messages (space_id, session_id, sender_user_id, kind, body, metadata)
+       VALUES ($1, $2, $3, 'text', $4, $5::jsonb)
        RETURNING id, created_at`,
-      [sess.space_id, input.sessionId, input.senderUserId, input.body.trim()],
+      [sess.space_id, input.sessionId, input.senderUserId, trimmedBody, JSON.stringify(msgMetadata)],
     );
     const msgRow = ins.rows[0]!;
 
@@ -3415,7 +3666,8 @@ export async function postSessionMessage(
           stagePosition: senderPart.stage_position,
         },
         kind: 'text' as const,
-        body: input.body.trim(),
+        body: trimmedBody,
+        ...(resolvedMentions.length > 0 ? { mentions: resolvedMentions, metadata: msgMetadata } : {}),
         createdAt: msgRow.created_at.toISOString(),
       },
     };
@@ -4123,7 +4375,16 @@ export async function recordSessionParticipantHeartbeat(
 
     const nextBackgrounded =
       typeof input.isBackgrounded === 'boolean' ? input.isBackgrounded : part.is_backgrounded;
-    const nextMuted = nextBackgrounded ? true : part.is_muted;
+    const seatRes = await client.query<{ seat_number: number }>(
+      `SELECT seat_number
+       FROM session_seats
+       WHERE session_id = $1 AND occupant_user_id = $2 AND is_locked = FALSE
+       LIMIT 1`,
+      [input.sessionId, input.userId],
+    );
+    const hasSeat = (seatRes.rowCount ?? 0) > 0;
+    const effectiveRole: VoiceSessionRole = hasSeat ? 'SPEAKER' : 'LISTENER';
+    const nextMuted = !hasSeat || nextBackgrounded ? true : part.is_muted;
 
     await client.query(
       `UPDATE session_participants
@@ -4133,22 +4394,22 @@ export async function recordSessionParticipantHeartbeat(
            reconnect_grace_expires_at = NULL,
            is_backgrounded = $2,
            backgrounded_at = CASE WHEN $2 THEN COALESCE(backgrounded_at, now()) ELSE NULL END,
+           role = $4,
+           stage_position = $4,
            is_muted = $3,
            last_seen_at = now(),
            updated_at = now()
        WHERE id = $1`,
-      [part.id, nextBackgrounded, nextMuted],
+      [part.id, nextBackgrounded, nextMuted, effectiveRole],
     );
 
-    const stagePos = part.stage_position ?? (part.role === 'LISTENER' ? 'LISTENER' : 'SPEAKER');
-    const isSpeakerRole =
-      stagePos === 'SPEAKER' || part.role === 'HOST' || part.role === 'CO_HOST' || part.role === 'MODERATOR';
-    const shouldCountMic = isSpeakerRole && !nextMuted && !nextBackgrounded;
+    const isSessionOpen = part.session_status === 'LIVE' || part.session_status === 'OPEN';
+    const shouldCountMic = hasSeat && isSessionOpen && !nextMuted && !nextBackgrounded;
 
     await syncSpeakerSegmentStateTx(client, {
       sessionId: input.sessionId,
       userId: input.userId,
-      role: part.role,
+      role: effectiveRole,
       shouldCountActiveSpeaker: shouldCountMic,
     });
 
@@ -4268,10 +4529,12 @@ export async function claimSessionSeatTx(
         management_role: SessionManagementRole;
         stage_position: SessionStagePosition;
         is_muted: boolean;
+        is_backgrounded: boolean;
         status: SessionParticipantStatus;
         livekit_identity: string;
       }>(
-        `SELECT id, role, management_role, stage_position, is_muted, status, livekit_identity
+        `SELECT id, role, management_role, stage_position, is_muted,
+                COALESCE(is_backgrounded, FALSE) AS is_backgrounded, status, livekit_identity
          FROM session_participants
          WHERE session_id = $1
            AND user_id = $2
@@ -4372,6 +4635,12 @@ export async function claimSessionSeatTx(
          WHERE id = $1`,
         [part.id],
       );
+      await syncSpeakerSegmentStateTx(client, {
+        sessionId: input.sessionId,
+        userId: input.userId,
+        role: 'SPEAKER',
+        shouldCountActiveSpeaker: part.status === 'JOINED' && !part.is_backgrounded,
+      });
       await enqueueParticipantPermissionSyncTx(client, {
         sessionId: input.sessionId, spaceId: sess.space_id, livekitRoomName: sess.livekit_room_name,
         userId: input.userId, identity: part.livekit_identity, role: 'SPEAKER',
@@ -4480,9 +4749,12 @@ export async function switchSessionSeatTx(
         management_role: SessionManagementRole;
         stage_position: SessionStagePosition;
         is_muted: boolean;
+        is_backgrounded: boolean;
+        status: SessionParticipantStatus;
         livekit_identity: string;
       }>(
-        `SELECT id, role, management_role, stage_position, is_muted, livekit_identity
+        `SELECT id, role, management_role, stage_position, is_muted,
+                COALESCE(is_backgrounded, FALSE) AS is_backgrounded, status, livekit_identity
          FROM session_participants
          WHERE session_id = $1
            AND user_id = $2
@@ -4593,6 +4865,12 @@ export async function switchSessionSeatTx(
          WHERE id = $1`,
         [part.id],
       );
+      await syncSpeakerSegmentStateTx(client, {
+        sessionId: input.sessionId,
+        userId: input.userId,
+        role: 'SPEAKER',
+        shouldCountActiveSpeaker: part.status === 'JOINED' && !part.is_backgrounded,
+      });
       await enqueueParticipantPermissionSyncTx(client, {
         sessionId: input.sessionId, spaceId: sess.space_id, livekitRoomName: sess.livekit_room_name,
         userId: input.userId, identity: part.livekit_identity, role: 'SPEAKER',
@@ -4745,6 +5023,17 @@ export async function leaveMySeatTx(
        WHERE id = $1`,
       [partRes.rows[0].id],
     );
+    await syncSpeakerSegmentStateTx(client, {
+      sessionId: input.sessionId,
+      userId: input.userId,
+      role: 'LISTENER',
+      shouldCountActiveSpeaker: false,
+    });
+    await awardVerifiedActiveMicTimeXpTx(client, {
+      sessionId: input.sessionId,
+      spaceId: sess.space_id,
+      userId: input.userId,
+    });
     await enqueueParticipantPermissionSyncTx(client, {
       sessionId: input.sessionId, spaceId: sess.space_id, livekitRoomName: sess.livekit_room_name,
       userId: input.userId, identity: partRes.rows[0].livekit_identity, role: 'LISTENER',
@@ -4941,6 +5230,17 @@ export async function removeSeatOccupantTx(
          WHERE session_id = $1 AND user_id = $3 AND left_at IS NULL`,
         [input.sessionId, input.actorUserId, occupantUserId],
       );
+      await syncSpeakerSegmentStateTx(client, {
+        sessionId: input.sessionId,
+        userId: occupantUserId,
+        role: 'LISTENER',
+        shouldCountActiveSpeaker: false,
+      });
+      await awardVerifiedActiveMicTimeXpTx(client, {
+        sessionId: input.sessionId,
+        spaceId: sess.space_id,
+        userId: occupantUserId,
+      });
       await enqueueParticipantPermissionSyncTx(client, {
         sessionId: input.sessionId, spaceId: sess.space_id, livekitRoomName: sess.livekit_room_name,
         userId: occupantUserId, identity: targetPart.livekit_identity, role: 'LISTENER',

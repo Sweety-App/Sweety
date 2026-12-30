@@ -1111,11 +1111,19 @@ export async function sendDmMessageResult(
     const peerRes = await client.query<{
       peer_id: string;
       peer_status: string;
+      dm_policy: 'everyone' | 'friends';
+      is_friend: boolean;
       is_blocked: boolean;
     }>(
       `SELECT
          peer.user_id AS peer_id,
          u.status AS peer_status,
+         COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+         EXISTS (
+           SELECT 1 FROM friendships f
+           WHERE f.user_low_id = LEAST($2::UUID, peer.user_id)
+             AND f.user_high_id = GREATEST($2::UUID, peer.user_id)
+         ) AS is_friend,
          EXISTS (
            SELECT 1 FROM user_blocks b
            WHERE (b.blocker_user_id = $2 AND b.blocked_user_id = peer.user_id)
@@ -1125,6 +1133,7 @@ export async function sendDmMessageResult(
        JOIN conversation_members peer
          ON peer.conversation_id = me.conversation_id AND peer.user_id <> $2
        JOIN users u ON u.id = peer.user_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
        WHERE me.conversation_id = $1 AND me.user_id = $2`,
       [input.conversationId, input.senderUserId],
     );
@@ -1134,6 +1143,9 @@ export async function sendDmMessageResult(
     if (peer.is_blocked) throw new AppError(403, 'USER_BLOCKED', 'Messaging is blocked.');
     if (peer.peer_status !== 'active') {
       throw new AppError(403, 'USER_UNAVAILABLE', 'This recipient account is currently unavailable.');
+    }
+    if (peer.dm_policy === 'friends' && !peer.is_friend) {
+      throw new AppError(403, 'DM_FRIENDS_ONLY', 'This user only accepts messages from friends.');
     }
 
     const selectExisting = async (): Promise<{ message: DmMessage; cursor: string } | null> => {

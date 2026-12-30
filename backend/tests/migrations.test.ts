@@ -96,6 +96,8 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0025_immutable_session_owner.sql',
       '0026_space_kick_and_block_rules.sql',
       '0027_room_roles_seats_and_presence.sql',
+      '0028_repair_space_owner_memberships.sql',
+      '0029_additional_features.sql',
     ]);
     expect(firstRun.alreadyApplied).toEqual([]);
 
@@ -129,6 +131,8 @@ describe('PostgreSQL migrations and schema integrity', () => {
       '0025_immutable_session_owner.sql',
       '0026_space_kick_and_block_rules.sql',
       '0027_room_roles_seats_and_presence.sql',
+      '0028_repair_space_owner_memberships.sql',
+      '0029_additional_features.sql',
     ]);
 
     const tablesRes = await testPool.query<{ table_name: string }>(
@@ -210,6 +214,7 @@ describe('PostgreSQL migrations and schema integrity', () => {
         'user_follows',
         'moments',
         'moment_likes',
+        'moment_comments',
         'share_actions',
         'close_friend_levels',
         'close_friend_scores',

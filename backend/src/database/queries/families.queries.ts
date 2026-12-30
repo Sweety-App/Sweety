@@ -89,11 +89,11 @@ export async function getFamilySpaceMapping(
   const r = res.rows[0];
   return r
     ? {
-        familyId: r.id,
-        spaceId: r.space_id,
-        ownerUserId: r.owner_user_id,
-        maxMembers: r.max_members,
-      }
+      familyId: r.id,
+      spaceId: r.space_id,
+      ownerUserId: r.owner_user_id,
+      maxMembers: r.max_members,
+    }
     : null;
 }
 

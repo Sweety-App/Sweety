@@ -19,11 +19,11 @@ export interface VoiceCapabilityGrants {
 
 export interface MicAuthDiagPayload {
   stage:
-    | 'DB_AUTH_RESULT'
-    | 'BACKEND_AUTH_CLAIM'
-    | 'PERMISSION_RESOLVER_INPUT'
-    | 'PERMISSION_RESOLVER_OUTPUT'
-    | 'LIVEKIT_TOKEN_GRANT';
+  | 'DB_AUTH_RESULT'
+  | 'BACKEND_AUTH_CLAIM'
+  | 'PERMISSION_RESOLVER_INPUT'
+  | 'PERMISSION_RESOLVER_OUTPUT'
+  | 'LIVEKIT_TOKEN_GRANT';
   userId?: string | null;
   spaceId?: string | null;
   sessionId?: string | null;
@@ -67,6 +67,7 @@ const SPACE_ROLE_PERMISSIONS: Record<SpaceRole, readonly Room2Permission[]> = {
     'space.update',
     'space.delete',
     'space.archive',
+    'space.transfer_ownership',
     'space.members.view',
     'space.members.invite',
     'space.members.approve_requests',
@@ -270,13 +271,18 @@ export function resolveSessionPermissions(
     perms.add('session.participants.view');
     perms.add('session.participants.mute');
     perms.add('session.participants.remove');
-    perms.add('session.participants.change_role');
     perms.add('session.speakers.approve');
     perms.add('session.speakers.reject');
     perms.add('session.speakers.promote');
     perms.add('session.speakers.demote');
+    perms.add('session.chat.view');
+    perms.add('session.chat.send');
     perms.add('session.chat.moderate');
     perms.add('session.chat.clear');
+    if (spaceRole === 'OWNER') {
+      perms.add('session.participants.change_role');
+      perms.add('session.host.transfer');
+    }
     perms.delete('session.speakers.request');
   }
   return [...perms];
@@ -442,8 +448,8 @@ export function assertCanModifySpaceMemberRole(input: {
   if (input.nextRole === 'OWNER') {
     throw new AppError(
       400,
-      'OWNERSHIP_PERMANENT',
-      'Space ownership belongs permanently to its original creator.',
+      'USE_TRANSFER_OWNERSHIP',
+      'Use the ownership transfer endpoint to assign a new Space owner.',
     );
   }
   assertSpacePermission(

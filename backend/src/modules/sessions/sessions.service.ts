@@ -107,7 +107,7 @@ export class SessionsService {
       sessionId: session.id,
       spaceId: session.spaceId,
       userId: input.starterUserId,
-      role: 'SPEAKER',
+      role: 'HOST',
       isMuted: false,
     });
     await this.deps.redisLayer.sessionStateCache.invalidate(session.id);
@@ -638,6 +638,8 @@ export class SessionsService {
     actorUserId: string;
     targetUserId: string;
     reason?: string;
+    blockFromSpace?: boolean;
+    permanentBlock?: boolean;
   }) {
     const res = await removeSessionParticipant(this.deps.pool, input);
     if (this.deps.livekitAdapter.enabled) {
@@ -664,6 +666,9 @@ export class SessionsService {
       removedUserId: input.targetUserId,
       participantCount: res.participantCount,
       version: res.version,
+      blockedInSpace: res.blockedInSpace,
+      banType: res.banType,
+      banExpiresAt: res.banExpiresAt,
     };
   }
 
@@ -695,8 +700,8 @@ export class SessionsService {
         const opKey = `session_req:${input.requestId}:approve`;
         const promotedRole: VoiceSessionRole =
           reviewed.managementRole === 'HOST' ||
-          reviewed.managementRole === 'CO_HOST' ||
-          reviewed.managementRole === 'MODERATOR'
+            reviewed.managementRole === 'CO_HOST' ||
+            reviewed.managementRole === 'MODERATOR'
             ? reviewed.managementRole
             : 'SPEAKER';
         try {
@@ -767,6 +772,8 @@ export class SessionsService {
     senderUserId: string;
     body: string;
     idempotencyKey?: string;
+    mentionedUserIds?: string[];
+    mentions?: Array<{ userId: string; offset?: number; length?: number }>;
   }) {
     await this.deps.redisLayer.rateLimit.consume(
       input.senderUserId,

@@ -32,10 +32,15 @@ import {
 } from './close-friends.service.js';
 import {
   createMoment,
+  createMomentComment,
+  deleteMoment,
+  deleteMomentComment,
   followUser,
+  getMomentById,
   likeMoment,
   listFollowers,
   listFollowing,
+  listMomentComments,
   listMoments,
   recordValidatedShare,
   unfollowUser,
@@ -85,6 +90,17 @@ const blockUserBodySchema = z
   .strict();
 
 const momentIdParamSchema = z.object({ momentId: z.string().uuid('Invalid moment ID.') });
+
+const momentCommentParamSchema = z.object({
+  momentId: z.string().uuid('Invalid moment ID.'),
+  commentId: z.string().uuid('Invalid comment ID.'),
+});
+
+const createMomentCommentSchema = z
+  .object({
+    body: z.string().trim().min(1).max(300),
+  })
+  .strict();
 
 const momentsListQuerySchema = z.object({
   feed: z.enum(['all', 'following', 'mine']).optional().default('all'),
@@ -398,6 +414,17 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRoutesDep
     return reply.code(201).send({ moment });
   });
 
+  app.get('/api/v1/moments/:momentId', { preHandler: requireUserAuth }, async (request) => {
+    const { momentId } = momentIdParamSchema.parse(request.params);
+    const moment = await getMomentById(pool, momentId, request.authUser!.userId);
+    return { moment };
+  });
+
+  app.delete('/api/v1/moments/:momentId', { preHandler: requireUserAuth }, async (request) => {
+    const { momentId } = momentIdParamSchema.parse(request.params);
+    return deleteMoment(pool, momentId, request.authUser!.userId);
+  });
+
   app.post('/api/v1/moments/:momentId/like', { preHandler: requireUserAuth }, async (request) => {
     const { momentId } = momentIdParamSchema.parse(request.params);
     return likeMoment(pool, momentId, request.authUser!.userId);
@@ -406,6 +433,32 @@ export function registerSocialRoutes(app: FastifyInstance, deps: SocialRoutesDep
   app.delete('/api/v1/moments/:momentId/like', { preHandler: requireUserAuth }, async (request) => {
     const { momentId } = momentIdParamSchema.parse(request.params);
     return unlikeMoment(pool, momentId, request.authUser!.userId);
+  });
+
+  app.get('/api/v1/moments/:momentId/comments', { preHandler: requireUserAuth }, async (request) => {
+    const { momentId } = momentIdParamSchema.parse(request.params);
+    const query = paginationQuerySchema.parse(request.query);
+    return listMomentComments(pool, momentId, request.authUser!.userId, query);
+  });
+
+  app.post('/api/v1/moments/:momentId/comments', { preHandler: requireUserAuth }, async (request, reply) => {
+    const { momentId } = momentIdParamSchema.parse(request.params);
+    const body = createMomentCommentSchema.parse(request.body);
+    const result = await createMomentComment(pool, {
+      momentId,
+      authorUserId: request.authUser!.userId,
+      body: body.body,
+    });
+    return reply.code(201).send(result);
+  });
+
+  app.delete('/api/v1/moments/:momentId/comments/:commentId', { preHandler: requireUserAuth }, async (request) => {
+    const { momentId, commentId } = momentCommentParamSchema.parse(request.params);
+    return deleteMomentComment(pool, {
+      momentId,
+      commentId,
+      actorUserId: request.authUser!.userId,
+    });
   });
 
   // Validated share tracking

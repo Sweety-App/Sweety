@@ -521,13 +521,11 @@ export async function syncSpeakerSegmentStateTx(
     userId: string;
     role: string;
     shouldCountActiveSpeaker: boolean;
+    creditElapsedOnClose?: boolean;
   },
 ): Promise<{ recordedDeltaSeconds: number }> {
-  const isSpeakerRole =
-    input.role === 'HOST' ||
-    input.role === 'CO_HOST' ||
-    input.role === 'MODERATOR' ||
-    input.role === 'SPEAKER';
+  const isSpeakerRole = input.role === 'SPEAKER';
+  const creditElapsedOnClose = input.creditElapsedOnClose !== false;
 
   const existingRes = await client.query<{
     id: string;
@@ -547,11 +545,11 @@ export async function syncSpeakerSegmentStateTx(
   let recordedDelta = 0;
 
   if (existing) {
-    // Cap a single unheartbeat interval to 180s to avoid stale idle jumps
-    const rawElapsed = Math.max(0, Math.floor((now.getTime() - existing.last_recorded_at.getTime()) / 1000));
-    recordedDelta = Math.min(rawElapsed, 180);
-
     if (input.shouldCountActiveSpeaker && isSpeakerRole) {
+      // Cap a single unheartbeat interval to 180s to avoid stale idle jumps
+      const rawElapsed = Math.max(0, Math.floor((now.getTime() - existing.last_recorded_at.getTime()) / 1000));
+      recordedDelta = Math.min(rawElapsed, 180);
+
       await client.query(
         `UPDATE speaker_time_segments
          SET counted_seconds = counted_seconds + $1,
@@ -560,7 +558,10 @@ export async function syncSpeakerSegmentStateTx(
          WHERE id = $3`,
         [recordedDelta, input.role, existing.id],
       );
-    } else {
+    } else if (creditElapsedOnClose) {
+      const rawElapsed = Math.max(0, Math.floor((now.getTime() - existing.last_recorded_at.getTime()) / 1000));
+      recordedDelta = Math.min(rawElapsed, 180);
+
       await client.query(
         `UPDATE speaker_time_segments
          SET counted_seconds = counted_seconds + $1,
@@ -569,6 +570,14 @@ export async function syncSpeakerSegmentStateTx(
              status = 'closed'
          WHERE id = $2`,
         [recordedDelta, existing.id],
+      );
+    } else {
+      await client.query(
+        `UPDATE speaker_time_segments
+         SET ended_at = now(),
+             status = 'closed'
+         WHERE id = $1`,
+        [existing.id],
       );
     }
   } else if (input.shouldCountActiveSpeaker && isSpeakerRole) {
@@ -603,37 +612,215 @@ export async function recordSessionSpeakerHeartbeat(
   pool: Pool,
   sessionId: string,
   userId: string,
-): Promise<{ countedTotalTodaySeconds: number; deltaSeconds: number; targetSeconds: number }> {
-  return withTransaction(pool, async (client) => {
-    const partRes = await client.query<{
-      role: string;
+): Promise<{
+  countedTotalTodaySeconds: number;
+  deltaSeconds: number;
+  targetSeconds: number;
+  skippedReason?: string;
+}> {
+  type HeartbeatResult =
+    | {
+        ok: true;
+        payload: {
+          countedTotalTodaySeconds: number;
+          deltaSeconds: number;
+          targetSeconds: number;
+          skippedReason?: string;
+        };
+      }
+    | {
+        ok: false;
+        statusCode: number;
+        code: 'SESSION_NOT_OPEN' | 'PARTICIPANT_NOT_FOUND' | 'PARTICIPANT_NOT_JOINED';
+        message: string;
+        diagReason: string;
+        meta?: Record<string, unknown>;
+      };
+
+  const result = await withTransaction<HeartbeatResult>(pool, async (client) => {
+    const sessionRes = await client.query<{
+      id: string;
       status: string;
-      is_muted: boolean;
-      is_backgrounded: boolean;
-      session_status: string;
       space_id: string;
     }>(
-      `SELECT sp.role, sp.status, sp.is_muted, COALESCE(sp.is_backgrounded, FALSE) AS is_backgrounded,
-              vs.status AS session_status, vs.space_id
+      `SELECT id, status, space_id
+       FROM voice_sessions
+       WHERE id = $1
+       FOR SHARE`,
+      [sessionId],
+    );
+    const session = sessionRes.rows[0];
+    if (!session) {
+      return {
+        ok: false,
+        statusCode: 404,
+        code: 'SESSION_NOT_OPEN',
+        message: 'This voice session is not open.',
+        diagReason: 'SESSION_NOT_FOUND',
+      };
+    }
+
+    const isSessionOpen = session.status === 'LIVE' || session.status === 'OPEN';
+    if (!isSessionOpen) {
+      await syncSpeakerSegmentStateTx(client, {
+        sessionId,
+        userId,
+        role: 'LISTENER',
+        shouldCountActiveSpeaker: false,
+        creditElapsedOnClose: false,
+      });
+      return {
+        ok: false,
+        statusCode: 409,
+        code: 'SESSION_NOT_OPEN',
+        message: 'This voice session is not open.',
+        diagReason: 'SESSION_NOT_OPEN',
+        meta: { sessionStatus: session.status },
+      };
+    }
+
+    const seatRes = await client.query<{ seat_number: number }>(
+      `SELECT seat_number
+       FROM session_seats
+       WHERE session_id = $1
+         AND occupant_user_id = $2
+         AND is_locked = FALSE
+       ORDER BY seat_number ASC
+       LIMIT 1
+       FOR UPDATE`,
+      [sessionId, userId],
+    );
+    const occupiedSeat = seatRes.rows[0] ?? null;
+
+    const partRes = await client.query<{
+      id: string;
+      role: string;
+      stage_position: string | null;
+      status: string;
+      left_at: Date | null;
+      is_muted: boolean;
+      is_backgrounded: boolean;
+    }>(
+      `SELECT sp.id, sp.role, sp.stage_position, sp.status, sp.left_at, sp.is_muted,
+              COALESCE(sp.is_backgrounded, FALSE) AS is_backgrounded
        FROM session_participants sp
-       JOIN voice_sessions vs ON vs.id = sp.session_id
        WHERE sp.session_id = $1 AND sp.user_id = $2
+       ORDER BY (sp.left_at IS NULL) DESC,
+                (sp.status = 'JOINED') DESC,
+                sp.joined_at DESC NULLS LAST,
+                sp.updated_at DESC NULLS LAST
+       LIMIT 1
        FOR UPDATE OF sp`,
       [sessionId, userId],
     );
     const part = partRes.rows[0];
-    if (!part || part.status !== 'JOINED' || part.session_status === 'CLOSED') {
-      throw new AppError(403, 'NOT_ACTIVE_SPEAKER', 'You must be an active participant in an open session.');
+    if (!part) {
+      await syncSpeakerSegmentStateTx(client, {
+        sessionId,
+        userId,
+        role: 'LISTENER',
+        shouldCountActiveSpeaker: false,
+        creditElapsedOnClose: false,
+      });
+      return {
+        ok: false,
+        statusCode: 403,
+        code: 'PARTICIPANT_NOT_FOUND',
+        message: 'You must be an active participant in an open session.',
+        diagReason: 'PARTICIPANT_NOT_FOUND',
+      };
     }
-    const isSpeakerRole =
-      part.role === 'HOST' || part.role === 'CO_HOST' || part.role === 'MODERATOR' || part.role === 'SPEAKER';
-    const shouldCount = isSpeakerRole && !part.is_muted && !part.is_backgrounded;
+
+    if (part.left_at !== null || part.status !== 'JOINED') {
+      await syncSpeakerSegmentStateTx(client, {
+        sessionId,
+        userId,
+        role: 'LISTENER',
+        shouldCountActiveSpeaker: false,
+        creditElapsedOnClose: false,
+      });
+      return {
+        ok: false,
+        statusCode: 403,
+        code: 'PARTICIPANT_NOT_JOINED',
+        message: 'You must be an active participant in an open session.',
+        diagReason: 'PARTICIPANT_NOT_JOINED',
+        meta: { participantStatus: part.status, hasLeftAt: part.left_at !== null },
+      };
+    }
+
+    const hasSeat = occupiedSeat !== null;
+    if (!hasSeat) {
+      if (part.role !== 'LISTENER' || part.stage_position !== 'LISTENER') {
+        await client.query(
+          `UPDATE session_participants
+           SET role = 'LISTENER',
+               stage_position = 'LISTENER',
+               is_muted = TRUE,
+               updated_at = now()
+           WHERE id = $1`,
+          [part.id],
+        );
+      }
+
+      await syncSpeakerSegmentStateTx(client, {
+        sessionId,
+        userId,
+        role: 'LISTENER',
+        shouldCountActiveSpeaker: false,
+        creditElapsedOnClose: false,
+      });
+
+      const { dayStartIso } = await getConfiguredDailyPeriodKey(client);
+      const totalRes = await client.query<{ total_seconds: number }>(
+        `SELECT COALESCE(SUM(counted_seconds), 0)::INT AS total_seconds
+         FROM speaker_time_segments
+         WHERE user_id = $1 AND started_at >= $2::TIMESTAMPTZ`,
+        [userId, dayStartIso],
+      );
+
+      console.info('[SPEAKER_HEARTBEAT_SKIPPED]', {
+        reason: 'SPEAKER_SEAT_NOT_OCCUPIED',
+        sessionId,
+        userId,
+        participantRole: part.role,
+      });
+
+      return {
+        ok: true,
+        payload: {
+          countedTotalTodaySeconds: totalRes.rows[0]?.total_seconds ?? 0,
+          deltaSeconds: 0,
+          targetSeconds: 900,
+          skippedReason: 'SPEAKER_SEAT_NOT_OCCUPIED',
+        },
+      };
+    }
+
+    if (part.role !== 'SPEAKER' || part.stage_position !== 'SPEAKER') {
+      await client.query(
+        `UPDATE session_participants
+         SET role = 'SPEAKER',
+             stage_position = 'SPEAKER',
+             updated_at = now()
+         WHERE id = $1`,
+        [part.id],
+      );
+    }
+
+    const shouldCount = !part.is_muted && !part.is_backgrounded;
+    const skippedReason = !shouldCount
+      ? part.is_backgrounded
+        ? 'PARTICIPANT_BACKGROUNDED'
+        : 'PARTICIPANT_MUTED'
+      : undefined;
 
     const { recordedDeltaSeconds } = await syncSpeakerSegmentStateTx(client, {
       sessionId,
       userId,
-      role: part.role,
+      role: 'SPEAKER',
       shouldCountActiveSpeaker: shouldCount,
+      creditElapsedOnClose: false,
     });
 
     const { dayStartIso } = await getConfiguredDailyPeriodKey(client);
@@ -645,11 +832,28 @@ export async function recordSessionSpeakerHeartbeat(
     );
 
     return {
-      countedTotalTodaySeconds: totalRes.rows[0]?.total_seconds ?? 0,
-      deltaSeconds: recordedDeltaSeconds,
-      targetSeconds: 900,
+      ok: true,
+      payload: {
+        countedTotalTodaySeconds: totalRes.rows[0]?.total_seconds ?? 0,
+        deltaSeconds: recordedDeltaSeconds,
+        targetSeconds: 900,
+        ...(skippedReason ? { skippedReason } : {}),
+      },
     };
   });
+
+  if (!result.ok) {
+    console.warn('[SPEAKER_HEARTBEAT_REJECTED]', {
+      reason: result.diagReason,
+      code: result.code,
+      sessionId,
+      userId,
+      ...(result.meta ?? {}),
+    });
+    throw new AppError(result.statusCode, result.code, result.message);
+  }
+
+  return result.payload;
 }
 
 export async function listUserTasksAndMilestones(

@@ -91,6 +91,22 @@ export async function submitUserReport(
         targetRoomId = res.rows[0].room_id;
         targetUserId = res.rows[0].sender_user_id;
         targetPreview = res.rows[0].body.slice(0, 100);
+      } else if (input.targetType === 'moment') {
+        const res = await client.query<{ id: string; author_user_id: string; body: string }>(
+          `SELECT id, author_user_id, body FROM moments WHERE id = $1 AND status = 'active'`,
+          [input.targetId],
+        );
+        if (!res.rows[0]) throw new AppError(404, 'TARGET_NOT_FOUND', 'Moment not found.');
+        targetUserId = res.rows[0].author_user_id;
+        targetPreview = res.rows[0].body.slice(0, 100);
+      } else if (input.targetType === 'moment_comment') {
+        const res = await client.query<{ id: string; author_user_id: string; body: string }>(
+          `SELECT id, author_user_id, body FROM moment_comments WHERE id = $1 AND status = 'active'`,
+          [input.targetId],
+        );
+        if (!res.rows[0]) throw new AppError(404, 'TARGET_NOT_FOUND', 'Comment not found.');
+        targetUserId = res.rows[0].author_user_id;
+        targetPreview = res.rows[0].body.slice(0, 100);
       } else {
         const res = await client.query<{ id: string; sender_user_id: string; body: string }>(
           `SELECT dm.id, dm.sender_user_id, dm.body
