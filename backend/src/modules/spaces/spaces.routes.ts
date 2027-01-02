@@ -120,7 +120,7 @@ const listMembersQuerySchema = z.object({
 
 const changeMemberRoleBodySchema = z
   .object({
-    role: z.enum(['ADMIN', 'MODERATOR', 'MEMBER', 'GUEST']),
+    role: z.enum(['ADMIN', 'MEMBER', 'GUEST']),
   })
   .strict();
 
@@ -161,7 +161,7 @@ const transferOwnershipBodySchema = z
 const createSpaceInviteBodySchema = z
   .object({
     targetUserId: z.string().uuid().optional(),
-    proposedRole: z.enum(['ADMIN', 'MODERATOR', 'MEMBER', 'GUEST']).optional().default('MEMBER'),
+    proposedRole: z.enum(['ADMIN', 'MEMBER', 'GUEST']).optional().default('MEMBER'),
     message: z.string().trim().max(300).optional(),
     maxUses: z.coerce.number().int().min(1).max(1000).optional(),
     expiresInMinutes: z.coerce.number().int().min(5).max(43200).optional(),

@@ -281,6 +281,155 @@ export async function syncSpaceMemberCountTx(client: PoolClient, spaceId: string
   return res.rows[0]?.cnt ?? 0;
 }
 
+/**
+ * Atomically ensures a permanent `space_members` ACTIVE record exists when a user joins a public Space's live session.
+ * Preserves existing OWNER/ADMIN/MEMBER roles, never downgrades privileged roles, and emits Space membership events
+ * only when a membership actually activates or transitions into a permanent role.
+ */
+export async function ensurePublicSpaceMemberOnSessionJoinTx(
+  client: PoolClient,
+  input: {
+    spaceId: string;
+    ownerUserId: string;
+    userId: string;
+  },
+): Promise<{
+  status: 'ACTIVE';
+  role: SpaceRole;
+  changed: boolean;
+}> {
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, [
+    input.spaceId,
+    input.userId,
+  ]);
+
+  const existingRes = await client.query<{
+    id: string;
+    role: SpaceRole;
+    status: string;
+    ban_is_permanent: boolean;
+    ban_expires_at: Date | null;
+  }>(
+    `SELECT id, role, status, ban_is_permanent, ban_expires_at
+     FROM space_members
+     WHERE space_id = $1 AND user_id = $2
+     ORDER BY (status = 'ACTIVE') DESC, updated_at DESC
+     LIMIT 1
+     FOR UPDATE`,
+    [input.spaceId, input.userId],
+  );
+
+  const existing = existingRes.rows[0];
+  if (
+    existing?.status === 'BANNED' &&
+    (existing.ban_is_permanent || !existing.ban_expires_at || existing.ban_expires_at.getTime() > Date.now())
+  ) {
+    throw buildSpaceBanError({
+      isPermanentBan: Boolean(existing.ban_is_permanent || !existing.ban_expires_at),
+      banExpiresAt: existing.ban_expires_at,
+    });
+  }
+
+  let targetRole: SpaceRole;
+  if (input.userId === input.ownerUserId || existing?.role === 'OWNER') {
+    targetRole = 'OWNER';
+  } else if (existing?.status === 'ACTIVE') {
+    targetRole = existing.role === 'ADMIN' ? 'ADMIN' : 'MEMBER';
+  } else {
+    targetRole = 'MEMBER';
+  }
+
+  if (existing && existing.status === 'ACTIVE' && existing.role === targetRole) {
+    return {
+      status: 'ACTIVE',
+      role: targetRole,
+      changed: false,
+    };
+  }
+
+  let finalRole: SpaceRole = targetRole;
+  let shouldEmitJoinedEvent: boolean;
+
+  if (existing) {
+    const wasActive = existing.status === 'ACTIVE';
+    await client.query(
+      `UPDATE space_members
+       SET status = 'ACTIVE',
+           role = $2,
+           joined_at = CASE WHEN status = 'ACTIVE' THEN joined_at ELSE now() END,
+           left_at = NULL,
+           ban_is_permanent = FALSE,
+           ban_expires_at = NULL,
+           ban_reason = NULL,
+           banned_by = NULL,
+           banned_at = NULL,
+           updated_at = now()
+       WHERE id = $1`,
+      [existing.id, targetRole],
+    );
+    shouldEmitJoinedEvent = !wasActive || existing.role === 'GUEST';
+  } else {
+    const upsertRes = await client.query<{ inserted: boolean; role: SpaceRole }>(
+      `INSERT INTO space_members (space_id, user_id, role, status)
+       VALUES ($1, $2, $3, 'ACTIVE')
+       ON CONFLICT (space_id, user_id) WHERE status = 'ACTIVE'
+       DO UPDATE SET
+         role = CASE
+           WHEN space_members.role = 'OWNER' OR EXCLUDED.role = 'OWNER' THEN 'OWNER'
+           WHEN space_members.role = 'ADMIN' THEN 'ADMIN'
+           WHEN space_members.role = 'MEMBER' THEN 'MEMBER'
+           ELSE EXCLUDED.role
+         END,
+         updated_at = now()
+       RETURNING (xmax = 0) AS inserted, role`,
+      [input.spaceId, input.userId, targetRole],
+    );
+    const insertedRow = upsertRes.rows[0];
+    finalRole = insertedRow?.role ?? targetRole;
+    shouldEmitJoinedEvent = Boolean(insertedRow?.inserted);
+  }
+
+  if (!shouldEmitJoinedEvent) {
+    return {
+      status: 'ACTIVE',
+      role: finalRole,
+      changed: false,
+    };
+  }
+
+  await client.query(
+    `UPDATE space_join_requests
+     SET status = 'CANCELLED', updated_at = now()
+     WHERE space_id = $1 AND user_id = $2 AND status = 'PENDING'`,
+    [input.spaceId, input.userId],
+  );
+
+  await syncSpaceMemberCountTx(client, input.spaceId);
+  const version = await bumpSpaceVersionTx(client, input.spaceId);
+  const eventId = await recordSpaceEventTx(client, {
+    spaceId: input.spaceId,
+    actorId: input.userId,
+    targetUserId: input.userId,
+    eventType: 'space.member.joined',
+    spaceVersion: version,
+    metadata: { role: finalRole, source: 'session_join' },
+  });
+  await enqueueRoom2OutboxTx(client, {
+    aggregateType: 'SPACE',
+    aggregateId: input.spaceId,
+    spaceId: input.spaceId,
+    eventType: 'ws.space.member.joined',
+    targetUserId: input.userId,
+    payload: { eventId, actorId: input.userId, version, userId: input.userId, role: finalRole },
+  });
+
+  return {
+    status: 'ACTIVE',
+    role: finalRole,
+    changed: true,
+  };
+}
+
 const PUBLIC_SPACE_ID_REGEX = /^28\d{7}$/;
 
 export async function getSpaceDetail(
@@ -939,6 +1088,11 @@ export async function joinSpace(
         throw new AppError(403, 'SPACE_BLOCKED', 'You cannot join this Space.');
       }
 
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))`, [
+        spaceId,
+        userId,
+      ]);
+
       const existing = await getSpaceMembershipRow(client, spaceId, userId);
       assertNotSpaceBanned(existing);
       if (existing.status === 'ACTIVE') {
@@ -946,7 +1100,7 @@ export async function joinSpace(
       }
 
       const settings = normalizeSettings(space.settings, space.space_type, space.visibility);
-      let assignedRole: SpaceRole = 'MEMBER';
+      let assignedRole: SpaceRole = space.owner_user_id === userId ? 'OWNER' : 'MEMBER';
       let inviteRowId: string | null = null;
 
       if (options.invitationToken) {
@@ -1011,6 +1165,7 @@ export async function joinSpace(
         }
       }
 
+      let insertedOrActivated = true;
       if (existing.memberId) {
         await client.query(
           `UPDATE space_members
@@ -1028,11 +1183,15 @@ export async function joinSpace(
           [existing.memberId, assignedRole],
         );
       } else {
-        await client.query(
+        const insRes = await client.query<{ inserted: boolean }>(
           `INSERT INTO space_members (space_id, user_id, role, status)
-           VALUES ($1, $2, $3, 'ACTIVE')`,
+           VALUES ($1, $2, $3, 'ACTIVE')
+           ON CONFLICT (space_id, user_id) WHERE status = 'ACTIVE'
+           DO UPDATE SET updated_at = now()
+           RETURNING (xmax = 0) AS inserted`,
           [spaceId, userId, assignedRole],
         );
+        insertedOrActivated = Boolean(insRes.rows[0]?.inserted);
       }
 
       if (inviteRowId) {
@@ -1054,24 +1213,26 @@ export async function joinSpace(
         [spaceId, userId],
       );
 
-      await syncSpaceMemberCountTx(client, spaceId);
-      const version = await bumpSpaceVersionTx(client, spaceId);
-      const eventId = await recordSpaceEventTx(client, {
-        spaceId,
-        actorId: userId,
-        targetUserId: userId,
-        eventType: 'space.member.joined',
-        spaceVersion: version,
-        metadata: { role: assignedRole },
-      });
-      await enqueueRoom2OutboxTx(client, {
-        aggregateType: 'SPACE',
-        aggregateId: spaceId,
-        spaceId,
-        eventType: 'ws.space.member.joined',
-        targetUserId: userId,
-        payload: { eventId, actorId: userId, version, userId, role: assignedRole },
-      });
+      if (insertedOrActivated) {
+        await syncSpaceMemberCountTx(client, spaceId);
+        const version = await bumpSpaceVersionTx(client, spaceId);
+        const eventId = await recordSpaceEventTx(client, {
+          spaceId,
+          actorId: userId,
+          targetUserId: userId,
+          eventType: 'space.member.joined',
+          spaceVersion: version,
+          metadata: { role: assignedRole },
+        });
+        await enqueueRoom2OutboxTx(client, {
+          aggregateType: 'SPACE',
+          aggregateId: spaceId,
+          spaceId,
+          eventType: 'ws.space.member.joined',
+          targetUserId: userId,
+          payload: { eventId, actorId: userId, version, userId, role: assignedRole },
+        });
+      }
     });
   } catch (error) {
     mapPgError(error);
@@ -1144,19 +1305,57 @@ export async function changeSpaceMemberRole(
   },
 ): Promise<{ userId: string; role: SpaceRole; spaceVersion: number; affectedSessionIds: string[] }> {
   return withTransaction(pool, async (client) => {
+    const spaceRes = await client.query<{
+      id: string;
+      status: SpaceStatus;
+      owner_user_id: string;
+      version: string | number;
+    }>(
+      `SELECT id, status, owner_user_id, version
+       FROM spaces
+       WHERE id = $1
+       FOR UPDATE`,
+      [input.spaceId],
+    );
+    const space = spaceRes.rows[0];
+    if (!space) {
+      throw new AppError(404, 'SPACE_NOT_FOUND', 'Space not found.');
+    }
+    if (space.status !== 'ACTIVE') {
+      throw new AppError(409, 'SPACE_NOT_ACTIVE', 'Cannot change member roles in an inactive Space.');
+    }
+
     const actor = await getSpaceMembershipRow(client, input.spaceId, input.actorUserId);
     const target = await getSpaceMembershipRow(client, input.spaceId, input.targetUserId);
     if (!target.memberId || target.status !== 'ACTIVE' || !target.role) {
       throw new AppError(404, 'TARGET_NOT_SPACE_MEMBER', 'Target user is not an active member.');
     }
 
+    const effectiveActorRole: SpaceRole | null =
+      space.owner_user_id === input.actorUserId
+        ? 'OWNER'
+        : actor.role === 'OWNER'
+          ? 'ADMIN'
+          : actor.role;
+    const effectiveTargetCurrentRole: SpaceRole =
+      space.owner_user_id === input.targetUserId ? 'OWNER' : target.role;
+
     assertCanModifySpaceMemberRole({
-      actorRole: actor.role,
+      actorRole: effectiveActorRole,
       actorUserId: input.actorUserId,
       targetUserId: input.targetUserId,
-      targetCurrentRole: target.role,
+      targetCurrentRole: effectiveTargetCurrentRole,
       nextRole: input.nextRole,
     });
+
+    if (effectiveTargetCurrentRole === input.nextRole) {
+      return {
+        userId: input.targetUserId,
+        role: input.nextRole,
+        spaceVersion: Number(space.version ?? 0),
+        affectedSessionIds: [],
+      };
+    }
 
     await client.query(
       `UPDATE space_members
@@ -1182,7 +1381,7 @@ export async function changeSpaceMemberRole(
       actorUserId: input.actorUserId,
       targetUserId: input.targetUserId,
       action: 'change_role',
-      metadata: { previousRole: target.role, nextRole: input.nextRole },
+      metadata: { previousRole: effectiveTargetCurrentRole, nextRole: input.nextRole },
     });
     const eventId = await recordSpaceEventTx(client, {
       spaceId: input.spaceId,
@@ -1190,7 +1389,7 @@ export async function changeSpaceMemberRole(
       targetUserId: input.targetUserId,
       eventType: 'space.member.role_changed',
       spaceVersion: version,
-      metadata: { previousRole: target.role, nextRole: input.nextRole },
+      metadata: { previousRole: effectiveTargetCurrentRole, nextRole: input.nextRole },
     });
     await enqueueRoom2OutboxTx(client, {
       aggregateType: 'SPACE',
@@ -1203,7 +1402,7 @@ export async function changeSpaceMemberRole(
         actorId: input.actorUserId,
         version,
         userId: input.targetUserId,
-        previousRole: target.role,
+        previousRole: effectiveTargetCurrentRole,
         nextRole: input.nextRole,
       },
     });
@@ -1245,9 +1444,19 @@ export async function changeSpaceMemberRole(
 
     for (const row of activeSessionsRes.rows) {
       affectedSessionIds.push(row.session_id);
+      const nextManagementRole: SessionManagementRole =
+        space.owner_user_id === input.targetUserId
+          ? 'OWNER'
+          : row.management_role === 'HOST' ||
+              row.management_role === 'CO_HOST' ||
+              row.management_role === 'MODERATOR'
+            ? row.management_role
+            : input.nextRole === 'ADMIN'
+              ? 'ADMIN'
+              : 'MEMBER';
       const nextGrants = resolveSessionLiveKitGrants(row.role, {
         moderatorCanPublish: input.moderatorCanPublish,
-        managementRole: row.management_role,
+        managementRole: nextManagementRole,
         spaceRole: input.nextRole,
         stagePosition: row.stage_position,
         diagContext: {
@@ -1257,12 +1466,15 @@ export async function changeSpaceMemberRole(
           source: 'changeSpaceMemberRole',
         },
       });
-      if (!nextGrants.canPublish && !row.is_muted) {
+      const nextMuted = !nextGrants.canPublish ? true : row.is_muted;
+      if (nextManagementRole !== row.management_role || (!nextGrants.canPublish && !row.is_muted)) {
         await client.query(
           `UPDATE session_participants
-           SET is_muted = TRUE, updated_at = now()
+           SET management_role = $2,
+               is_muted = $3,
+               updated_at = now()
            WHERE id = $1`,
-          [row.participant_id],
+          [row.participant_id, nextManagementRole, nextMuted],
         );
       }
 
@@ -1275,10 +1487,10 @@ export async function changeSpaceMemberRole(
         eventType: 'session.participant.role_changed',
         sessionVersion: sessVersion,
         metadata: {
-          previousSpaceRole: target.role,
+          previousSpaceRole: effectiveTargetCurrentRole,
           spaceRole: input.nextRole,
           role: row.role,
-          managementRole: row.management_role,
+          managementRole: nextManagementRole,
           stagePosition: row.stage_position,
         },
       });
@@ -1294,7 +1506,7 @@ export async function changeSpaceMemberRole(
           livekitRoomName: row.livekit_room_name,
           identity: row.livekit_identity,
           role: row.role,
-          managementRole: row.management_role,
+          managementRole: nextManagementRole,
           spaceRole: input.nextRole,
           stagePosition: row.stage_position,
         },
@@ -1313,7 +1525,7 @@ export async function changeSpaceMemberRole(
           userId: input.targetUserId,
           previousRole: row.role,
           nextRole: row.role,
-          managementRole: row.management_role,
+          managementRole: nextManagementRole,
           stagePosition: row.stage_position,
           spaceRole: input.nextRole,
           seatNumber: row.seat_number,
@@ -1916,6 +2128,13 @@ export async function createSpaceInvitation(
       );
 
       const proposedRole = input.proposedRole ?? 'MEMBER';
+      if (proposedRole === 'MODERATOR') {
+        throw new AppError(
+          400,
+          'LEGACY_ROLE_REMOVED',
+          'The MODERATOR Space role is no longer supported; invite as ADMIN, MEMBER, or GUEST instead.',
+        );
+      }
       if (proposedRole === 'ADMIN' && actor.role !== 'OWNER') {
         throw new AppError(403, 'FORBIDDEN', 'Only the Space owner can invite users directly as ADMIN.');
       }

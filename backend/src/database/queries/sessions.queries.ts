@@ -18,6 +18,7 @@ import {
   assertNotSpaceBanned,
   blockUserFromSpaceTx,
   buildSpaceBanError,
+  ensurePublicSpaceMemberOnSessionJoinTx,
   getSpaceMembershipRow,
 } from './spaces.queries.js';
 import {
@@ -1083,7 +1084,6 @@ export async function joinVoiceSession(
         });
       }
 
-      // If a 24-hour temporary kick has expired in an open public Space, restore clean non-banned state automatically.
       const allowGuest =
         typeof sess.space_settings?.allowGuestSessionJoin === 'boolean'
           ? sess.space_settings.allowGuestSessionJoin
@@ -1096,42 +1096,21 @@ export async function joinVoiceSession(
             : 'APPROVAL';
 
       let effectiveMemberStatus = access.member_status;
-      if (effectiveMemberStatus === 'BANNED' && !access.is_banned) {
-        if (sess.space_visibility === 'PUBLIC' && joinPolicy === 'OPEN') {
-          await client.query(
-            `UPDATE space_members
-             SET status = 'ACTIVE',
-                 role = COALESCE(role, 'MEMBER'),
-                 joined_at = now(),
-                 left_at = NULL,
-                 ban_is_permanent = FALSE,
-                 ban_expires_at = NULL,
-                 ban_reason = NULL,
-                 banned_by = NULL,
-                 banned_at = NULL,
-                 updated_at = now()
-             WHERE space_id = $1 AND user_id = $2 AND status = 'BANNED'`,
-            [sess.space_id, userId],
-          );
-          effectiveMemberStatus = 'ACTIVE';
-        } else {
-          await client.query(
-            `UPDATE space_members
-             SET status = 'LEFT',
-                 ban_is_permanent = FALSE,
-                 ban_expires_at = NULL,
-                 ban_reason = NULL,
-                 banned_by = NULL,
-                 banned_at = NULL,
-                 updated_at = now()
-             WHERE space_id = $1 AND user_id = $2 AND status = 'BANNED'`,
-            [sess.space_id, userId],
-          );
-          effectiveMemberStatus = 'LEFT';
-        }
+      const hasExpiredBan = effectiveMemberStatus === 'BANNED' && !access.is_banned;
+      const expiredBanCanAutoRejoinPublicOpen =
+        hasExpiredBan &&
+        sess.space_visibility === 'PUBLIC' &&
+        joinPolicy === 'OPEN' &&
+        (allowGuest || access.member_role !== 'GUEST');
+      if (hasExpiredBan) {
+        effectiveMemberStatus = expiredBanCanAutoRejoinPublicOpen ? 'ACTIVE' : 'LEFT';
       }
 
-      const spaceMember = {
+      const spaceMember: {
+        status: string | null;
+        role: SpaceRole | null;
+        isBanned: boolean;
+      } = {
         status: effectiveMemberStatus,
         role: effectiveMemberStatus === 'ACTIVE' ? (access.member_role ?? null) : null,
         isBanned: access.is_banned,
@@ -1162,6 +1141,39 @@ export async function joinVoiceSession(
           'Become a Space member before joining its live voice sessions.',
         );
       }
+
+      const shouldAutoSyncPublicSpaceMember =
+        sess.space_visibility === 'PUBLIC' &&
+        (joinPolicy === 'OPEN' || isSpaceOwner);
+
+      const syncPublicMembershipOrClearExpiredBanTx = async (): Promise<void> => {
+        if (shouldAutoSyncPublicSpaceMember) {
+          const syncedMembership = await ensurePublicSpaceMemberOnSessionJoinTx(client, {
+            spaceId: sess.space_id,
+            ownerUserId: sess.space_owner_id,
+            userId,
+          });
+          spaceMember.status = syncedMembership.status;
+          spaceMember.role = syncedMembership.role;
+          return;
+        }
+        if (hasExpiredBan) {
+          await client.query(
+            `UPDATE space_members
+             SET status = 'LEFT',
+                 ban_is_permanent = FALSE,
+                 ban_expires_at = NULL,
+                 ban_reason = NULL,
+                 banned_by = NULL,
+                 banned_at = NULL,
+                 updated_at = now()
+             WHERE space_id = $1 AND user_id = $2 AND status = 'BANNED'`,
+            [sess.space_id, userId],
+          );
+          spaceMember.status = 'LEFT';
+          spaceMember.role = null;
+        }
+      };
 
       // 4. Reconnect or transition existing participant.
       const prevRowRes = await client.query<{ status: SessionParticipantStatus }>(
@@ -1202,6 +1214,7 @@ export async function joinVoiceSession(
 
       if (existingPart.rows[0]) {
         const prev = existingPart.rows[0];
+        await syncPublicMembershipOrClearExpiredBanTx();
 
         const isSessionOwner = sess.host_user_id === userId;
         const seated = await client.query(
@@ -1339,7 +1352,10 @@ export async function joinVoiceSession(
         );
       }
 
-      // 6. Management comes from permanent space membership; participation is seat-derived.
+      // 6. Synchronize permanent Space membership for eligible public session joiners after all checks pass.
+      await syncPublicMembershipOrClearExpiredBanTx();
+
+      // 7. Management comes from permanent space membership; participation is seat-derived.
       const isSessionOwner = sess.host_user_id === userId;
       const isPrivilegedOwnerJoiner = isSessionOwner;
       assignedManagementRole = isSpaceOwner ? 'OWNER' : spaceMember.role === 'ADMIN' ? 'ADMIN' : 'MEMBER';

@@ -452,6 +452,13 @@ export function assertCanModifySpaceMemberRole(input: {
       'Use the ownership transfer endpoint to assign a new Space owner.',
     );
   }
+  if (input.nextRole === 'MODERATOR') {
+    throw new AppError(
+      400,
+      'LEGACY_ROLE_REMOVED',
+      'The MODERATOR Space role is no longer supported; assign ADMIN, MEMBER, or GUEST instead.',
+    );
+  }
   assertSpacePermission(
     input.actorRole,
     'space.members.change_role',
